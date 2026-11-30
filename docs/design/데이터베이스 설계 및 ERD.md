@@ -641,6 +641,8 @@ Project별 실시간 메시지를 저장합니다.
 
 `UNIQUE (sender_project_member_id, client_message_id)`로 재시도에 의한 중복 저장을 막습니다.
 
+메시지 ID를 할당하기 전에 Project 행을 잠그고 커밋까지 유지합니다. 같은 Project의 메시지 ID 오름차순은 커밋 순서와 일치하며, 저장 직전 같은 방의 마지막 커밋 메시지 ID를 실시간 이벤트의 선행 ID로 사용합니다. 잠금 순서는 REST API 10장을 따릅니다.
+
 ## 8.2. chat_room_reads
 
 Project Member별 마지막 읽음 위치를 관리합니다.
@@ -654,7 +656,7 @@ Project Member별 마지막 읽음 위치를 관리합니다.
 
 `project_member_id` 자체가 Project와 User 관계를 표현하므로 별도 `project_id`를 중복 저장하지 않습니다.
 
-최초 참여 시점의 마지막 메시지 ID로 읽음 위치를 초기화합니다. 기존 메시지가 없으면 NULL로 시작합니다. 재참여 시에는 같은 Project Member의 행을 유지합니다.
+최초 참여 등록과 읽음 위치 초기화는 같은 트랜잭션에서 처리합니다. Project 행 잠금을 획득한 뒤 해당 방의 마지막 커밋 메시지 ID를 사용하며, 기존 메시지가 없으면 NULL로 시작합니다. 재참여 시에는 같은 Project Member의 읽음 행을 유지합니다.
 
 ## 8.3. notifications
 

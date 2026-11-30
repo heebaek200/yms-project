@@ -1465,6 +1465,8 @@ GET /api/projects/{projectId}/tasks/{taskId}/histories
 
 채팅 접근·보관 정책은 REQ-06-01을 따릅니다. 목록에는 조회 가능한 방만 포함합니다. 개별 방의 조회·전송·읽음 갱신·구독 시 현재 참여 권한을 검증하며, 권한 상실 시 기존 구독에도 메시지를 전달하지 않습니다. 접근 불가 시 `FORBIDDEN_CHAT_ACCESS`를 반환합니다.
 
+메시지 저장·읽음 갱신은 권한 변경과 같은 순서인 Workspace Member → Project → Project Member로 잠급니다. 잠금 후 최신 참여 상태와 Project의 삭제·보관 상태를 재검증합니다. 보관 상태는 새 메시지 저장에만 제한을 적용합니다. 최초 참여와 읽음 초기화는 DB 설계 8.2를 따릅니다.
+
 ## 10.1. 참여 Project 채팅방 목록
 
 GET /api/workspaces/{workspaceId}/chat-rooms
@@ -1475,7 +1477,7 @@ Query:
 - page
 - size
 
-응답:
+방 요약 필드:
 
 - projectId
 - projectTitle
@@ -1488,6 +1490,10 @@ Query:
 - unreadCount
 
 메시지가 없는 방의 최근 메시지 관련 필드와 읽음 위치가 없는 방의 `lastReadMessageId`는 NULL입니다.
+
+GET /api/workspaces/{workspaceId}/chat-rooms/{projectId}
+
+검색·페이지와 무관하게 해당 방의 요약을 `data`로 반환합니다. 두 조회 모두 `lastMessageId`, `lastReadMessageId`, `unreadCount`를 같은 집계 시점에서 읽습니다.
 
 ## 10.2. 과거 메시지 조회
 
@@ -1516,7 +1522,7 @@ Query:
         "sentAt": "2026-09-21T10:15:00+09:00"
       }
     ],
-    "nextBeforeMessageId": 4950,
+    "nextBeforeMessageId": 5001,
     "hasMore": true
   }
 }
@@ -1534,7 +1540,7 @@ PATCH /api/projects/{projectId}/messages/read
 }
 ~~~
 
-현재 Project의 실제 메시지 ID만 허용하며 그 외에는 `400 INVALID_INPUT_VALUE`를 반환합니다. 기존 위치보다 오래된 요청은 현재 위치를 유지합니다. 성공 시 `data.lastReadMessageId`, `data.unreadCount`와 미읽음 집계 기준인 `data.lastMessageId`를 반환합니다. 미읽음 집계 규칙은 REQ-06-04를 따릅니다.
+현재 Project의 실제 메시지 ID만 허용하며 그 외에는 `400 INVALID_INPUT_VALUE`를 반환합니다. 기존 위치보다 오래된 요청은 현재 위치를 유지합니다. 성공 시 `data.lastReadMessageId`, `data.lastMessageId`, `data.unreadCount`를 같은 집계 시점에서 반환합니다. 미읽음 집계 규칙은 REQ-06-04를 따릅니다.
 
 ## 10.4. 실시간 메시지 전송
 
@@ -1564,19 +1570,22 @@ WebSocket / STOMP
 
 발신자 전용 응답 주소는 `/user/queue/chat-message-results`입니다. 응답에는 `projectId`와 `clientMessageId`를 포함하고, 성공 시 10.5의 메시지 객체를 `data`로, 실패 시 `errorCode`와 `message`를 반환합니다. 저장된 메시지와 동일한 발신 참여자·UUID·본문으로 재시도하면 최초 메시지를 반환하며 새 이벤트는 발행하지 않습니다. 같은 키의 다른 본문은 `CHAT_MESSAGE_ID_CONFLICT`로 거부합니다.
 
+동시 전송이 UNIQUE 제약에 충돌하면 실패한 저장을 롤백한 뒤 해당 키의 최초 커밋 메시지를 재조회하여 trim한 본문에 같은 규칙을 적용합니다.
+
 ## 10.5. 실시간 메시지 구독
 
 ~~~text
 /topic/projects/{projectId}
 ~~~
 
-구독 시 현재 사용자의 Project 참여 여부를 서버에서 검증합니다.
+열린 방의 메시지만 구독합니다. 서버는 구독 시점과 전달 직전에 참여 권한을 확인합니다. 참여 종료·제작팀 접근 상실·Project 논리 삭제가 커밋되면 해당 구독을 무효화하고 대기 중인 메시지의 전달을 차단합니다.
 
 수신 예:
 
 ~~~json
 {
   "chatMessageId": 5003,
+  "previousMessageId": 5001,
   "projectId": 12,
   "senderProjectMemberId": 45,
   "senderUserId": 2,
@@ -1586,7 +1595,22 @@ WebSocket / STOMP
 }
 ~~~
 
-재연결 시 다시 구독하고, 최근 메시지 페이지부터 연결 끊김 전 마지막 수신 ID까지 조회합니다. 조회 중 수신한 이벤트와 조회 결과는 `chatMessageId` 기준으로 병합합니다. 공통 상태는 현재 사용자·제작팀 범위로 관리하고 제작팀 전환 시 기존 데이터·구독을 정리합니다. 늦게 도착한 응답으로 마지막 메시지 ID 또는 읽음 위치를 되돌리지 않습니다.
+`previousMessageId`는 같은 방에서 바로 앞에 확정된 메시지 ID이며 첫 메시지는 NULL입니다. 전송 성공 응답과 실시간 이벤트는 저장 커밋 후에 보냅니다.
+
+이벤트가 마지막으로 누락 없이 확보한 메시지에 연결되지 않거나 연결이 복구되면, 이벤트를 보관하고 최근 페이지부터 그 메시지까지 조회합니다. 마지막 확보 위치가 없으면 최근 페이지를 기준으로 시작합니다. 조회 결과와 대기 이벤트를 `chatMessageId`로 중복 제거하고 ID 순서로 병합합니다. 누락 구간을 채우기 전에는 복구 기준과 해당 구간을 건너뛰는 읽음 위치를 전진시키지 않습니다.
+
+## 10.6. 참여 채팅방 요약 구독
+
+`/user/queue/chat-room-updates`는 활성 제작팀의 모든 참여 방을 대상으로 합니다. 이 구독 범위는 목록의 검색·페이지와 독립적입니다. 이벤트 공통 필드는 `workspaceId`, `projectId`, `type`입니다.
+
+| type | 발행 조건 | 추가 필드 |
+| --- | --- | --- |
+| ROOM_UPDATED | 메시지 저장, 해당 사용자의 읽음 갱신, 참여 시작·재개, 보관 상태 변경 커밋 후 | `room` (10.1의 방 요약) |
+| ROOM_REMOVED | 참여 종료·제작팀 접근 상실·Project 논리 삭제 커밋 후 | 없음 |
+
+참여가 종료되면 방 목록·열린 대화·구독을 정리합니다. 이전 참여 구간의 지연 응답으로 방을 복구하지 않으며 재참여 이벤트를 받으면 권한과 최신 요약을 다시 조회합니다. 제작팀 전환 시 이전 방 상태·구독을 정리하고 이전 제작팀 응답·이벤트를 폐기합니다. 열린 목록의 정렬·검색·페이지가 바뀔 수 있으면 현재 조건으로 목록을 다시 조회합니다. `NEW_CHAT`은 알림 API의 이벤트입니다.
+
+재연결 시 요약 구독을 복구한 뒤 표시 중인 목록과 활성 방의 요약을 다시 조회합니다. 새 메시지 이벤트에서 확인한 ID도 방 요약의 `lastMessageId` 병합에 사용합니다. 목록·읽음 응답과 요약 이벤트의 `lastMessageId`, `lastReadMessageId`는 각각 큰 값을 유지합니다. 두 값 모두 병합한 커서와 일치하는 집계의 `unreadCount`만 적용합니다. 일치하는 집계가 없으면 10.1의 단건 요약을 다시 조회합니다. 미읽음 수는 메시지 ID 차이로 계산하지 않습니다.
 
 ---
 
@@ -2174,6 +2198,8 @@ Channel 또는 Workspace에 직접 귀속된 Expense / Revenue를 ProjectGroup �
 | INSUFFICIENT_PROJECT_PERMISSIONS | 403 | Project 수정 권한 없음 |
 | FORBIDDEN_FINANCE_ACCESS | 403 | 재무 정보 접근 권한 없음 |
 | FORBIDDEN_CHAT_ACCESS | 403 | 채팅 접근 권한 없음 |
+| CHAT_MESSAGE_ID_CONFLICT | 409 | 같은 클라이언트 메시지 ID의 본문 불일치 |
+| ARCHIVED_PROJECT_CHAT_SEND_FORBIDDEN | 409 | 보관 Project에 새 메시지 전송 불가 |
 
 ## 입력 / 리소스
 
