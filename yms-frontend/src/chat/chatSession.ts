@@ -3,7 +3,7 @@ import type {
 } from './chatAdapter';
 
 type RoomSummary = Omit<ChatRoom, 'unreadCount'> & { unreadCount: number | null };
-type PendingMessage = ChatSendRequest & { error?: string };
+type PendingMessage = ChatSendRequest & { error?: string; confirmed?: true };
 type MessageOperation = 'initial' | 'older' | 'recover' | 'read';
 
 export type ChatRoomState = {
@@ -177,6 +177,7 @@ export class ChatSession {
         for (const message of merged) runtime.buffer.delete(message.chatMessageId);
         this.patch(projectId, {
             messages: merged, loaded: true,
+            pending: this.reconcilePending(projectId, current.pending, recent),
             before: current.loaded && current.messages.length ? current.before : before ?? null,
             loading: null, hasGap: false
         });
@@ -200,6 +201,7 @@ export class ChatSession {
         const current = this.getRoom(projectId);
         this.patch(projectId, {
             messages: this.mergeMessages(current.messages, response.data.messages),
+            pending: this.reconcilePending(projectId, current.pending, response.data.messages),
             before: response.data.nextBeforeMessageId, loading: null
         });
         this.drainMessages(projectId, runtime);
@@ -231,11 +233,12 @@ export class ChatSession {
     }
 
     /** Preserves a failed draft and its client ID for an idempotent retry. */
-    async send(projectId: number, message: string, clientMessageId: string = crypto.randomUUID()) {
+    async send(projectId: number, message: string, requestId: string = crypto.randomUUID()) {
         const state = this.getRoom(projectId);
         if (state.access !== 'allowed' || state.room?.archived !== false || this.connection !== 'connected') return;
         const body = message.trim();
         if (!body || body.length > 2000) return;
+        const clientMessageId = requestId.toLowerCase();
         const existing = state.pending.find(item => item.clientMessageId === clientMessageId);
         if (existing && !existing.error) return;
         const valid = this.operationGuard(this.getRuntime(projectId));
@@ -245,14 +248,15 @@ export class ChatSession {
         if (!valid()) return;
         const current = this.getRoom(projectId);
         if (response.success) {
-            this.patch(projectId, { pending: current.pending.filter(item => item.clientMessageId !== clientMessageId) });
             this.receiveMessage(projectId, response.data);
         } else if (response.errorCode === 'FORBIDDEN_CHAT_ACCESS') {
             this.deny(projectId);
         } else {
-            this.patch(projectId, {
-                pending: current.pending.map(item => item.clientMessageId === clientMessageId ? { ...item, error: response.message } : item)
-            });
+            if (current.pending.includes(request)) {
+                this.patch(projectId, {
+                    pending: current.pending.map(item => item === request ? { ...item, error: response.message } : item)
+                });
+            }
             if (response.errorCode === 'ARCHIVED_PROJECT_CHAT_SEND_FORBIDDEN') void this.refreshRoom(projectId);
         }
     }
@@ -289,7 +293,7 @@ export class ChatSession {
         runtime.reading = false;
         runtime.desiredRead = 0;
         const pending = this.getRoom(projectId).pending.map(item => ({
-            ...item, error: item.error ?? '전송 결과를 확인하지 못했습니다. 다시 보내 주세요.'
+            ...item, error: item.confirmed ? undefined : item.error ?? '전송 결과를 확인하지 못했습니다. 다시 보내 주세요.'
         }));
         this.patch(projectId, { loading: null, hasGap: true, pending });
     }
@@ -340,7 +344,15 @@ export class ChatSession {
 
     private receiveMessage(projectId: number, message: ChatMessage) {
         const state = this.getRoom(projectId);
-        if (state.access !== 'allowed') return;
+        if (state.access !== 'allowed' || message.projectId !== projectId) return;
+        const clientId = this.ownClientId(projectId, message);
+        const awaitingHistory = state.pending.find(item => item.clientMessageId === clientId && !item.confirmed);
+        if (awaitingHistory) {
+            // Keep the item visible if an earlier message still needs to be recovered.
+            this.patch(projectId, { pending: state.pending.map(item => item === awaitingHistory
+                ? { ...item, confirmed: true, error: undefined }
+                : item) });
+        }
         if (state.room && message.chatMessageId > (state.room.lastMessageId ?? 0)) {
             this.patch(projectId, { room: {
                 ...state.room, lastMessageId: message.chatMessageId, lastMessage: message.message,
@@ -369,8 +381,19 @@ export class ChatSession {
             runtime.buffer.delete(message.chatMessageId);
         }
         const hasGap = runtime.buffer.size > 0;
-        this.patch(projectId, { messages, hasGap: state.hasGap || hasGap });
+        this.patch(projectId, { messages, pending: this.reconcilePending(projectId, state.pending, messages), hasGap: state.hasGap || hasGap });
         if (hasGap && !state.errors.recover) void this.loadLatest(projectId);
+    }
+
+    /** Resolves drafts only against the same sender and room, independent of message text. */
+    private reconcilePending(projectId: number, pending: PendingMessage[], messages: ChatMessage[]) {
+        if (!pending.length) return pending;
+        const confirmed = new Set(messages.map(message => this.ownClientId(projectId, message)));
+        return pending.filter(item => !confirmed.has(item.clientMessageId));
+    }
+
+    private ownClientId(projectId: number, message: ChatMessage) {
+        if (message.projectId === projectId && message.senderUserId === this.scope.userId) return message.clientMessageId.toLowerCase();
     }
 
     private mergeMessages(...lists: ChatMessage[][]) {

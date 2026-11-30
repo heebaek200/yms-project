@@ -121,7 +121,7 @@ export default function ChatConversation({ session, projectId, onClose }: Props)
                 {state.errors.recover && <ChatRetry message={state.errors.recover} onRetry={() => void session.loadLatest(projectId)} />}
                 {state.pending.map(item => <div key={item.clientMessageId} className="chat-message chat-message--mine">
                     <p>{item.message}</p>
-                    {item.error ? <ChatRetry message={item.error} disabled={!canSend} label="다시 보내기" onRetry={() => void session.send(projectId, item.message, item.clientMessageId)} /> : <small role="status">전송 중…</small>}
+                    {item.error ? <ChatRetry message={item.error} disabled={!canSend} label="다시 보내기" onRetry={() => void session.send(projectId, item.message, item.clientMessageId)} /> : <small role="status">{item.confirmed ? '전송됨 · 대화 동기화 중…' : '전송 중…'}</small>}
                 </div>)}
             </div>
             {state.errors.read && <ChatRetry message={state.errors.read} onRetry={() => {

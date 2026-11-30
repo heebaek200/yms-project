@@ -35,7 +35,7 @@ function deferred() {
 }
 
 const message = (id, previousMessageId, projectId = 11) => ({
-    chatMessageId: id, previousMessageId, projectId, senderProjectMemberId: 1,
+    chatMessageId: id, previousMessageId, projectId, clientMessageId: crypto.randomUUID(), senderProjectMemberId: 1,
     senderUserId: editor.userId, senderName: 'Editor', message: String(id), sentAt: new Date().toISOString()
 });
 
@@ -156,11 +156,20 @@ test('mock failure and reconnect recover the gap without a duplicate, including 
         failNextMockChatRequest('send-result');
         const clientId = crypto.randomUUID();
         await session.send(11, 'Saved once', clientId);
-        assert.ok(session.getRoom(11).pending[0].error);
-        await session.send(11, 'Saved once', clientId);
         assert.equal(session.getRoom(11).pending.length, 0);
         assert.equal(session.getRoom(11).messages.filter(item => item.message === 'Saved once').length, 1);
+        assert.equal(session.getRoom(11).messages.at(-1).clientMessageId, clientId);
         assert.equal((await ownerApi.send(11, { clientMessageId: clientId, message: 'Different' })).errorCode, 'CHAT_MESSAGE_ID_CONFLICT');
+
+        const retryId = crypto.randomUUID();
+        failNextMockChatRequest('send');
+        await session.send(11, 'Saved once', retryId);
+        assert.equal(session.getRoom(11).pending[0].clientMessageId, retryId);
+        assert.equal(session.getRoom(11).pending[0].message, 'Saved once');
+        assert.ok(session.getRoom(11).pending[0].error);
+        await session.send(11, 'Saved once', retryId);
+        assert.equal(session.getRoom(11).pending.length, 0);
+        assert.deepEqual(session.getRoom(11).messages.filter(item => item.message === 'Saved once').map(item => item.clientMessageId), [clientId, retryId]);
 
         const live = data(await editorApi.send(11, { clientMessageId: crypto.randomUUID(), message: 'Live delivery' }));
         await waitFor(() => session.getRoom(11).messages.some(item => item.chatMessageId === live.chatMessageId));
@@ -183,6 +192,41 @@ test('mock failure and reconnect recover the gap without a duplicate, including 
         close();
         session.stop();
         setMockChatConnection(owner, true);
+    }
+});
+
+test('send acknowledgements and history reconcile pending messages regardless of arrival order', async () => {
+    const harness = controlledAdapter(data(await ownerApi.getRoom(11)), []);
+    const session = new ChatSession(owner, harness.adapter);
+    const result = deferred();
+    harness.adapter.send = () => result.promise;
+    session.start();
+    const close = session.openRoom(11);
+    try {
+        await waitFor(() => session.getRoom(11).loaded);
+        const uuid = crypto.randomUUID();
+        const peer = { ...message(1, null), clientMessageId: uuid, message: 'Same text' };
+        const own = { ...message(2, 1), clientMessageId: uuid, senderUserId: owner.userId, message: 'Same text' };
+        const sending = session.send(11, own.message, uuid);
+        harness.message(peer);
+        assert.equal(session.getRoom(11).pending[0].clientMessageId, uuid);
+        result.resolve({ success: false, errorCode: 'CHAT_TEMPORARILY_UNAVAILABLE', message: 'Failed' });
+        await sending;
+        assert.ok(session.getRoom(11).pending[0].error);
+        harness.state.messages = [peer, own];
+        await session.loadLatest(11);
+        assert.equal(session.getRoom(11).pending.length, 0);
+        assert.deepEqual(session.getRoom(11).messages.map(item => item.chatMessageId), [1, 2]);
+
+        const next = { ...message(3, 2), senderUserId: owner.userId };
+        harness.adapter.send = async () => ({ success: true, data: next });
+        await session.send(11, next.message, next.clientMessageId);
+        harness.message(next);
+        assert.equal(session.getRoom(11).pending.length, 0);
+        assert.deepEqual(session.getRoom(11).messages.map(item => item.chatMessageId), [1, 2, 3]);
+    } finally {
+        close();
+        session.stop();
     }
 });
 

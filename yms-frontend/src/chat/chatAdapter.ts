@@ -8,6 +8,7 @@ export type ChatMessage = {
     chatMessageId: number;
     previousMessageId: number | null;
     projectId: number;
+    clientMessageId: string;
     senderProjectMemberId: number;
     senderUserId: number;
     senderName: string;

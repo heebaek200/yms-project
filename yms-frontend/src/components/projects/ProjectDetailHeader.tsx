@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import ChatConversation from '../../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../../chat/chatContext';
 import type { ChatSession } from '../../chat/chatSession';
@@ -24,10 +24,19 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
     const session = useChatSession();
     const [openRoom, setOpenRoom] = useState<{ session: ChatSession; projectId: number } | null>(null);
     const trigger = useRef<HTMLButtonElement>(null);
+    const heading = useRef<HTMLHeadingElement>(null);
     const isOpen = Boolean(session && openRoom?.session === session && openRoom.projectId === projectId);
     const closeChat = () => {
         setOpenRoom(null);
         trigger.current?.focus();
+    };
+    const closeDeniedChat = () => {
+        const focused = document.activeElement;
+        // The composer may already have unmounted while confirming access.
+        if (focused === document.body || focused === trigger.current || document.getElementById(`project-chat-${projectId}`)?.contains(focused)) {
+            heading.current?.focus();
+        }
+        setOpenRoom(null);
     };
 
     return <>
@@ -38,12 +47,12 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
         <header className="project-detail-shell__header">
             <div>
                 <p className="project-detail-shell__eyebrow">PROJECT</p>
-                <h1>{title}</h1>
+                <h1 ref={heading} tabIndex={-1}>{title}</h1>
                 <p>{channelName} · 소유자 {ownerName}</p>
             </div>
             <div className="project-detail-shell__actions">
                 <span className={`project-status project-status--${status.toLowerCase()}`}>{PROJECT_STATUS_LABELS[status]}</span>
-                {session && <ProjectChatTrigger session={session} projectId={projectId} open={isOpen} trigger={trigger} onToggle={() => {
+                {session && <ProjectChatTrigger session={session} projectId={projectId} open={isOpen} trigger={trigger} onAccessLost={closeDeniedChat} onToggle={() => {
                     if (isOpen) closeChat();
                     else setOpenRoom({ session, projectId });
                 }} />}
@@ -58,15 +67,19 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
 }
 
 /** 실제 프로젝트 참여가 확인된 사용자에게만 채팅 진입점을 제공합니다. */
-function ProjectChatTrigger({ session, projectId, open, trigger, onToggle }: {
+function ProjectChatTrigger({ session, projectId, open, trigger, onAccessLost, onToggle }: {
     session: ChatSession;
     projectId: number;
     open: boolean;
     trigger: React.RefObject<HTMLButtonElement | null>;
+    onAccessLost: () => void;
     onToggle: () => void;
 }) {
     const state = useChatRoom(session, projectId);
     useEffect(() => { void session.refreshRoom(projectId); }, [projectId, session]);
+    useLayoutEffect(() => {
+        if (open && state.access === 'denied') onAccessLost();
+    }, [onAccessLost, open, state.access]);
 
     if (state.access !== 'allowed' && !open) {
         return state.roomError ? <button type="button" className="project-button" onClick={() => void session.refreshRoom(projectId)}>채팅 상태 다시 확인</button> : null;

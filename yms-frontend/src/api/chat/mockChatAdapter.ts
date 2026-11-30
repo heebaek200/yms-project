@@ -51,12 +51,13 @@ function membership(scope: ChatScope, projectId: number) {
 }
 
 /** 테스트 데이터와 실시간 전송이 동일한 확정 메시지 순서를 사용합니다. */
-function appendMessage(projectId: number, member: ProjectDetail['members'][number], message: string, sentAt: string): ChatMessage {
+function appendMessage(projectId: number, member: ProjectDetail['members'][number], message: string, sentAt: string, clientMessageId: string): ChatMessage {
     const messages = messagesByProject.get(projectId) ?? [];
     const created = {
         chatMessageId: nextId++,
         previousMessageId: messages.at(-1)?.chatMessageId ?? null,
         projectId,
+        clientMessageId,
         senderProjectMemberId: getProjectMemberId(projectId, member.workspaceMemberId),
         senderUserId: member.userId,
         senderName: member.name,
@@ -86,7 +87,8 @@ const camera = readProject(1, 11);
 if (camera) {
     const replies = ['이번 편 일정 확인했습니다.', '편집본을 확인하고 의견 남길게요.', '수정할 구간을 작업에 정리했어요.'];
     for (let index = 0; index < 52; index += 1) {
-        appendMessage(11, camera.members[index % 2], replies[index % replies.length], new Date(Date.UTC(2026, 9, 2, 3, index)).toISOString());
+        const clientMessageId = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+        appendMessage(11, camera.members[index % 2], replies[index % replies.length], new Date(Date.UTC(2026, 9, 2, 3, index)).toISOString(), clientMessageId);
     }
 }
 readProjects().forEach(project => initializeReads(project));
@@ -212,7 +214,7 @@ export function createMockChatAdapter(scope: ChatScope): ChatAdapter {
                 ? { success: true, data: previous }
                 : fail('CHAT_MESSAGE_ID_CONFLICT', '같은 전송 ID로 다른 내용을 보낼 수 없습니다.');
             if (access.project.archivedAt) return fail('ARCHIVED_PROJECT_CHAT_SEND_FORBIDDEN', '보관을 해제한 뒤 메시지를 보낼 수 있습니다.');
-            const created = appendMessage(projectId, access.member, body, new Date().toISOString());
+            const created = appendMessage(projectId, access.member, body, new Date().toISOString(), clientMessageId.toLowerCase());
             sentMessages.set(key, created);
             publishUpdate(scope.workspaceId, projectId, created);
             if (failures.delete('send-result')) return fail('CHAT_TEMPORARILY_UNAVAILABLE', '전송 결과를 확인하지 못했습니다. 다시 보내 주세요.');
