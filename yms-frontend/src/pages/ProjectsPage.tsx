@@ -910,7 +910,7 @@ function ProjectDetailView({ detail, loading, error, feedback, canSeeRevenue, ca
     };
     return (
         <>
-            <ProjectDetailHeader projectId={detail.projectId} title={detail.title} channelName={detail.channelName} ownerName={detail.ownerName} status={detail.status} listSearch={back} />
+            <ProjectDetailHeader projectId={detail.projectId} title={detail.title} channelName={detail.channelName} ownerName={detail.ownerName} status={detail.status} listSearch={back}>
             {feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}
             {!videoView && (canEdit || canManage) && <div className="project-detail-management-actions">{canEdit && <button className="project-button" onClick={onEdit}>기본 정보 수정</button>}{canManage && <span className="project-action-tooltip" title={archiveActionAvailable ? undefined : archiveUnavailableMessage}><button className="project-button" disabled={!archiveActionAvailable} aria-label={archiveActionAvailable ? undefined : `보관: ${archiveUnavailableMessage}`} onClick={onArchive}>{detail.archivedAt ? '복원' : '보관'}</button></span>}{canManage && <button className="project-button project-button--danger" onClick={onDelete}>삭제</button>}</div>}
             {!videoView && canEdit && <section className="project-status-editor" aria-labelledby="project-status-editor-title">
@@ -947,6 +947,7 @@ function ProjectDetailView({ detail, loading, error, feedback, canSeeRevenue, ca
                 })}
             </section>}
             {!videoView && <section className="project-section"><h2>프로젝트 상태 변경 이력</h2><ol className="project-history">{[...detail.statusHistory].reverse().map((item, index) => <li key={`${item.changedAt}-${index}`}><strong>{STATUS_LABEL[item.status]}</strong><span>{new Date(item.changedAt).toLocaleString('ko-KR')} · {item.changedByName}</span></li>)}</ol></section>}
+            </ProjectDetailHeader>
         </>
     );
 }
