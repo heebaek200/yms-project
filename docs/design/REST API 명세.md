@@ -1463,6 +1463,8 @@ GET /api/projects/{projectId}/tasks/{taskId}/histories
 
 # 10. Chat 및 WebSocket API
 
+채팅 접근·보관 정책은 REQ-06-01을 따릅니다. 목록에는 조회 가능한 방만 포함합니다. 개별 방의 조회·전송·읽음 갱신·구독 시 현재 참여 권한을 검증하며, 권한 상실 시 기존 구독에도 메시지를 전달하지 않습니다. 접근 불가 시 `FORBIDDEN_CHAT_ACCESS`를 반환합니다.
+
 ## 10.1. 참여 Project 채팅방 목록
 
 GET /api/workspaces/{workspaceId}/chat-rooms
@@ -1477,10 +1479,15 @@ Query:
 
 - projectId
 - projectTitle
+- archived
 - lastMessage
+- lastMessageId
 - lastSenderName
 - lastMessageAt
+- lastReadMessageId
 - unreadCount
+
+메시지가 없는 방의 최근 메시지 관련 필드와 읽음 위치가 없는 방의 `lastReadMessageId`는 NULL입니다.
 
 ## 10.2. 과거 메시지 조회
 
@@ -1491,7 +1498,7 @@ Query:
 - beforeMessageId: 선택
 - size: 기본 50, 최대 100
 
-새 메시지가 계속 추가되는 채팅 특성을 고려하여 page 번호보다 메시지 ID cursor 방식으로 조회합니다.
+`beforeMessageId`를 생략하면 최근 메시지부터 조회합니다. 지정하면 해당 ID 미만의 가장 최근 메시지를 조회합니다. 각 페이지의 `messages`는 ID 오름차순이며, 추가 페이지가 있으면 현재 페이지의 최소 ID를 `nextBeforeMessageId`로 반환합니다. 마지막 페이지는 `nextBeforeMessageId: null`, `hasMore: false`입니다.
 
 응답:
 
@@ -1527,6 +1534,8 @@ PATCH /api/projects/{projectId}/messages/read
 }
 ~~~
 
+현재 Project의 실제 메시지 ID만 허용하며 그 외에는 `400 INVALID_INPUT_VALUE`를 반환합니다. 기존 위치보다 오래된 요청은 현재 위치를 유지합니다. 성공 시 `data.lastReadMessageId`, `data.unreadCount`와 미읽음 집계 기준인 `data.lastMessageId`를 반환합니다. 미읽음 집계 규칙은 REQ-06-04를 따릅니다.
+
 ## 10.4. 실시간 메시지 전송
 
 WebSocket / STOMP
@@ -1541,6 +1550,7 @@ WebSocket / STOMP
 
 ~~~json
 {
+  "clientMessageId": "757fdfe8-d58c-453b-adf9-c79ca2cb19be",
   "message": "가편집 완료했습니다. 확인 부탁드립니다."
 }
 ~~~
@@ -1549,7 +1559,10 @@ WebSocket / STOMP
 
 - 최대 2,000자
 - trim 후 공백 메시지 금지
-- EDIT / VIEW 모두 전송 가능
+- `clientMessageId`는 새 메시지마다 생성하는 UUID입니다. 재시도에는 같은 UUID와 본문을 사용합니다.
+- 보관 Project에 대한 새 메시지 전송은 `ARCHIVED_PROJECT_CHAT_SEND_FORBIDDEN`으로 거부합니다.
+
+발신자 전용 응답 주소는 `/user/queue/chat-message-results`입니다. 응답에는 `projectId`와 `clientMessageId`를 포함하고, 성공 시 10.5의 메시지 객체를 `data`로, 실패 시 `errorCode`와 `message`를 반환합니다. 저장된 메시지와 동일한 발신 참여자·UUID·본문으로 재시도하면 최초 메시지를 반환하며 새 이벤트는 발행하지 않습니다. 같은 키의 다른 본문은 `CHAT_MESSAGE_ID_CONFLICT`로 거부합니다.
 
 ## 10.5. 실시간 메시지 구독
 
@@ -1572,6 +1585,8 @@ WebSocket / STOMP
   "sentAt": "2026-09-21T14:30:00+09:00"
 }
 ~~~
+
+재연결 시 다시 구독하고, 최근 메시지 페이지부터 연결 끊김 전 마지막 수신 ID까지 조회합니다. 조회 중 수신한 이벤트와 조회 결과는 `chatMessageId` 기준으로 병합합니다. 공통 상태는 현재 사용자·제작팀 범위로 관리하고 제작팀 전환 시 기존 데이터·구독을 정리합니다. 늦게 도착한 응답으로 마지막 메시지 ID 또는 읽음 위치를 되돌리지 않습니다.
 
 ---
 
