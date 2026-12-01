@@ -464,7 +464,7 @@ function ProjectTasksPage() {
     const back = (location.state as { listSearch?: string } | null)?.listSearch;
     return (
         <section className="project-area-page project-tasks-page">
-            <ProjectDetailHeader projectId={projectId} title={project.title} channelName={project.channelName} ownerName={project.ownerName} status={project.status} listSearch={back} />
+            <ProjectDetailHeader projectId={projectId} title={project.title} channelName={project.channelName} ownerName={project.ownerName} status={project.status} listSearch={back}>
             {project.archivedAt && <FeedbackMessage type="info" message="보관된 프로젝트의 작업은 조회만 할 수 있습니다." />}
             {feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}
 
@@ -546,6 +546,7 @@ function ProjectTasksPage() {
                 {history.rejectionReason && <p className="project-task-history__reason"><strong>반려 사유</strong>{history.rejectionReason}</p>}
                 {history.changedFields.map(field => <p className="project-task-history__field" key={field.field}><strong>{field.label}</strong><span>{field.previousValue ?? '없음'}</span><span aria-hidden="true">→</span><span>{field.nextValue ?? '없음'}</span></p>)}
             </article>)}</div></ProjectGroupModal>}
+            </ProjectDetailHeader>
         </section>
     );
 }

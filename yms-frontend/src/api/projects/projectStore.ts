@@ -106,6 +106,19 @@ export type StoredProjectOwnerHistory = {
 };
 
 const projectMemberMeta = new Map<number, StoredProjectMemberMeta>();
+type ProjectChangeListener = (before: ProjectDetail | null, after: ProjectDetail | null) => void;
+const projectChangeListeners = new Set<ProjectChangeListener>();
+
+/** 같은 탭의 Mock 기능에 저장 완료된 프로젝트 상태를 전달합니다. */
+export function subscribeProjectChanges(listener: ProjectChangeListener): () => void {
+    projectChangeListeners.add(listener);
+    return () => { projectChangeListeners.delete(listener); };
+}
+
+/** 채팅 참여 초기화가 다음 Mock 요청 전에 끝나도록 동기적으로 알립니다. */
+function notifyProjectChange(before: ProjectDetail | null, after: ProjectDetail | null) {
+    for (const listener of projectChangeListeners) listener(before, after);
+}
 let projectMemberHistories: StoredProjectMemberHistory[] = [];
 let projectOwnerHistories: StoredProjectOwnerHistory[] = [];
 let nextMemberHistoryId = 1;
@@ -275,12 +288,15 @@ export function insertProject(project: Omit<ProjectDetail, 'projectId'>): Projec
     nextProjectId += 1;
     projects = [...projects, cloneProject(created)];
     initializeCreatedProjectMemberRecords(created);
+    notifyProjectChange(null, created);
     return cloneProject(created);
 }
 
 /** 프로젝트의 최신 전체 상태를 교체합니다. */
 export function replaceProject(project: ProjectDetail) {
+    const previous = projects.find(item => item.projectId === project.projectId);
     projects = projects.map(item => item.projectId === project.projectId ? cloneProject(project) : item);
+    if (previous) notifyProjectChange(previous, project);
 }
 
 /** 공유 VideoContent를 참조하는 모든 Project 복사본을 함께 교체해 Mock의 N:M 관계를 일관되게 유지합니다. */
@@ -356,6 +372,7 @@ export function removeProject(projectId: number) {
         }];
     }
     projects = projects.filter(project => project.projectId !== projectId);
+    if (target) notifyProjectChange(target, null);
 }
 
 /** 삭제 프로젝트의 보존 재무 금액을 ProjectGroup 실제 집계에 제공합니다. */
@@ -418,6 +435,7 @@ export function readWorkspaceDepartureProjectImpact(
 /** 제작팀 제외 시 남아 있는 프로젝트 참여를 비활성화합니다. */
 export function deactivateProjectMemberships(workspaceId: number, workspaceMemberId: number, changedByName = 'SYSTEM', changedByWorkspaceMemberId: number | null = null) {
     const changedAt = new Date().toISOString();
+    const before = projects;
     projects = projects.map(project => {
         if (project.workspaceId !== workspaceId) return project;
         const target = project.members.find(member => member.workspaceMemberId === workspaceMemberId && member.active);
@@ -445,5 +463,8 @@ export function deactivateProjectMemberships(workspaceId: number, workspaceMembe
                 ? { ...member, active: false }
                 : member)
         };
+    });
+    projects.forEach((project, index) => {
+        if (project !== before[index]) notifyProjectChange(before[index], project);
     });
 }

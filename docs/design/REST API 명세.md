@@ -1515,6 +1515,9 @@ Query:
     "messages": [
       {
         "chatMessageId": 5001,
+        "previousMessageId": 4998,
+        "projectId": 12,
+        "clientMessageId": "757fdfe8-d58c-453b-adf9-c79ca2cb19be",
         "senderProjectMemberId": 45,
         "senderUserId": 2,
         "senderName": "김편집",
@@ -1587,6 +1590,7 @@ WebSocket / STOMP
   "chatMessageId": 5003,
   "previousMessageId": 5001,
   "projectId": 12,
+  "clientMessageId": "56384cf4-7ba5-4e5a-9644-87c04bb6efb4",
   "senderProjectMemberId": 45,
   "senderUserId": 2,
   "senderName": "김편집",
@@ -1596,6 +1600,8 @@ WebSocket / STOMP
 ~~~
 
 `previousMessageId`는 같은 방에서 바로 앞에 확정된 메시지 ID이며 첫 메시지는 NULL입니다. 전송 성공 응답과 실시간 이벤트는 저장 커밋 후에 보냅니다.
+
+과거 메시지 조회·전송 성공 응답·실시간 메시지는 저장된 `clientMessageId`를 포함합니다. 발신 화면은 프로젝트·발신 사용자·UUID가 일치하는 메시지의 저장을 확인하면 전송 대기 항목을 확정하고, 뒤늦게 도착한 전송 실패로 되돌리지 않습니다.
 
 이벤트가 마지막으로 누락 없이 확보한 메시지에 연결되지 않거나 연결이 복구되면, 이벤트를 보관하고 최근 페이지부터 그 메시지까지 조회합니다. 마지막 확보 위치가 없으면 최근 페이지를 기준으로 시작합니다. 조회 결과와 대기 이벤트를 `chatMessageId`로 중복 제거하고 ID 순서로 병합합니다. 누락 구간을 채우기 전에는 복구 기준과 해당 구간을 건너뛰는 읽음 위치를 전진시키지 않습니다.
 
