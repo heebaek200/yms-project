@@ -6,7 +6,7 @@ import MemberManagement from '../components/workspace-settings/MemberManagement'
 import TaskTypeManagement from '../components/workspace-settings/TaskTypeManagement';
 import { useWorkspace } from '../hooks/useWorkspace';
 import {
-    registerUnsavedChangesGuard
+    isConfirmedNavigation, registerUnsavedChangesGuard
 } from '../navigation/unsavedChangesGuard';
 
 import './WorkspaceSettingsPage.css';
@@ -41,7 +41,7 @@ function WorkspaceSettingsPage() {
     const rawTab = searchParams.get('tab');
     const activeTab = parseSettingsTab(rawTab);
     const blocker = useBlocker(({ currentLocation, nextLocation }) => (
-        isFormDirty
+        !isConfirmedNavigation() && isFormDirty
         && (
             currentLocation.pathname !== nextLocation.pathname
             || currentLocation.search !== nextLocation.search
@@ -61,13 +61,13 @@ function WorkspaceSettingsPage() {
             return;
         }
 
-        return registerUnsavedChangesGuard(() => {
+        return registerUnsavedChangesGuard(deferNavigation => {
             const shouldDiscard = window.confirm(
                 '저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?'
             );
 
             // 제작팀 전환·로그아웃처럼 Route 밖의 상태 변경도 승인 뒤 중복 경고 없이 진행합니다.
-            if (shouldDiscard) {
+            if (shouldDiscard && !deferNavigation) {
                 setIsFormDirty(false);
             }
 

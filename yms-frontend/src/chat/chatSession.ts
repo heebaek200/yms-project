@@ -92,11 +92,43 @@ export class ChatSession {
         const revision = this.listRevision;
         const requestId = ++this.listRequestId;
         const response = await this.adapter.listRooms(query);
-        return epoch === this.epoch && revision === this.listRevision && requestId === this.listRequestId ? response : null;
+        if (epoch !== this.epoch || revision !== this.listRevision || requestId !== this.listRequestId) return null;
+        if (response.success) {
+            for (const room of response.data.items) {
+                const { access } = this.getRoom(room.projectId);
+                // A page supplies summaries but cannot clear a room's access recheck.
+                if (access === 'checking' || access === 'denied') continue;
+                this.mergeSummary(room.projectId, room, access === 'unknown' ? room : undefined);
+                this.reconcileUnread(room.projectId);
+            }
+        }
+        return response;
     }
 
     getRoom(projectId: number) {
         return this.rooms.get(projectId) ?? EMPTY;
+    }
+
+    /** Returns a list-level status without exposing rooms whose access is being rechecked. */
+    getClosedRoomAccessStatus(openProjectId: number | null) {
+        let checking = false;
+        for (const [projectId, room] of this.rooms) {
+            if (projectId === openProjectId || room.access !== 'checking') continue;
+            if (room.roomError !== null) return 'failed';
+            checking = true;
+        }
+        return checking ? 'checking' : 'idle';
+    }
+
+    /** Retries failed closed rooms with the same authority and request guards as an open room. */
+    retryClosedRoomAccess(openProjectId: number | null) {
+        const retries = [];
+        for (const [projectId, room] of this.rooms) {
+            if (projectId !== openProjectId && room.access === 'checking' && room.roomError !== null) {
+                retries.push(this.refreshRoom(projectId, true));
+            }
+        }
+        return Promise.all(retries);
     }
 
     /** Loads a trusted access/archived snapshot and ignores superseded requests. */
@@ -128,14 +160,14 @@ export class ChatSession {
     }
 
     /** Subscribes to bodies only while this room has an open conversation. */
-    openRoom(projectId: number) {
+    openRoom(projectId: number, verifyAccess = false) {
         const runtime = this.getRuntime(projectId);
         runtime.viewers += 1;
-        if (this.getRoom(projectId).access === 'allowed' && this.connection === 'connected') {
+        if (!verifyAccess && this.getRoom(projectId).access === 'allowed' && this.connection === 'connected') {
             this.connectRoom(projectId, runtime);
             void this.loadLatest(projectId);
         } else {
-            void this.refreshRoom(projectId);
+            void this.refreshRoom(projectId, verifyAccess);
         }
         return () => {
             runtime.viewers -= 1;
@@ -324,7 +356,8 @@ export class ChatSession {
         this.connection = status;
         if (status === 'connected') {
             this.runtime.forEach((runtime, projectId) => {
-                if (runtime.viewers || this.getRoom(projectId).access === 'allowed') {
+                const { access } = this.getRoom(projectId);
+                if (runtime.viewers || access === 'allowed' || (this.connectedBefore && access !== 'unknown')) {
                     void this.refreshRoom(projectId, this.connectedBefore);
                 }
             });

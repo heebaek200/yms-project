@@ -21,7 +21,7 @@ import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { ProjectDetailResponse } from '../types/project';
 import type { ProjectTask, ProjectTaskHistory, SaveProjectTaskRequest, TaskStatus } from '../types/projectTask';
 import type { WorkspaceTaskType } from '../types/workspaceSettings';
@@ -147,7 +147,7 @@ function ProjectTasksPage() {
     const directTaskId = Number(searchParams.get('taskId')) || null;
     const requestedPage = Math.max(1, Number(searchParams.get('page')) || 1);
     const requestedDeletionState = searchParams.get('deletedState');
-    const blocker = useBlocker(({ currentLocation, nextLocation }) => !allowSuccessfulSaveNavigationRef.current && formDirty
+    const blocker = useBlocker(({ currentLocation, nextLocation }) => !isConfirmedNavigation() && !allowSuccessfulSaveNavigationRef.current && formDirty
         && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search));
 
     /** 앱 내부 Route 이동이 막히면 변경 폐기 여부를 한 번 확인하고 선택에 따라 진행하거나 유지합니다. */

@@ -145,10 +145,20 @@ let mockNotifications: StoredNotification[] = [
         messageSummary: '썸네일 작업 담당자로 배정되었습니다.',
         timestamp: '2026-09-27T11:00:00+09:00',
         read: false
+    },
+    {
+        notificationId: 506, recipientUserId: 24601, notificationType: 'NEW_CHAT', workspaceId: 1, projectId: 11,
+        projectTitle: '카메라 롱폼 리뷰', senderName: '이편집', messageSummary: '편집본을 확인하고 의견 남길게요.',
+        timestamp: '2026-10-02T12:52:00+09:00', read: false, taskId: null, settlementId: null, workspaceInvitationId: null
+    },
+    {
+        notificationId: 507, recipientUserId: 24601, notificationType: 'NEW_CHAT', workspaceId: 2, projectId: 32,
+        projectTitle: '두 번째 제작팀 마감 작업', senderName: '샘플 크리에이터', messageSummary: '쇼츠 마감본을 확인해 주세요.',
+        timestamp: '2026-10-03T12:10:00+09:00', read: false, taskId: null, settlementId: null, workspaceInvitationId: null
     }
 ];
 
-let nextNotificationId = 506;
+let nextNotificationId = 508;
 
 /** 작업 변경 알림을 Mock 저장소에 추가하고 전역 Provider가 즉시 다시 조회하도록 알립니다. */
 export function appendTaskNotification(notification: Omit<StoredNotification, 'notificationId' | 'notificationType' | 'read' | 'settlementId' | 'workspaceInvitationId'>) {

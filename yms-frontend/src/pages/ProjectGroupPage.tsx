@@ -38,7 +38,7 @@ import ResourceNavigationLink from '../components/common/ResourceNavigationLink'
 import ProjectAreaTabs from '../components/project-groups/ProjectAreaTabs';
 import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type {
     ProjectGroupDetail,
     ProjectGroupFinancialEntry,
@@ -245,7 +245,7 @@ function ProjectGroupPage() {
         || isFinancialFormDirty
         || isConnectFormDirty;
     const blocker = useBlocker(({ currentLocation, nextLocation }) => (
-        !allowSavedNavigationRef.current
+        !isConfirmedNavigation() && !allowSavedNavigationRef.current
         && isFormDirty
         && (
             currentLocation.pathname !== nextLocation.pathname

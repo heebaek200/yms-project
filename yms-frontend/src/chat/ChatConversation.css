@@ -76,6 +76,7 @@
 .chat-conversation__error { color: #a12735; }
 .chat-conversation__error button { margin-left: 6px; }
 .chat-conversation__composer textarea { flex: 1; min-width: 0; resize: vertical; }
+.chat-conversation__shortcut { color: var(--color-text-muted); }
 .chat-conversation__badge { margin-left: 6px; color: var(--color-primary); font-weight: 800; }
 
 @media (max-width: 950px) {

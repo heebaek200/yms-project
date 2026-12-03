@@ -91,6 +91,11 @@ if (camera) {
         appendMessage(11, camera.members[index % 2], replies[index % replies.length], new Date(Date.UTC(2026, 9, 2, 3, index)).toISOString(), clientMessageId);
     }
 }
+const sample = readProject(2, 32);
+const sampleOwner = sample?.members.find(member => member.isOwner);
+if (sampleOwner) {
+    appendMessage(32, sampleOwner, '쇼츠 마감본을 확인해 주세요.', '2026-10-03T12:10:00+09:00', '00000000-0000-4000-8000-000000000052');
+}
 readProjects().forEach(project => initializeReads(project));
 
 /** 읽음 위치와 미읽음 수를 같은 저장소 시점에서 계산합니다. */
@@ -173,9 +178,15 @@ export function createMockChatAdapter(scope: ChatScope): ChatAdapter {
                 const access = membership(scope, project.projectId);
                 return access ? [summarize(access.project, access.memberId)] : [];
             }).filter(room => [room.projectTitle, room.lastMessage].some(text => text?.toLowerCase().includes(keyword)));
-            rooms.sort((left, right) => (right.lastMessageId ?? 0) - (left.lastMessageId ?? 0) || left.projectId - right.projectId);
+            rooms.sort((left, right) => {
+                if (left.lastMessageAt && right.lastMessageAt) {
+                    return Date.parse(right.lastMessageAt) - Date.parse(left.lastMessageAt) || left.projectId - right.projectId;
+                }
+                return Number(Boolean(right.lastMessageAt)) - Number(Boolean(left.lastMessageAt)) || left.projectId - right.projectId;
+            });
             const size = Number.isInteger(query.size) ? Math.max(1, Math.min(query.size!, 100)) : 20;
-            const page = Number.isInteger(query.page) ? Math.max(1, query.page!) : 1;
+            const requestedPage = Number.isInteger(query.page) ? Math.max(1, query.page!) : 1;
+            const page = Math.min(requestedPage, Math.max(1, Math.ceil(rooms.length / size)));
             return { success: true, data: { items: rooms.slice((page - 1) * size, page * size), page, size, totalCount: rooms.length } };
         }),
         getRoom: projectId => request('room', () => {
