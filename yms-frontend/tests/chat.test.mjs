@@ -193,6 +193,59 @@ test('a stale list snapshot cannot restore unread or override a denied room', as
     }
 });
 
+test('closed room retries retain access checks and ignore responses from stopped sessions', async () => {
+    const summary = data(await ownerApi.getRoom(11));
+    const fake = controlledAdapter(summary, []);
+    const failure = { success: false, errorCode: 'CHAT_TEMPORARILY_UNAVAILABLE', message: 'Try again' };
+    const forbidden = { success: false, errorCode: 'FORBIDDEN_CHAT_ACCESS', message: 'Denied' };
+    const session = new ChatSession(owner, fake.adapter);
+    session.start();
+    try {
+        await session.refreshRoom(11);
+        fake.adapter.getRoom = async () => failure;
+        await session.refreshRoom(11, true);
+        assert.equal(session.getClosedRoomAccessStatus(11), 'idle');
+        assert.equal(session.getClosedRoomAccessStatus(null), 'failed');
+        await session.listRooms();
+        assert.equal(session.getRoom(11).access, 'checking');
+
+        const restored = deferred();
+        fake.adapter.getRoom = () => restored.promise;
+        const retry = session.retryClosedRoomAccess(null);
+        assert.equal(session.getClosedRoomAccessStatus(null), 'checking');
+        restored.resolve({ success: true, data: summary });
+        await retry;
+        assert.equal(session.getRoom(11).access, 'allowed');
+        assert.equal(session.getClosedRoomAccessStatus(null), 'idle');
+
+        fake.adapter.getRoom = async () => failure;
+        await session.refreshRoom(11, true);
+        const late = deferred();
+        fake.adapter.getRoom = () => late.promise;
+        const staleRetry = session.retryClosedRoomAccess(null);
+        fake.adapter.getRoom = async () => forbidden;
+        await session.refreshRoom(11, true);
+        late.resolve({ success: true, data: summary });
+        await staleRetry;
+        assert.equal(session.getRoom(11).access, 'denied');
+        assert.equal(session.getRoom(11).room, null);
+        assert.equal(session.getClosedRoomAccessStatus(null), 'idle');
+
+        fake.adapter.getRoom = async () => failure;
+        await session.refreshRoom(11, true);
+        const abandoned = deferred();
+        fake.adapter.getRoom = () => abandoned.promise;
+        const oldScopeRetry = session.retryClosedRoomAccess(null);
+        session.stop();
+        abandoned.resolve({ success: true, data: summary });
+        await oldScopeRetry;
+        assert.equal(session.getRoom(11).access, 'unknown');
+        assert.equal(session.getClosedRoomAccessStatus(null), 'idle');
+    } finally {
+        session.stop();
+    }
+});
+
 test('mock failure and reconnect recover the gap without a duplicate, including lost send result', async () => {
     const session = new ChatSession(owner, ownerApi);
     session.start();

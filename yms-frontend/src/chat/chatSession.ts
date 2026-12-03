@@ -109,6 +109,28 @@ export class ChatSession {
         return this.rooms.get(projectId) ?? EMPTY;
     }
 
+    /** Returns a list-level status without exposing rooms whose access is being rechecked. */
+    getClosedRoomAccessStatus(openProjectId: number | null) {
+        let checking = false;
+        for (const [projectId, room] of this.rooms) {
+            if (projectId === openProjectId || room.access !== 'checking') continue;
+            if (room.roomError !== null) return 'failed';
+            checking = true;
+        }
+        return checking ? 'checking' : 'idle';
+    }
+
+    /** Retries failed closed rooms with the same authority and request guards as an open room. */
+    retryClosedRoomAccess(openProjectId: number | null) {
+        const retries = [];
+        for (const [projectId, room] of this.rooms) {
+            if (projectId !== openProjectId && room.access === 'checking' && room.roomError !== null) {
+                retries.push(this.refreshRoom(projectId, true));
+            }
+        }
+        return Promise.all(retries);
+    }
+
     /** Loads a trusted access/archived snapshot and ignores superseded requests. */
     async refreshRoom(projectId: number, verifyAccess = false) {
         const runtime = this.getRuntime(projectId);

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { getProjectMembers } from '../api/projects/projectMembers';
 import ChatConversation from '../chat/ChatConversation';
@@ -27,6 +27,7 @@ function Messenger({ session }: { session: ChatSession }) {
     const requestedId = Number(rawSelection);
     const projectId = rawSelection && /^\d+$/.test(rawSelection) && Number.isSafeInteger(requestedId) && requestedId > 0 ? requestedId : null;
     const selected = useChatRoom(session, projectId ?? 0);
+    const closedRoomAccess = useSyncExternalStore(session.subscribe, () => session.getClosedRoomAccessStatus(projectId));
     const [notice, setNotice] = useState('');
     const [input, setInput] = useState('');
     const [composing, setComposing] = useState(false);
@@ -90,6 +91,11 @@ function Messenger({ session }: { session: ChatSession }) {
                 <input type="search" aria-label="채팅방 검색" placeholder="프로젝트명 또는 최근 메시지 검색" value={input}
                     onChange={event => setInput(event.target.value)} onCompositionStart={() => setComposing(true)}
                     onCompositionEnd={event => { setInput(event.currentTarget.value); setComposing(false); }} />
+                {closedRoomAccess === 'checking' && <p role="status">채팅방 접근 권한을 확인하는 중입니다.</p>}
+                {closedRoomAccess === 'failed' && <div className="messenger-rooms__access-error">
+                    <p role="status">일부 채팅방의 접근 권한을 확인하지 못했습니다.</p>
+                    <button type="button" className="project-button" onClick={() => void session.retryClosedRoomAccess(projectId)}>다시 확인</button>
+                </div>}
                 {!current && <p role="status">채팅방을 불러오는 중입니다.</p>}
                 {current?.error && <div role="alert"><p>{current.error}</p><button className="project-button" type="button" onClick={() => setListRetry(value => value + 1)}>다시 시도</button></div>}
                 {page && (page.totalCount ? <ul className="messenger-rooms__list">

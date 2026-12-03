@@ -10,6 +10,8 @@
     background: var(--color-background);
 }
 .messenger-rooms input { width: 100%; }
+.messenger-rooms__access-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.messenger-rooms__access-error p { margin: 0; color: var(--color-text-muted); }
 .messenger-placeholder { margin: 0; color: var(--color-text-muted); }
 .messenger-rooms__list { display: grid; gap: 6px; padding: 0; margin: 12px 0 0; list-style: none; }
 .messenger-room {
