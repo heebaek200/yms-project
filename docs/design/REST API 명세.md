@@ -1473,9 +1473,22 @@ GET /api/workspaces/{workspaceId}/chat-rooms
 
 Query:
 
-- keyword
-- page
-- size
+- `keyword`: 선택. 앞뒤 공백을 제거하고 대소문자를 무시해 `projectTitle` 또는 최근 메시지 요약(`lastMessage`)의 부분 일치를 검색합니다. 생략하거나 공백만 입력하면 검색 조건을 적용하지 않습니다.
+- `page`: 1부터 시작하며 기본값은 1입니다.
+- `size`: 1~100이며 기본값은 20입니다.
+
+검색 결과를 `lastMessageAt` 내림차순으로 정렬합니다. 메시지가 없는 방은 뒤에 배치하고, 시각이 같거나 모두 NULL이면 `projectId` 오름차순으로 정렬합니다.
+
+응답 `data`:
+
+| 필드 | 타입 | 의미 |
+| --- | --- | --- |
+| `items` | 방 요약 배열 | 보정된 페이지의 채팅방 목록 |
+| `page` | 정수 | 실제 반환한 페이지 |
+| `size` | 정수 | 적용한 페이지 크기 |
+| `totalCount` | 정수 | 검색 조건에 일치하는 전체 방 수 |
+
+요청 페이지가 마지막 페이지를 넘으면 마지막 유효 페이지를 반환합니다. 결과가 0건이면 `page: 1`, `items: []`, `totalCount: 0`을 반환합니다.
 
 방 요약 필드:
 
@@ -1493,7 +1506,7 @@ Query:
 
 GET /api/workspaces/{workspaceId}/chat-rooms/{projectId}
 
-검색·페이지와 무관하게 해당 방의 요약을 `data`로 반환합니다. 두 조회 모두 `lastMessageId`, `lastReadMessageId`, `unreadCount`를 같은 집계 시점에서 읽습니다.
+검색·페이지와 무관하게 해당 방의 요약을 `data`로 반환합니다. URL의 `workspaceId`를 기준으로 대상 제작팀과 Project의 현재 참여 권한을 확인하므로, 알림 이동 전에 제작팀 선택을 바꾸지 않고 조회할 수 있습니다. 두 조회 모두 `lastMessageId`, `lastReadMessageId`, `unreadCount`를 같은 집계 시점에서 읽습니다.
 
 ## 10.2. 과거 메시지 조회
 
