@@ -26,7 +26,7 @@ import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, PrimaryProjectChangeReasonType, ProjectAccessRole, ProjectDetailResponse, ProjectListItemResponse, ProjectRevenueOption, ProjectVideoType, VideoContentProjectCandidate, VideoContentResponse, YouTubePublicationResponse, YouTubeRemovalReason } from '../types/project';
 import type { ProjectStatus } from '../types/projectGroup';
 import type { WorkspaceChannelListItem } from '../types/workspaceSettings';
@@ -134,7 +134,7 @@ function ProjectsPage() {
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
     const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}`;
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
-    const blocker = useBlocker(({ currentLocation, nextLocation }) => !allowNavigation.current && dirty && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search));
+    const blocker = useBlocker(({ currentLocation, nextLocation }) => !isConfirmedNavigation() && !allowNavigation.current && dirty && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search));
 
     // 응답 적용 기준을 Paint 전에 갱신해 이전 제작팀·Route 요청이 새 화면을 덮어쓰지 못하게 합니다.
     useLayoutEffect(() => {

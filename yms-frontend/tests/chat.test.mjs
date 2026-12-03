@@ -147,6 +147,52 @@ test('closed rooms receive summaries independently of search and page', async ()
     }
 });
 
+test('filtered room pages are clamped after participation ends', async () => {
+    const before = data(await ownerApi.listRooms({ size: 1 }));
+    const last = data(await ownerApi.listRooms({ size: 1, page: before.totalCount }));
+    const project = readProject(1, last.items[0].projectId);
+    try {
+        replaceProject({ ...project, members: project.members.map(member => member.userId === owner.userId ? { ...member, active: false } : member) });
+        const refreshed = data(await ownerApi.listRooms({ size: 1, page: last.page }));
+        assert.equal(refreshed.totalCount, before.totalCount - 1);
+        assert.equal(refreshed.page, last.page - 1);
+        assert.equal(refreshed.items.length, 1);
+        assert.deepEqual(data(await ownerApi.listRooms({ keyword: '일치하지 않는 검색어', page: 99 })), {
+            items: [], page: 1, size: 20, totalCount: 0
+        });
+    } finally {
+        replaceProject(project);
+    }
+});
+
+test('a stale list snapshot cannot restore unread or override a denied room', async () => {
+    const snapshot = { ...data(await ownerApi.getRoom(11)), lastMessageId: 5005, lastReadMessageId: 5003, unreadCount: 2 };
+    const fake = controlledAdapter(snapshot, [message(5005, 5003)]);
+    const session = new ChatSession(owner, fake.adapter);
+    session.start();
+    const close = session.openRoom(11);
+    try {
+        await waitFor(() => session.getRoom(11).loaded);
+        fake.adapter.markRead = async () => ({ success: true, data: { lastReadMessageId: 5005, lastMessageId: 5005, unreadCount: 0 } });
+        await session.markVisible(11, 5005);
+        await session.listRooms();
+        assert.equal(session.getRoom(11).room.unreadCount, 0);
+
+        const pending = deferred();
+        fake.adapter.getRoom = () => pending.promise;
+        fake.room({ type: 'ROOM_REMOVED', workspaceId: 1, projectId: 11 });
+        await session.listRooms();
+        assert.equal(session.getRoom(11).access, 'checking');
+        pending.resolve({ success: false, errorCode: 'FORBIDDEN_CHAT_ACCESS', message: 'Denied' });
+        await waitFor(() => session.getRoom(11).access === 'denied');
+        await session.listRooms();
+        assert.equal(session.getRoom(11).room, null);
+    } finally {
+        close();
+        session.stop();
+    }
+});
+
 test('mock failure and reconnect recover the gap without a duplicate, including lost send result', async () => {
     const session = new ChatSession(owner, ownerApi);
     session.start();

@@ -1,13 +1,19 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useChatRoom } from './chatContext';
 import type { ChatSession } from './chatSession';
 import './ChatConversation.css';
 
-type Props = { session: ChatSession; projectId: number; onClose: () => void };
+type Props = {
+    session: ChatSession;
+    projectId: number;
+    onClose: () => void;
+    mode?: 'panel' | 'messenger';
+    members?: ReactNode;
+};
 
 /** 프로젝트 상세와 통합 메신저에서 재사용하는 방 대화 UI입니다. */
-export default function ChatConversation({ session, projectId, onClose }: Props) {
+export default function ChatConversation({ session, projectId, onClose, mode = 'panel', members }: Props) {
     const state = useChatRoom(session, projectId);
     const [draft, setDraft] = useState('');
     const viewport = useRef<HTMLDivElement>(null);
@@ -19,7 +25,7 @@ export default function ChatConversation({ session, projectId, onClose }: Props)
     const visible = state.access === 'allowed';
     const canSend = visible && state.room?.archived === false && state.connection === 'connected';
 
-    useEffect(() => session.openRoom(projectId), [projectId, session]);
+    useLayoutEffect(() => session.openRoom(projectId, mode === 'messenger'), [projectId, session, mode]);
     useEffect(() => { heading.current?.focus(); }, []);
 
     useLayoutEffect(() => {
@@ -91,10 +97,13 @@ export default function ChatConversation({ session, projectId, onClose }: Props)
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) onClose();
     }}>
         <header className="chat-conversation__header">
-            <h2 id={`chat-title-${projectId}`} tabIndex={-1} ref={heading}>프로젝트 채팅</h2>
-            <button type="button" className="project-button" onClick={onClose}>채팅 닫기</button>
+            <h2 id={`chat-title-${projectId}`} tabIndex={-1} ref={heading}>{mode === 'messenger' && visible ? state.room?.projectTitle : '프로젝트 채팅'}</h2>
+            <button type="button" className="project-button" onClick={onClose}>{mode === 'messenger' ? '목록으로 돌아가기' : '채팅 닫기'}</button>
         </header>
-        {visible && <Link className="chat-conversation__link" to={`/messenger?projectId=${projectId}`}>메신저에서 보기</Link>}
+        {visible && (mode === 'messenger' ? <div className="chat-conversation__links">
+            <Link className="chat-conversation__link" to={`/projects/${projectId}`}>프로젝트 바로가기</Link>
+            {members}
+        </div> : <Link className="chat-conversation__link" to={`/messenger?projectId=${projectId}`}>메신저에서 보기</Link>)}
         {state.connection !== 'connected' && <div className="chat-conversation__status" role="status">
             {state.connection === 'connecting' ? '채팅 연결 중…' : <>채팅 연결이 끊겼습니다. <button type="button" className="project-button" onClick={() => session.reconnect()}>다시 연결</button></>}
         </div>}

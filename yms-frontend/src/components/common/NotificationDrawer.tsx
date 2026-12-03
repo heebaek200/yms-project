@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
+import { useChatNotificationNavigation } from '../../hooks/useChatNotificationNavigation';
 import CloseIcon from './CloseIcon';
 import NotificationList from './NotificationList';
 
@@ -21,6 +22,7 @@ type NotificationFilter = 'ALL' | 'UNREAD';
  */
 function NotificationDrawer({ onClose }: NotificationDrawerProps) {
     const navigate = useNavigate();
+    const chatNavigation = useChatNotificationNavigation();
     const {
         notifications,
         unreadCount,
@@ -66,6 +68,11 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
      * 작업 알림은 Project 작업 탭의 해당 작업으로 이동하고 Drawer를 닫습니다.
      */
     const handleNotificationSelect = async (notification: NotificationItem) => {
+        if (notification.notificationType === 'NEW_CHAT') {
+            if (await chatNavigation.open(notification)) onClose();
+            return;
+        }
+        chatNavigation.cancel();
         if (!notification.read) {
             await readNotification(notification.notificationId);
         }
@@ -152,12 +159,14 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
                 </div>
 
                 <div className="notification-drawer__content">
+                    {chatNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
+                    {chatNavigation.feedback?.message && <p role="alert">{chatNavigation.feedback.message}</p>}
                     <NotificationList
                         notifications={visibleNotifications}
                         isLoading={isLoading}
                         updatingNotificationIds={updatingNotificationIds}
                         isReadingAll={isReadingAll}
-                        errorMessage={errorMessage}
+                        errorMessage={chatNavigation.feedback?.message ? null : errorMessage}
                         emptyMessage={filter === 'UNREAD'
                             ? '읽지 않은 알림이 없습니다.'
                             : '알림이 없습니다.'

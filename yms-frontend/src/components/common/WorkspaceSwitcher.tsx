@@ -140,7 +140,7 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination !== location.pathname) {
+        if (destination !== location.pathname || (destination === '/messenger' && location.search)) {
             navigate(destination, { replace: true });
         }
 

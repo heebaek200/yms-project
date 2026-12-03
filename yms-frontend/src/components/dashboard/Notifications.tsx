@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
+import { useChatNotificationNavigation } from '../../hooks/useChatNotificationNavigation';
 import NotificationList from '../common/NotificationList';
 
 import './Notifications.css';
@@ -20,6 +21,7 @@ const DASHBOARD_NOTIFICATION_LIMIT = 5;
  */
 function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
     const navigate = useNavigate();
+    const chatNavigation = useChatNotificationNavigation();
 
     const {
         notifications,
@@ -51,6 +53,11 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
      * 프로젝트 알림만 상세로 이동하고 정산·초대 알림은 이번 범위에서 읽음 처리만 합니다.
      */
     const handleNotificationSelect = async (notification: NotificationItem) => {
+        if (notification.notificationType === 'NEW_CHAT') {
+            await chatNavigation.open(notification);
+            return;
+        }
+        chatNavigation.cancel();
         const succeeded = await readNotification(notification.notificationId);
 
         // 읽음 처리 실패 시 현재 화면과 알림을 유지하여 사용자가 실패를 확인할 수 있게 합니다.
@@ -64,6 +71,8 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
 
     return (
         <div className="dashboard-notification-feed">
+            {chatNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
+            {chatNavigation.feedback?.message && <p role="alert">{chatNavigation.feedback.message}</p>}
             {!isLoading && !errorMessage && (
                 <p className="dashboard-notification-feed__summary">
                     현재 제작팀의 읽지 않은 알림이{' '}
@@ -76,7 +85,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
                 isLoading={isLoading}
                 updatingNotificationIds={updatingNotificationIds}
                 isReadingAll={isReadingAll}
-                errorMessage={errorMessage}
+                errorMessage={chatNavigation.feedback?.message ? null : errorMessage}
                 emptyMessage="새로운 알림이 없습니다."
                 onNotificationSelect={handleNotificationSelect}
             />

@@ -92,7 +92,17 @@ export class ChatSession {
         const revision = this.listRevision;
         const requestId = ++this.listRequestId;
         const response = await this.adapter.listRooms(query);
-        return epoch === this.epoch && revision === this.listRevision && requestId === this.listRequestId ? response : null;
+        if (epoch !== this.epoch || revision !== this.listRevision || requestId !== this.listRequestId) return null;
+        if (response.success) {
+            for (const room of response.data.items) {
+                const { access } = this.getRoom(room.projectId);
+                // A page supplies summaries but cannot clear a room's access recheck.
+                if (access === 'checking' || access === 'denied') continue;
+                this.mergeSummary(room.projectId, room, access === 'unknown' ? room : undefined);
+                this.reconcileUnread(room.projectId);
+            }
+        }
+        return response;
     }
 
     getRoom(projectId: number) {
@@ -128,14 +138,14 @@ export class ChatSession {
     }
 
     /** Subscribes to bodies only while this room has an open conversation. */
-    openRoom(projectId: number) {
+    openRoom(projectId: number, verifyAccess = false) {
         const runtime = this.getRuntime(projectId);
         runtime.viewers += 1;
-        if (this.getRoom(projectId).access === 'allowed' && this.connection === 'connected') {
+        if (!verifyAccess && this.getRoom(projectId).access === 'allowed' && this.connection === 'connected') {
             this.connectRoom(projectId, runtime);
             void this.loadLatest(projectId);
         } else {
-            void this.refreshRoom(projectId);
+            void this.refreshRoom(projectId, verifyAccess);
         }
         return () => {
             runtime.viewers -= 1;
@@ -324,7 +334,8 @@ export class ChatSession {
         this.connection = status;
         if (status === 'connected') {
             this.runtime.forEach((runtime, projectId) => {
-                if (runtime.viewers || this.getRoom(projectId).access === 'allowed') {
+                const { access } = this.getRoom(projectId);
+                if (runtime.viewers || access === 'allowed' || (this.connectedBefore && access !== 'unknown')) {
                     void this.refreshRoom(projectId, this.connectedBefore);
                 }
             });

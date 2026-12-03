@@ -15,6 +15,7 @@ import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
 import DashboardPage from '../pages/DashboardPage';
 import NotFoundPage from '../pages/NotFoundPage';
 import ComingSoonPage from '../pages/ComingSoonPage';
+import MessengerPage from '../pages/MessengerPage';
 import WorkspaceSettingsPage from '../pages/WorkspaceSettingsPage';
 import ProjectsPage from '../pages/ProjectsPage';
 import ProjectMembersPage from '../pages/ProjectMembersPage';
@@ -256,10 +257,10 @@ const router = createBrowserRouter(
                     element={<ProjectMembersPage />}
                 />
 
-                {/* SCR-09 메신저 예정 Route */}
+                {/* SCR-09 메신저 */}
                 <Route
                     path="/messenger"
-                    element={<ComingSoonPage featureName="메신저" />}
+                    element={<MessengerPage />}
                 />
 
                 {/* SCR-11A 제작팀 정산 관리 예정 Route */}
