@@ -1943,6 +1943,8 @@ Query:
 - status: ACTIVE / VOIDED / ALL
 - page / size
 
+`scopeType`과 대상 ID 필터는 항목의 직접 귀속을 기준으로 적용합니다. 프로젝트 그룹 필터에는 그룹 직접 항목만, 채널 필터에는 채널 직접 항목만 포함합니다.
+
 ## 12.2. Expense 등록
 
 POST /api/workspaces/{workspaceId}/expenses
@@ -1969,13 +1971,15 @@ scopeType:
 - PROJECT_GROUP
 - PROJECT
 
-선택한 scopeType에 해당하는 FK 하나만 값이 있어야 합니다.
+대상은 요청 제작팀에 속해야 합니다. `WORKSPACE`는 세 대상 FK가 모두 NULL이어야 하며, 나머지 귀속 단위는 해당 FK 하나만 값을 가집니다. 보관 프로젝트, 비활성 채널, 완료·취소 프로젝트 그룹은 귀속 대상으로 지정할 수 있습니다. 논리 삭제된 프로젝트는 신규 귀속 대상으로 지정할 수 없습니다.
 
 ## 12.3. Expense 수정
 
 PATCH /api/workspaces/{workspaceId}/expenses/{expenseId}
 
 VOIDED Expense는 일반 수정할 수 없습니다.
+
+`ACTIVE` 항목은 귀속을 변경할 수 있습니다. 새 귀속은 등록과 같은 규칙으로 검증하고, 귀속 단위와 대상 FK는 함께 갱신합니다. 논리 삭제된 프로젝트에 이미 귀속된 항목은 출처와 함께 조회하거나 무효 처리할 수 있으며 수정은 차단합니다. `ACTIVE`인 기존 항목은 무효 처리 전까지 실제 합계에 포함합니다.
 
 ## 12.4. Expense 무효 처리
 
@@ -2015,7 +2019,7 @@ Revenue에는 실제 금액만 저장합니다.
 
 조회수 기반 예상 플랫폼 수익을 Revenue API로 등록하거나 자동 생성하지 않습니다.
 
-ProjectGroup 상세 화면에서 Expense / Revenue를 등록할 때는 각각 scopeType을 PROJECT_GROUP으로, projectGroupId를 현재 상세 대상 ID로 고정합니다. 계약 예정액, 청구, 입금 여부, 미수금과 세금계산서는 이 API에서 관리하지 않습니다.
+ProjectGroup 상세 화면에서 Expense / Revenue를 등록·수정할 때는 `scopeType`을 `PROJECT_GROUP`으로, `projectGroupId`를 현재 상세 대상 ID로 고정합니다. 계약 예정액, 청구, 입금 여부, 미수금과 세금계산서는 이 API에서 관리하지 않습니다.
 
 ---
 

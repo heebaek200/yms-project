@@ -351,8 +351,6 @@ export async function createWorkspaceProjectGroup(
         ...validation.normalized,
         status: 'PLANNING',
         createdAt: new Date().toISOString(),
-        directExpenses: [],
-        directRevenues: []
     });
     attachProjects(group.projectGroupId, requestedProjectIds);
 

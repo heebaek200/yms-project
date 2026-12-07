@@ -15,6 +15,7 @@ import {
 
 import {
     createFinancialEntry,
+    FINANCIAL_ENTRY_TYPES,
     updateFinancialEntry,
     voidFinancialEntry,
     type FinancialEntryKind
@@ -37,6 +38,9 @@ import FilterResetButton from '../components/common/FilterResetButton';
 import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
 import ProjectAreaTabs from '../components/project-groups/ProjectAreaTabs';
 import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import FinancialForm from '../components/finance/FinancialForm';
+import { EMPTY_FINANCIAL_FORM, type FinancialFormValues } from '../components/finance/financialFormFields';
+import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type {
@@ -48,6 +52,7 @@ import type {
 } from '../types/projectGroup';
 import {
     formatMoney,
+    toEditableMoneyValue,
     getDecimalSign,
     roundDecimal
 } from '../utils/decimal';
@@ -61,13 +66,6 @@ type GroupFormValues = {
     endDate: string;
     status: ProjectGroupStatus;
     projectIds: number[];
-};
-
-type FinancialFormValues = {
-    entryType: string;
-    amount: string;
-    occurredOn: string;
-    memo: string;
 };
 
 type FeedbackState = {
@@ -87,13 +85,6 @@ const EMPTY_GROUP_FORM: GroupFormValues = {
     projectIds: []
 };
 
-const EMPTY_FINANCIAL_FORM: FinancialFormValues = {
-    entryType: '',
-    amount: '',
-    occurredOn: '',
-    memo: ''
-};
-
 const STATUS_META: Record<ProjectGroupStatus, {
     label: string;
     className: string;
@@ -110,27 +101,6 @@ const PROJECT_STATUS_LABEL: Record<ProjectGroupProject['status'], string> = {
     REVIEW: '검수 중',
     UPLOADED: '업로드 완료',
     CANCELLED: '취소'
-};
-
-const FINANCIAL_ENTRY_TYPES: Record<FinancialEntryKind, ReadonlyArray<{
-    value: string;
-    label: string;
-}>> = {
-    REVENUE: [
-        { value: 'SPONSORSHIP', label: '브랜드 광고·협찬' },
-        { value: 'AFFILIATE', label: '제휴 수익' },
-        { value: 'MERCHANDISE', label: '상품·굿즈 판매' },
-        { value: 'MEMBERSHIP', label: '멤버십·후원' },
-        { value: 'OTHER', label: '기타 수익' }
-    ],
-    EXPENSE: [
-        { value: 'STUDIO', label: '장소·대관' },
-        { value: 'EQUIPMENT', label: '장비 구매·렌탈' },
-        { value: 'OUTSOURCING', label: '외주 제작' },
-        { value: 'LICENSE', label: '음원·라이선스' },
-        { value: 'ADVERTISING', label: '광고 집행' },
-        { value: 'OTHER', label: '기타 비용' }
-    ]
 };
 
 /** BigDecimal 호환 금액 문자열을 정밀도 손실 없이 원화 표시로 변환합니다. */
@@ -179,7 +149,7 @@ function toFinancialFormValues(
 ): FinancialFormValues {
     return {
         entryType: entry.entryType,
-        amount: entry.amount,
+        amount: toEditableMoneyValue(entry.amount),
         occurredOn: entry.occurredOn,
         memo: entry.memo ?? ''
     };
@@ -188,6 +158,7 @@ function toFinancialFormValues(
 /** 목록·상세·폼 상태를 결합해 ProjectGroup CRUD와 직접 재무 입력 화면을 제공합니다. */
 function ProjectGroupPage() {
     const { currentWorkspace } = useWorkspace();
+    const { user } = useAuth();
     const { projectGroupId: rawProjectGroupId } = useParams();
     const navigate = useNavigate();
     const projectGroupId = rawProjectGroupId
@@ -863,7 +834,7 @@ function ProjectGroupPage() {
     /** 현재 그룹에 직접 귀속되는 Expense 또는 Revenue를 생성하거나 수정합니다. */
     const handleFinancialSubmit = async (event: React.SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        if (!currentWorkspace || !detail || !financialModalKind) {
+        if (!currentWorkspace || !user || !detail || !financialModalKind) {
             return;
         }
 
@@ -883,12 +854,15 @@ function ProjectGroupPage() {
             const response = editingEntry
                 ? await updateFinancialEntry(
                     currentWorkspace.workspaceId,
+                    user.userId,
                     financialModalKind,
                     editingEntry.entryId,
-                    request
+                    request,
+                    detail.projectGroupId
                 )
                 : await createFinancialEntry(
                     currentWorkspace.workspaceId,
+                    user.userId,
                     financialModalKind,
                     request
                 );
@@ -943,7 +917,7 @@ function ProjectGroupPage() {
         kind: FinancialEntryKind,
         entry: ProjectGroupFinancialEntry
     ) => {
-        if (mutationLockRef.current || !currentWorkspace || !detail || !window.confirm(
+        if (mutationLockRef.current || !currentWorkspace || !user || !detail || !window.confirm(
             `${kind === 'REVENUE' ? '수익' : '비용'} 항목을 무효 처리할까요? 이력은 남고 재무 합계에서 제외됩니다.`
         )) {
             return;
@@ -957,9 +931,10 @@ function ProjectGroupPage() {
         try {
             const response = await voidFinancialEntry(
                 currentWorkspace.workspaceId,
-                detail.projectGroupId,
+                user.userId,
                 kind,
-                entry.entryId
+                entry.entryId,
+                detail.projectGroupId
             );
             if (!isCurrentViewContext(requestContextKey)) {
                 return;
@@ -1182,7 +1157,7 @@ function ProjectGroupPage() {
                     description={`${detail.name} 프로젝트 그룹에 직접 귀속됩니다.`}
                     onRequestClose={closeModal}
                 >
-                    <FinancialForm
+                    <FinancialForm fixedGroup
                         formRef={financialFormRef}
                         kind={financialModalKind}
                         values={financialForm}
@@ -1641,55 +1616,6 @@ function ProjectConnectForm({
             <div className="project-group-form__actions">
                 <button type="button" className="project-group-button" disabled={isSubmitting} onClick={onCancel}>취소</button>
                 <button type="submit" className="project-group-button project-group-button--primary" disabled={isSubmitting || isProjectsLoading || projects.length === 0}>{isSubmitting ? '연결 중...' : '연결'}</button>
-            </div>
-        </form>
-    );
-}
-
-type FinancialFormProps = {
-    formRef: React.RefObject<HTMLFormElement | null>;
-    kind: FinancialEntryKind;
-    values: FinancialFormValues;
-    errors: FieldErrors<FinancialFormValues>;
-    isSubmitting: boolean;
-    modalError: string | null;
-    onChange: (field: keyof FinancialFormValues, value: string) => void;
-    onCancel: () => void;
-    onSubmit: (event: React.SubmitEvent<HTMLFormElement>) => void;
-};
-
-/** 현재 ProjectGroup 귀속이 고정된 직접 Expense·Revenue 공통 입력 폼입니다. */
-function FinancialForm({
-    formRef,
-    kind,
-    values,
-    errors,
-    isSubmitting,
-    modalError,
-    onChange,
-    onCancel,
-    onSubmit
-}: FinancialFormProps) {
-    return (
-        <form ref={formRef} className="project-group-form" onSubmit={onSubmit} noValidate>
-            {modalError && <FeedbackMessage type="error" message={modalError} />}
-            <label className="project-group-field">
-                <span>{kind === 'REVENUE' ? '수익 유형' : '비용 유형'}</span>
-                <select data-autofocus value={values.entryType} disabled={isSubmitting} aria-invalid={Boolean(errors.entryType)} onChange={event => onChange('entryType', event.target.value)}>
-                    <option value="">선택</option>
-                    {FINANCIAL_ENTRY_TYPES[kind].map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                </select>
-                {errors.entryType && <small role="alert">{errors.entryType}</small>}
-            </label>
-            <div className="project-group-form__dates">
-                <label className="project-group-field"><span>금액</span><div className="project-group-amount-input"><input inputMode="decimal" value={values.amount} disabled={isSubmitting} aria-invalid={Boolean(errors.amount)} onChange={event => onChange('amount', event.target.value)} /><span>원</span></div>{errors.amount && <small role="alert">{errors.amount}</small>}</label>
-                <label className="project-group-field"><span>발생일 또는 정산 기준일</span><input type="date" value={values.occurredOn} disabled={isSubmitting} aria-invalid={Boolean(errors.occurredOn)} onChange={event => onChange('occurredOn', event.target.value)} />{errors.occurredOn && <small role="alert">{errors.occurredOn}</small>}</label>
-            </div>
-            <label className="project-group-field"><span>메모 <em>선택</em></span><textarea value={values.memo} maxLength={500} rows={3} disabled={isSubmitting} onChange={event => onChange('memo', event.target.value)} /></label>
-            <p className="project-group-form__notice">귀속 대상은 현재 프로젝트 그룹으로 고정됩니다.{kind === 'REVENUE' ? ' 실제로 발생했거나 금액이 확정된 수익만 등록해 주세요.' : ''}</p>
-            <div className="project-group-form__actions">
-                <button type="button" className="project-group-button" disabled={isSubmitting} onClick={onCancel}>취소</button>
-                <button type="submit" className="project-group-button project-group-button--primary" disabled={isSubmitting}>{isSubmitting ? '저장 중...' : '저장'}</button>
             </div>
         </form>
     );
