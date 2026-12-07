@@ -56,7 +56,7 @@ function SignupForm() {
             setSignupPasswordFlash((prev) => prev + 1);
             hasError = true;
         } else if (!isValidPassword(signupPassword)) {
-            setSignupPasswordError("비밀번호는 6자 이상 입력해 주세요.");
+            setSignupPasswordError("비밀번호는 6자 이상 100자 이하로 입력해 주세요.");
             setSignupPasswordFlash((prev) => prev + 1);
             hasError = true;
         }
@@ -72,7 +72,7 @@ function SignupForm() {
             setSignupNameFlash((prev) => prev + 1);
             hasError = true;
         } else if (!isValidName(signupName)) {
-            setSignupNameError('이름은 2자 이상 100자 이하로 입력해 주세요.');
+            setSignupNameError('이름은 2자 이상 50자 이하로 입력해 주세요.');
             setSignupNameFlash(prev => prev + 1);
             hasError = true;
         }
@@ -243,7 +243,7 @@ function SignupForm() {
                     value={signupName}
                     required
                     minLength={2}
-                    maxLength={100}
+                    maxLength={50}
                     onChange={(e) => setSignupName(e.target.value)}
                 />
 

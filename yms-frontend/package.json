@@ -11,6 +11,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "test:chat": "node --test tests/chat.test.mjs",
+    "test:onboarding": "node --test tests/onboarding.test.mjs",
     "preview": "vite preview"
   },
   "dependencies": {

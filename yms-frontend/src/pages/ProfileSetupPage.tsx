@@ -5,6 +5,7 @@ import { PROFESSIONAL_ROLE_OPTIONS } from '../professionalRoles';
 import { isValidName } from '../utils/validation';
 import './ProfileSetupPage.css';
 import { getProfile, updateProfile } from '../api/users/profile';
+import { loadStoredAuth } from '../auth/authStorage';
 import { useNavigate } from 'react-router';
 
 /**
@@ -31,13 +32,21 @@ function ProfileSetupPage() {
     const [isLoading, setIsLoading] = useState(true);       // 초기 호출 동작 중 로딩
 
     useEffect(() => {
+        if (!user) return;
+        let active = true;
+        setIsLoading(true);
         /**
          * Profile API에서 기존 설정을 조회해 각 입력 상태의 초기값으로 반영합니다.
          * 조회 실패 시 편집 화면을 유지하면서 공통 오류 메시지를 표시합니다.
          */
         const loadProfile = async () => {
             try {
-                const response = await getProfile();
+                const response = await getProfile(user);
+                if (!active) return;
+                if (!response.success) {
+                    setSetupError(response.message);
+                    return;
+                }
                 const data = response.data;
 
                 setName(data.name);
@@ -46,16 +55,17 @@ function ProfileSetupPage() {
             } catch (error) {
                 console.error(error);
 
-                setSetupError(
+                if (active) setSetupError(
                     '프로필 정보를 불러올 수 없습니다.'
                 );
             } finally {
-                setIsLoading(false);
+                if (active) setIsLoading(false);
             }
         };
 
         loadProfile();
-    }, []);
+        return () => { active = false; };
+    }, [user]);
     if (isLoading) {
         return (
             <main className="setup-page">
@@ -85,7 +95,7 @@ function ProfileSetupPage() {
     const handleSetupSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
 
-        if (!hasRole || isSettingUp) {
+        if (!user || !hasRole || isSettingUp) {
             return;
         }
 
@@ -117,7 +127,8 @@ function ProfileSetupPage() {
                 roles: selectedRoles
             };
 
-            const response = await updateProfile(requestField);
+            const response = await updateProfile(user, requestField);
+            if (loadStoredAuth()?.user.userId !== user.userId) return;
 
             if (!response.success) {
                 if (

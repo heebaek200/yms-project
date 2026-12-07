@@ -1,4 +1,5 @@
 import type { AuthUser } from '../types/auth';
+import { matchesMockAccount, MOCK_ACCOUNT_TOKEN_PREFIX, MOCK_DEMO_TOKEN, readMockAccount } from '../api/auth/mockAccounts';
 
 export type StoredAuth = {
     user: AuthUser;
@@ -9,6 +10,7 @@ export type StoredAuth = {
 export const AUTH_EXPIRED_EVENT = 'yms:auth-expired';
 
 export const AUTH_STORAGE_KEY = 'yms-auth';
+const MOCK_ACCOUNT_OWNER_KEY = 'yms-mock-account-session';
 
 /**
  * 저장된 값이 Axios Authorization에 사용할 수 있는 인증 세션인지 확인합니다.
@@ -51,6 +53,22 @@ export function loadStoredAuth(): StoredAuth | null {
         const parsedValue: unknown = JSON.parse(storedValue);
 
         if (isStoredAuth(parsedValue)) {
+            const token = parsedValue.accessToken;
+            if (token.startsWith(MOCK_ACCOUNT_TOKEN_PREFIX) && !matchesMockAccount(parsedValue.user, token)) {
+                // A different tab must not expire the account in the tab that created it.
+                const ownsExpiredSession = sessionStorage.getItem(MOCK_ACCOUNT_OWNER_KEY) === token;
+                const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+                if (ownsExpiredSession && navigation?.type === 'reload') notifyAuthExpired();
+                return null;
+            }
+            if (token === MOCK_DEMO_TOKEN) {
+                const user = readMockAccount(parsedValue.user);
+                if (!user) {
+                    clearStoredAuth();
+                    return null;
+                }
+                return { ...parsedValue, user };
+            }
             return parsedValue;
         }
     } catch {
@@ -67,6 +85,11 @@ export function loadStoredAuth(): StoredAuth | null {
  * 실제 API의 토큰 만료 또는 명시적 로그아웃 전까지 브라우저 재시작 후에도 복원합니다.
  */
 export function saveStoredAuth(storedAuth: StoredAuth) {
+    if (storedAuth.accessToken.startsWith(MOCK_ACCOUNT_TOKEN_PREFIX)) {
+        sessionStorage.setItem(MOCK_ACCOUNT_OWNER_KEY, storedAuth.accessToken);
+    } else {
+        sessionStorage.removeItem(MOCK_ACCOUNT_OWNER_KEY);
+    }
     localStorage.setItem(
         AUTH_STORAGE_KEY,
         JSON.stringify(storedAuth)
@@ -81,6 +104,7 @@ export function saveStoredAuth(storedAuth: StoredAuth) {
 export function clearStoredAuth() {
     localStorage.removeItem(AUTH_STORAGE_KEY);
     sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem(MOCK_ACCOUNT_OWNER_KEY);
 }
 
 /**

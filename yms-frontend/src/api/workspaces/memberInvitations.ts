@@ -4,6 +4,7 @@ import type {
 } from '../../types/workspaceSettings';
 import type { WorkspaceRole } from '../../types/workspace';
 import type { ApiResponse, ApiSuccessResponse } from '../types';
+import { normalizeAccountEmail } from '../auth/mockAccounts';
 import { findMockWorkspaceMemberByEmail } from './members';
 import {
     addMockWorkspaceInvitation,
@@ -106,7 +107,7 @@ export async function createWorkspaceMemberInvitation(
         };
     }
 
-    const email = emailValue.trim().toLocaleLowerCase();
+    const email = normalizeAccountEmail(emailValue);
     const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
 
     if (!isValidEmail || email.length > 255) {
@@ -134,7 +135,7 @@ export async function createWorkspaceMemberInvitation(
 
     const hasPendingInvitation = getMockWorkspaceInvitationStore().some(invitation => (
         invitation.workspaceId === workspaceId
-        && invitation.email.toLocaleLowerCase() === email
+        && normalizeAccountEmail(invitation.email) === email
         && invitation.status === 'PENDING'
         && !isWorkspaceInvitationExpired(invitation)
     ));

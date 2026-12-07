@@ -1,11 +1,12 @@
 import { normalizeRateInput } from './format';
 
 const isValidEmail = (email: string) => {
-    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    const address = email.trim();
+    return address.length <= 255 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address);
 };
 
 const isValidPassword = (password: string) => {
-    return password.length >= 6;
+    return password.length >= 6 && password.length <= 100;
 };
 
 const isValidName = (name: string) => {

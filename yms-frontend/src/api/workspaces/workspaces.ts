@@ -1,5 +1,6 @@
+import type { AuthUser } from '../../types/auth';
 import type { WorkspaceSummary } from '../../types/workspace';
-import type { WorkspaceRole } from '../../types/workspace';
+import { activateMockWorkspaceMember, findActiveWorkspaceMemberByUserId } from './members';
 import type {
     ApiResponse,
     ApiSuccessResponse
@@ -17,41 +18,42 @@ export type CreateWorkspaceResponse = ApiResponse<WorkspaceSummary>;
 
 // 실제 API 연동 전까지 생성·초대·탈퇴 결과를 현재 탭 생명주기 동안 유지합니다.
 // 페이지 새로고침 시 Member·Project Mock과 ID 발급값을 포함한 전체 초기 상태가 함께 복구됩니다.
-let mockWorkspaces: WorkspaceSummary[] = [
+type StoredWorkspace = Omit<WorkspaceSummary, 'myRole'>;
+
+const mockWorkspaces: StoredWorkspace[] = [
     {
         workspaceId: 1,
         name: 'YMS Media Team',
-        myRole: 'OWNER',
         activeProjectCount: 8
     },
     {
         workspaceId: 2,
         name: 'Sample Creator Team',
-        myRole: 'MEMBER',
         activeProjectCount: 3
+    },
+    {
+        workspaceId: 7,
+        name: 'Game Channel Studio',
+        activeProjectCount: 4
     }
 ];
 
-let nextWorkspaceId = 3;
+let nextWorkspaceId = Math.max(...mockWorkspaces.map(workspace => workspace.workspaceId)) + 1;
 
 /**
  * 로그인 사용자가 ACTIVE MEMBER로 참여 중인 Workspace 목록을 조회합니다.
  * 실제 연동 시 GET /api/workspaces 요청으로 교체할 Mock 함수입니다.
  * 호출부가 Mock 저장소를 직접 변경하지 못하도록 각 항목을 복사해 반환합니다.
  */
-export async function getWorkspaces(userId?: number): Promise<WorkspaceListResponse> {
+export async function getWorkspaces(userId: number): Promise<WorkspaceListResponse> {
     await new Promise(resolve => setTimeout(resolve, 200));
-
-    // 샘플 크리에이터 계정은 Sample Creator Team의 OWNER 경계를 검증하는 전용 계정입니다.
-    const visibleWorkspaces = userId === 24621
-        ? mockWorkspaces
-            .filter(workspace => workspace.workspaceId === 2)
-            .map(workspace => ({ ...workspace, myRole: 'OWNER' as const }))
-        : mockWorkspaces;
 
     return {
         success: true,
-        data: visibleWorkspaces.map(workspace => ({ ...workspace }))
+        data: mockWorkspaces.flatMap(workspace => {
+            const member = findActiveWorkspaceMemberByUserId(workspace.workspaceId, userId);
+            return member ? [{ ...workspace, myRole: member.workspaceRole }] : [];
+        })
     };
 }
 
@@ -61,7 +63,8 @@ export async function getWorkspaces(userId?: number): Promise<WorkspaceListRespo
  * 실제 연동 시 POST /api/workspaces 요청으로 교체할 Mock 함수입니다.
  */
 export async function createWorkspace(
-    request: CreateWorkspaceRequest
+    request: CreateWorkspaceRequest,
+    owner: AuthUser
 ): Promise<CreateWorkspaceResponse> {
     await new Promise(resolve => setTimeout(resolve, 350));
 
@@ -94,54 +97,20 @@ export async function createWorkspace(
         };
     }
 
-    const workspace: WorkspaceSummary = {
+    const workspace: StoredWorkspace = {
         workspaceId: nextWorkspaceId,
         name,
-        myRole: 'OWNER',
         activeProjectCount: 0
     };
 
+    const membership = activateMockWorkspaceMember(workspace.workspaceId, owner, 'OWNER');
+    if (!membership.success) return membership;
     nextWorkspaceId += 1;
-    mockWorkspaces = [...mockWorkspaces, workspace];
+    mockWorkspaces.push(workspace);
 
     return {
         success: true,
         message: '새 제작팀을 만들었습니다.',
-        data: { ...workspace }
+        data: { ...workspace, myRole: membership.data.workspaceRole }
     };
-}
-
-/**
- * 초대 수락 Mock이 생성한 Workspace 멤버십을 목록 저장소에 반영합니다.
- * 이미 같은 Workspace가 있으면 중복으로 추가하지 않고 기존 목록을 유지합니다.
- * 실제 API 연동 시 수락 후 GET /api/workspaces 재조회로 대체되는 보조 함수입니다.
- */
-export function addMockWorkspaceMembership(workspace: WorkspaceSummary) {
-    if (mockWorkspaces.some(item => item.workspaceId === workspace.workspaceId)) {
-        return;
-    }
-
-    mockWorkspaces = [...mockWorkspaces, { ...workspace }];
-}
-
-/**
- * 멤버 관리 Mock에서 현재 사용자의 제작팀 권한 변경을 목록 저장소에 반영합니다.
- * Context는 이후 목록을 재조회하여 Route Guard와 Header에 최신 권한을 전달합니다.
- */
-export function updateMockWorkspaceRole(
-    workspaceId: number,
-    workspaceRole: WorkspaceRole
-) {
-    mockWorkspaces = mockWorkspaces.map(workspace => (
-        workspace.workspaceId === workspaceId
-            ? { ...workspace, myRole: workspaceRole }
-            : workspace
-    ));
-}
-
-/** 현재 탭 또는 무효화 이벤트를 받은 다른 탭의 ACTIVE 목록에서 제작팀을 제거합니다. */
-export function removeMockWorkspaceMembership(workspaceId: number) {
-    mockWorkspaces = mockWorkspaces.filter(
-        workspace => workspace.workspaceId !== workspaceId
-    );
 }
