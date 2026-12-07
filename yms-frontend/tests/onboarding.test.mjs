@@ -11,6 +11,9 @@ const { createWorkspace, getWorkspaces } = await vite.ssrLoadModule('/src/api/wo
 const { findActiveWorkspaceMemberByUserId } = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
 const { createWorkspaceMemberInvitation } = await vite.ssrLoadModule('/src/api/workspaces/memberInvitations.ts');
 const { acceptWorkspaceInvitation, getPendingWorkspaceInvitations } = await vite.ssrLoadModule('/src/api/workspaces/invitations.ts');
+const auth = await vite.ssrLoadModule('/src/auth/authStorage.ts');
+const otherTabAuth = await vite.ssrLoadModule('/src/auth/authStorage.ts?other-tab');
+const reloadedAuth = await vite.ssrLoadModule('/src/auth/authStorage.ts?reloaded-tab');
 
 function data(response) {
     assert.equal(response.success, true, response.message);
@@ -60,4 +63,72 @@ test('canonical duplicate registrations and new team ownership use account ident
     assert.deepEqual(data(await getWorkspaces(owner.userId)), [workspace]);
     assert.ok(data(await getWorkspaces(24601)).every(team => team.workspaceId !== workspace.workspaceId));
     assert.equal((await signup({ ...registration, email: 'long-name@example.test', name: '가'.repeat(51) })).errors[0].field, 'name');
+});
+
+function browserStorage() {
+    const entries = new Map();
+    return {
+        getItem: key => entries.get(key) ?? null,
+        setItem: (key, value) => entries.set(key, String(value)),
+        removeItem: key => entries.delete(key)
+    };
+}
+
+function mockBrowserStorage(t) {
+    const sharedStorage = browserStorage();
+    for (const [key, value] of Object.entries({ localStorage: sharedStorage, sessionStorage: browserStorage() })) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+        Object.defineProperty(globalThis, key, { configurable: true, value });
+        t.after(() => {
+            if (previous) Object.defineProperty(globalThis, key, previous);
+            else Reflect.deleteProperty(globalThis, key);
+        });
+    }
+    return sharedStorage;
+}
+
+function storedSession({ accessToken, tokenType, ...user }) {
+    return { accessToken, tokenType, user };
+}
+
+test('a browser-wide demo session uses the latest profile across tabs and expires on logout', async t => {
+    mockBrowserStorage(t);
+    const demo = {
+        accessToken: 'mock-access-token', tokenType: 'Bearer',
+        user: { userId: 24601, email: 'test@test.com', name: '변경한 데모 사용자', roles: ['WRITER'], profileSetupRequired: false }
+    };
+    auth.saveStoredAuth(demo);
+    assert.deepEqual(otherTabAuth.loadStoredAuth(), demo);
+    assert.deepEqual(data(await getProfile(demo.user)).roles, ['WRITER']);
+    otherTabAuth.clearStoredAuth();
+    assert.equal(auth.loadStoredAuth(), null);
+});
+
+test('a new Mock session is private to its tab and disappears when the page context is replaced', async t => {
+    const sharedStorage = mockBrowserStorage(t);
+    const registration = { email: 'tab-owner@example.test', name: '탭 사용자', password: crypto.randomUUID() };
+    const account = storedSession(data(await signup(registration)));
+    auth.saveStoredAuth(account);
+    const signal = sharedStorage.getItem(auth.AUTH_SESSION_CHANGE_KEY);
+    assert.equal(sharedStorage.getItem(auth.AUTH_STORAGE_KEY), null);
+    assert.equal(otherTabAuth.loadStoredAuth(), null);
+    assert.equal(reloadedAuth.getStoredAuthorization(), null);
+    assert.deepEqual(auth.loadStoredAuth(), account);
+    assert.equal(sharedStorage.getItem(auth.AUTH_SESSION_CHANGE_KEY), signal);
+
+    auth.clearStoredAuth();
+    assert.equal(auth.loadStoredAuth(), null);
+    auth.saveStoredAuth(storedSession(data(await login(registration))));
+    assert.equal(auth.loadStoredAuth().user.userId, account.user.userId);
+    assert.equal(otherTabAuth.loadStoredAuth(), null);
+    otherTabAuth.clearStoredAuth();
+    assert.equal(auth.loadStoredAuth(), null);
+});
+
+test('signup returns a connection hint when secure-context crypto is unavailable', async t => {
+    const password = crypto.randomUUID();
+    t.mock.getter(globalThis, 'crypto', () => ({}));
+    const response = await signup({ email: 'remote-http@example.test', name: '접속 확인', password });
+    assert.equal(response.errorCode, 'MOCK_SECURE_CONTEXT_REQUIRED');
+    assert.match(response.message, /localhost 또는 HTTPS/);
 });

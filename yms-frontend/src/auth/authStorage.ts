@@ -1,5 +1,5 @@
 import type { AuthUser } from '../types/auth';
-import { matchesMockAccount, MOCK_ACCOUNT_TOKEN_PREFIX, MOCK_DEMO_TOKEN, readMockAccount } from '../api/auth/mockAccounts';
+import { MOCK_ACCOUNT_TOKEN_PREFIX, MOCK_DEMO_TOKEN, restoreMockDemoProfile } from '../api/auth/mockAccounts';
 
 export type StoredAuth = {
     user: AuthUser;
@@ -10,7 +10,15 @@ export type StoredAuth = {
 export const AUTH_EXPIRED_EVENT = 'yms:auth-expired';
 
 export const AUTH_STORAGE_KEY = 'yms-auth';
-const MOCK_ACCOUNT_OWNER_KEY = 'yms-mock-account-session';
+export const AUTH_SESSION_CHANGE_KEY = 'yms-auth-session-change';
+let tabAuth: { session: StoredAuth; revision: string } | null = null;
+
+/** 인증 정보 없이 다른 탭에 로그인 전환 또는 로그아웃 사실을 알립니다. */
+function announceSessionChange() {
+    const revision = crypto.getRandomValues(new Uint32Array(4)).join('-');
+    localStorage.setItem(AUTH_SESSION_CHANGE_KEY, revision);
+    return revision;
+}
 
 /**
  * 저장된 값이 Axios Authorization에 사용할 수 있는 인증 세션인지 확인합니다.
@@ -37,59 +45,51 @@ function isStoredAuth(value: unknown): value is StoredAuth {
 }
 
 /**
- * 브라우저 공용 저장소에서 현재 로그인 세션을 조회합니다.
- * 필수 판정값이 없는 이전 형식이나 손상된 값은 제거하여 재로그인을 요구합니다.
- * 기존 탭 전용 저장값도 함께 정리하여 인증 저장소가 중복되지 않게 합니다.
+ * 공용 세션 또는 이 탭에서 발급한 Mock 세션을 조회합니다.
+ * 공유 로그인·로그아웃이 발생하면 이전 탭 세션을 폐기합니다.
  */
 export function loadStoredAuth(): StoredAuth | null {
     sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem('yms-mock-account-session');
     const storedValue = localStorage.getItem(AUTH_STORAGE_KEY);
-
-    if (!storedValue) {
-        return null;
-    }
+    if (!storedValue && tabAuth && tabAuth.revision === localStorage.getItem(AUTH_SESSION_CHANGE_KEY)) return tabAuth.session;
+    tabAuth = null;
+    if (!storedValue) return null;
 
     try {
         const parsedValue: unknown = JSON.parse(storedValue);
 
         if (isStoredAuth(parsedValue)) {
             const token = parsedValue.accessToken;
-            if (token.startsWith(MOCK_ACCOUNT_TOKEN_PREFIX) && !matchesMockAccount(parsedValue.user, token)) {
-                // A different tab must not expire the account in the tab that created it.
-                const ownsExpiredSession = sessionStorage.getItem(MOCK_ACCOUNT_OWNER_KEY) === token;
-                const navigation = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
-                if (ownsExpiredSession && navigation?.type === 'reload') notifyAuthExpired();
-                return null;
+            if (!token.startsWith(MOCK_ACCOUNT_TOKEN_PREFIX)
+                && (token !== MOCK_DEMO_TOKEN || restoreMockDemoProfile(parsedValue.user))) {
+                return parsedValue;
             }
-            if (token === MOCK_DEMO_TOKEN) {
-                const user = readMockAccount(parsedValue.user);
-                if (!user) {
-                    clearStoredAuth();
-                    return null;
-                }
-                return { ...parsedValue, user };
-            }
-            return parsedValue;
         }
     } catch {
         // 파싱 실패도 아래 공통 정리 경로에서 제거합니다.
     }
 
-    clearStoredAuth();
+    if (localStorage.getItem(AUTH_STORAGE_KEY) === storedValue) localStorage.removeItem(AUTH_STORAGE_KEY);
     return null;
 }
 
 /**
- * 로그인 또는 프로필 변경 후 최신 인증 세션을 브라우저 공용으로 저장합니다.
- * localStorage 변경 이벤트를 통해 다른 탭의 AuthContext도 같은 계정을 사용합니다.
- * 실제 API의 토큰 만료 또는 명시적 로그아웃 전까지 브라우저 재시작 후에도 복원합니다.
+ * 신규 Mock 세션은 탭 메모리에 저장하고 공용 계정은 브라우저 저장소에서 공유합니다.
+ * 같은 신규 계정의 프로필 변경은 탭 세션만 갱신합니다.
  */
 export function saveStoredAuth(storedAuth: StoredAuth) {
     if (storedAuth.accessToken.startsWith(MOCK_ACCOUNT_TOKEN_PREFIX)) {
-        sessionStorage.setItem(MOCK_ACCOUNT_OWNER_KEY, storedAuth.accessToken);
-    } else {
-        sessionStorage.removeItem(MOCK_ACCOUNT_OWNER_KEY);
+        const current = loadStoredAuth();
+        if (tabAuth && current?.accessToken === storedAuth.accessToken) {
+            tabAuth.session = storedAuth;
+            return;
+        }
+        localStorage.removeItem(AUTH_STORAGE_KEY);
+        tabAuth = { session: storedAuth, revision: announceSessionChange() };
+        return;
     }
+    tabAuth = null;
     localStorage.setItem(
         AUTH_STORAGE_KEY,
         JSON.stringify(storedAuth)
@@ -102,9 +102,10 @@ export function saveStoredAuth(storedAuth: StoredAuth) {
  * 값이 이미 없더라도 동일하게 완료되는 멱등 동작입니다.
  */
 export function clearStoredAuth() {
+    tabAuth = null;
     localStorage.removeItem(AUTH_STORAGE_KEY);
     sessionStorage.removeItem(AUTH_STORAGE_KEY);
-    sessionStorage.removeItem(MOCK_ACCOUNT_OWNER_KEY);
+    announceSessionChange();
 }
 
 /**

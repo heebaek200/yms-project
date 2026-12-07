@@ -46,6 +46,15 @@ export async function signup(
         return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '입력값 검증에 실패했습니다.', errors };
     }
 
+    if (typeof crypto.subtle?.digest !== 'function' || typeof crypto.randomUUID !== 'function') {
+        return {
+            success: false,
+            errorCode: 'MOCK_SECURE_CONTEXT_REQUIRED',
+            message: '테스트 계정 가입은 localhost 또는 HTTPS에서 할 수 있습니다. 접속 주소를 확인해 주세요.',
+            errors: null
+        };
+    }
+
     const session = await registerMockAccount(email, name, request.password);
     if (!session) {
         return {

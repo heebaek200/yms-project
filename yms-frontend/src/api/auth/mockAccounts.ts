@@ -54,10 +54,12 @@ export async function authenticateMockAccount(email: string, password: string) {
     return valid ? toSession(account) : null;
 }
 
-/** 저장된 Mock 인증이 이 탭의 같은 계정을 가리키는지 확인합니다. */
-export function matchesMockAccount(user: Pick<AuthUser, 'userId' | 'email'>, token: string) {
+/** 공용 데모 세션의 최신 프로필을 이 탭의 계정에 반영합니다. */
+export function restoreMockDemoProfile(user: AuthUser): boolean {
     const account = accounts.get(normalizeAccountEmail(user.email));
-    return account?.user.userId === user.userId && account.sessionToken === token;
+    if (account?.sessionToken !== MOCK_DEMO_TOKEN || account.user.userId !== user.userId) return false;
+    account.user = { ...account.user, name: user.name, roles: [...user.roles], profileSetupRequired: user.profileSetupRequired };
+    return true;
 }
 
 /** 인증된 계정의 프로필을 사용자 ID와 이메일로 함께 확인합니다. */
