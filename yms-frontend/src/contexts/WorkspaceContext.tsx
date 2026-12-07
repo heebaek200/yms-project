@@ -7,10 +7,8 @@ import {
     type ReactNode
 } from 'react';
 
-import {
-    getWorkspaces,
-    removeMockWorkspaceMembership
-} from '../api/workspaces/workspaces';
+import { getWorkspaces } from '../api/workspaces/workspaces';
+import { invalidateMockWorkspaceMembership } from '../api/workspaces/members';
 import { useAuth } from './AuthContext';
 import type { WorkspaceSummary } from '../types/workspace';
 import {
@@ -173,7 +171,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 invalidation.workspaceId
             );
             // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
-            removeMockWorkspaceMembership(invalidation.workspaceId);
+            invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId);
             workspacesRef.current = workspacesRef.current.filter(
                 workspace => workspace.workspaceId !== invalidation.workspaceId
             );

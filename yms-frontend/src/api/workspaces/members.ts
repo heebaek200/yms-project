@@ -6,10 +6,7 @@ import type {
     WorkspaceMemberStatus
 } from '../../types/workspaceSettings';
 import type { ApiResponse, ApiSuccessResponse } from '../types';
-import {
-    removeMockWorkspaceMembership,
-    updateMockWorkspaceRole
-} from './workspaces';
+import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     countOwnedProjects,
     deactivateProjectMemberships,
@@ -182,6 +179,25 @@ export function readWorkspaceMembers(workspaceId: number): WorkspaceMember[] {
     return getMemberStore(workspaceId).map(member => toWorkspaceMember(workspaceId, member));
 }
 
+/** 다른 탭에서 확인된 제작팀 접근 상실을 해당 사용자 멤버십에 반영합니다. */
+export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number) {
+    const member = getMemberStore(workspaceId).find(item => item.userId === userId && item.status === 'ACTIVE');
+    if (!member) return;
+    member.status = 'REMOVED';
+    member.leftAt = new Date().toISOString();
+}
+
+/** 프로필 설정 변경을 해당 계정의 기존 제작팀 멤버 정보에 반영합니다. */
+export function updateMockWorkspaceMemberProfiles(user: AuthUser) {
+    for (const members of Object.values(mockMembers)) {
+        for (const member of members) {
+            if (member.userId !== user.userId) continue;
+            member.name = user.name;
+            member.professionalRoles = [...user.roles];
+        }
+    }
+}
+
 /**
  * 이름·이메일과 상태, 전문 역할, 제작팀 권한 조건을 AND로 적용해 멤버를 조회합니다.
  * 기본 상태는 ACTIVE이며 다중 전문 역할은 선택 역할을 하나라도 포함하면 일치합니다.
@@ -224,9 +240,9 @@ export function findMockWorkspaceMemberByEmail(
     workspaceId: number,
     email: string
 ) {
-    const normalizedEmail = email.trim().toLocaleLowerCase();
+    const normalizedEmail = normalizeAccountEmail(email);
     return getMemberStore(workspaceId).find(
-        member => member.email.toLocaleLowerCase() === normalizedEmail
+        member => normalizeAccountEmail(member.email) === normalizedEmail
     );
 }
 
@@ -236,7 +252,8 @@ export function findMockWorkspaceMemberByEmail(
  */
 export function activateMockWorkspaceMember(
     workspaceId: number,
-    user: AuthUser
+    user: AuthUser,
+    workspaceRole: WorkspaceRole = 'MEMBER'
 ): WorkspaceMemberResponse {
     const members = getMemberStore(workspaceId);
     const existingMember = findMockWorkspaceMemberByEmail(
@@ -258,7 +275,7 @@ export function activateMockWorkspaceMember(
         existingMember.userId = user.userId;
         existingMember.name = user.name;
         existingMember.professionalRoles = [...user.roles];
-        existingMember.workspaceRole = 'MEMBER';
+        existingMember.workspaceRole = workspaceRole;
         existingMember.status = 'ACTIVE';
         existingMember.leftAt = null;
 
@@ -273,9 +290,9 @@ export function activateMockWorkspaceMember(
         workspaceMemberId: nextWorkspaceMemberId,
         userId: user.userId,
         name: user.name,
-        email: user.email.trim().toLocaleLowerCase(),
+        email: normalizeAccountEmail(user.email),
         professionalRoles: [...user.roles],
-        workspaceRole: 'MEMBER',
+        workspaceRole,
         status: 'ACTIVE',
         joinedAt: new Date().toISOString(),
         leftAt: null
@@ -345,10 +362,6 @@ export async function updateWorkspaceMemberRole(
     }
 
     target.workspaceRole = workspaceRole;
-
-    if (target.userId === actorUserId) {
-        updateMockWorkspaceRole(workspaceId, workspaceRole);
-    }
 
     return {
         success: true,
@@ -493,7 +506,6 @@ export async function leaveWorkspace(
             target.name,
             target.workspaceMemberId
         );
-        removeMockWorkspaceMembership(workspaceId);
 
         return {
             success: true,

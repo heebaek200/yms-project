@@ -293,7 +293,7 @@ function WorkspaceOnboardingPage() {
     ) => {
         event.preventDefault();
 
-        if (isCreating) {
+        if (!user || isCreating) {
             return;
         }
 
@@ -307,7 +307,7 @@ function WorkspaceOnboardingPage() {
             setFeedback(null);
             setCreateFieldErrors(EMPTY_CREATE_FIELD_ERRORS);
 
-            const response = await createWorkspace(request);
+            const response = await createWorkspace(request, user);
 
             if (!response.success) {
                 const nextErrors = { ...EMPTY_CREATE_FIELD_ERRORS };

@@ -1,4 +1,6 @@
-import type { UserRole } from '../../types/auth';
+import type { AuthUser, UserRole } from '../../types/auth';
+import { readMockAccount, saveMockAccountProfile } from '../auth/mockAccounts';
+import { updateMockWorkspaceMemberProfiles } from '../workspaces/members';
 import type {
     ApiFailureResponse,
     ApiResponse,
@@ -14,7 +16,7 @@ export type ProfileData = {
     roles: UserRole[];
 };
 
-export type ProfileResponse = ApiSuccessResponse<ProfileData>;
+export type ProfileResponse = ApiResponse<ProfileData>;
 
 export type UpdateProfileRequest = {
     name: string;
@@ -32,33 +34,33 @@ export type UpdateProfileSuccessResponse =
 export type UpdateProfileFailureResponse = ApiFailureResponse;
 export type UpdateProfileResponse = ApiResponse<UpdateProfileSuccessData>;
 
-// 실제 백엔드 연동 전까지 GET과 PATCH가 동일한 프로필 상태를 공유합니다.
-let mockProfile: ProfileData = {
-    userId: 24601,
-    email: 'test@test.com',
-    name: '테스트 사용자',
-    roles: []
+type AccountIdentity = Pick<AuthUser, 'userId' | 'email'>;
+
+const accountNotFound: ApiFailureResponse = {
+    success: false,
+    errorCode: 'UNAUTHORIZED',
+    message: '로그인 정보가 만료되었습니다. 다시 로그인해 주세요.',
+    errors: null
 };
 
 /**
  * 현재 사용자의 프로필과 검색 필터에 사용할 전문 역할을 조회합니다.
  * 실제 연동 시 GET /api/users/me/profile 요청으로 교체할 Mock 함수입니다.
  */
-export async function getProfile(): Promise<ProfileResponse> {
+export async function getProfile(user: AccountIdentity): Promise<ProfileResponse> {
     await new Promise(resolve => setTimeout(resolve, 500));
-
-    return {
-        success: true,
-        data: { ...mockProfile }
-    };
+    const account = readMockAccount(user);
+    if (!account) return accountNotFound;
+    const { userId, email, name, roles } = account;
+    return { success: true, data: { userId, email, name, roles } };
 }
 
 /**
  * 현재 사용자의 프로필을 수정하고 변경된 Mock 상태를 반환합니다.
  * 실제 연동 시 PATCH /api/users/me/profile 요청으로 교체할 함수입니다.
- * 완료 Project는 변경하지 않고 선택 시 기존 미확정 Project만 처리합니다.
  */
 export async function updateProfile(
+    user: AccountIdentity,
     request: UpdateProfileRequest
 ): Promise<UpdateProfileResponse> {
     await new Promise(resolve => setTimeout(resolve, 500));
@@ -97,19 +99,17 @@ export async function updateProfile(
     }
 
     // 전문 역할은 기능 권한이 아닌 검색·소개용 전역 분류로만 저장합니다.
-    mockProfile = {
-        ...mockProfile,
-        name: trimmedName,
-        roles: request.roles
-    };
+    const account = saveMockAccountProfile(user, trimmedName, request.roles);
+    if (!account) return accountNotFound;
+    updateMockWorkspaceMemberProfiles(account);
 
     return {
         success: true,
         message: '프로필 정보가 수정되었습니다.',
         data: {
-            userId: mockProfile.userId,
-            name: mockProfile.name,
-            roles: mockProfile.roles
+            userId: account.userId,
+            name: account.name,
+            roles: account.roles
         }
     };
 }

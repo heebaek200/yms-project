@@ -12,6 +12,7 @@ import type {
 } from '../types/auth';
 import {
     AUTH_STORAGE_KEY,
+    AUTH_SESSION_CHANGE_KEY,
     AUTH_EXPIRED_EVENT,
     clearStoredAuth,
     loadStoredAuth,
@@ -149,9 +150,9 @@ function AuthProvider({
             applyStoredAuth(null);
         };
 
-        // localStorage의 인증 변경을 받아 모든 탭에서 하나의 로그인 계정을 유지합니다.
+        // 공용 계정 변경 및 탭 전용 계정의 인증 전환 신호를 반영합니다.
         const handleStoredAuthChange = (event: StorageEvent) => {
-            if (event.key !== AUTH_STORAGE_KEY && event.key !== null) {
+            if (event.key !== AUTH_STORAGE_KEY && event.key !== AUTH_SESSION_CHANGE_KEY && event.key !== null) {
                 return;
             }
 

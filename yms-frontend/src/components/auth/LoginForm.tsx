@@ -49,7 +49,7 @@ function LoginForm() {
             setLoginPasswordFlash((prev) => prev + 1);
             hasError = true;
         } else if (!isValidPassword(loginPassword)) {
-            setLoginPasswordError("비밀번호는 6자 이상 입력해 주세요.");
+            setLoginPasswordError("비밀번호는 6자 이상 100자 이하로 입력해 주세요.");
             setLoginPasswordFlash((prev) => prev + 1);
             hasError = true;
         }

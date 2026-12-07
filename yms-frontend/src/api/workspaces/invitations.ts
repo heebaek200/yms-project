@@ -8,7 +8,7 @@ import type {
     ApiSuccessResponse
 } from '../types';
 import { activateMockWorkspaceMember } from './members';
-import { addMockWorkspaceMembership } from './workspaces';
+import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     getMockWorkspaceInvitationStore,
     type MockWorkspaceInvitationRecord
@@ -69,11 +69,11 @@ export async function getPendingWorkspaceInvitations(
 ): Promise<WorkspaceInvitationListResponse> {
     await new Promise(resolve => setTimeout(resolve, 250));
 
-    const normalizedEmail = userEmail.trim().toLocaleLowerCase();
+    const normalizedEmail = normalizeAccountEmail(userEmail);
     const now = Date.now();
     const invitations = getMockWorkspaceInvitationStore()
         .filter(invitation => (
-            invitation.email.toLocaleLowerCase() === normalizedEmail
+            normalizeAccountEmail(invitation.email) === normalizedEmail
         ))
         .filter(invitation => invitation.status === 'PENDING')
         .filter(invitation => Date.parse(invitation.expiresAt) > now)
@@ -108,8 +108,7 @@ function findActionableInvitation(
     }
 
     if (
-        invitation.email.toLocaleLowerCase()
-        !== userEmail.trim().toLocaleLowerCase()
+        normalizeAccountEmail(invitation.email) !== normalizeAccountEmail(userEmail)
     ) {
         return {
             success: false,
@@ -169,7 +168,6 @@ export async function acceptWorkspaceInvitation(
     const workspace = toWorkspaceSummary(result);
     result.status = 'ACCEPTED';
     result.respondedAt = new Date().toISOString();
-    addMockWorkspaceMembership(workspace);
 
     return {
         success: true,
