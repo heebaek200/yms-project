@@ -4,6 +4,7 @@ import type {
     ProjectGroupStatus
 } from '../../types/projectGroup';
 import { readProjects, setProjectGroup } from '../projects/projectStore';
+import { readFinancialEntries } from '../finance/financialStore';
 
 export type StoredProjectGroup = {
     projectGroupId: number;
@@ -19,10 +20,10 @@ export type StoredProjectGroup = {
 };
 
 let nextProjectGroupId = 31;
-let nextFinancialEntryId = 301;
 
 // ProjectGroup CRUD와 공통 재무 Mock이 같은 데이터를 사용하도록 저장소를 한곳에서 관리합니다.
-let projectGroups: StoredProjectGroup[] = [
+type ProjectGroupRecord = Omit<StoredProjectGroup, 'directExpenses' | 'directRevenues'>;
+let projectGroups: ProjectGroupRecord[] = [
     {
         projectGroupId: 1,
         workspaceId: 1,
@@ -31,23 +32,7 @@ let projectGroups: StoredProjectGroup[] = [
         startDate: '2026-09-01',
         endDate: '2026-10-15',
         status: 'ACTIVE',
-        createdAt: '2026-08-25T09:00:00+09:00',
-        directExpenses: [{
-            entryId: 101,
-            entryType: '장비 렌탈',
-            amount: '500000.00',
-            occurredOn: '2026-09-02',
-            memo: '공통 촬영 장비',
-            status: 'ACTIVE'
-        }],
-        directRevenues: [{
-            entryId: 201,
-            entryType: 'SPONSORSHIP',
-            amount: '10000000.00',
-            occurredOn: '2026-09-01',
-            memo: '브랜드 협찬 확정 금액',
-            status: 'ACTIVE'
-        }]
+        createdAt: '2026-08-25T09:00:00+09:00'
     },
     {
         projectGroupId: 2,
@@ -57,9 +42,7 @@ let projectGroups: StoredProjectGroup[] = [
         startDate: '2026-10-20',
         endDate: null,
         status: 'PLANNING',
-        createdAt: '2026-10-02T11:30:00+09:00',
-        directExpenses: [],
-        directRevenues: []
+        createdAt: '2026-10-02T11:30:00+09:00'
     },
     {
         projectGroupId: 3,
@@ -69,25 +52,20 @@ let projectGroups: StoredProjectGroup[] = [
         startDate: '2026-03-01',
         endDate: '2026-04-30',
         status: 'COMPLETED',
-        createdAt: '2026-02-10T14:00:00+09:00',
-        directExpenses: [],
-        directRevenues: [{
-            entryId: 202,
-            entryType: 'OTHER',
-            amount: '2200000.00',
-            occurredOn: '2026-05-10',
-            memo: '라이브 행사 정산금',
-            status: 'ACTIVE'
-        }]
+        createdAt: '2026-02-10T14:00:00+09:00'
     }
 ];
 
 /** Mock 호출부가 저장소 원본 배열을 직접 바꾸지 않도록 ProjectGroup을 깊게 복사합니다. */
-function cloneProjectGroup(group: StoredProjectGroup): StoredProjectGroup {
+function cloneProjectGroup(group: ProjectGroupRecord): StoredProjectGroup {
+    const toGroupEntry = ({ entryId, entryType, amount, occurredOn, memo, status }: ProjectGroupFinancialEntry) => ({
+        entryId, entryType, amount, occurredOn, memo, status
+    });
+    const entries = readFinancialEntries(group.workspaceId).filter(entry => entry.scopeType === 'PROJECT_GROUP' && entry.projectGroupId === group.projectGroupId);
     return {
         ...group,
-        directExpenses: group.directExpenses.map(entry => ({ ...entry })),
-        directRevenues: group.directRevenues.map(entry => ({ ...entry }))
+        directExpenses: entries.filter(entry => entry.kind === 'EXPENSE').map(toGroupEntry),
+        directRevenues: entries.filter(entry => entry.kind === 'REVENUE').map(toGroupEntry)
     };
 }
 
@@ -150,14 +128,9 @@ export function readUngroupedProjects(
 
 /** 검증된 새 ProjectGroup을 저장하고 생성된 식별자를 포함한 복사본을 반환합니다. */
 export function insertProjectGroup(
-    group: Omit<StoredProjectGroup, 'projectGroupId'>
+    group: Omit<ProjectGroupRecord, 'projectGroupId'>
 ): StoredProjectGroup {
-    const createdGroup: StoredProjectGroup = {
-        ...group,
-        projectGroupId: nextProjectGroupId,
-        directExpenses: group.directExpenses.map(entry => ({ ...entry })),
-        directRevenues: group.directRevenues.map(entry => ({ ...entry }))
-    };
+    const createdGroup = { ...group, projectGroupId: nextProjectGroupId };
 
     nextProjectGroupId += 1;
     projectGroups = [...projectGroups, createdGroup];
@@ -165,9 +138,9 @@ export function insertProjectGroup(
 }
 
 /** 기존 ProjectGroup의 기본 정보를 교체하고 연결·재무 이력은 그대로 유지합니다. */
-export function replaceProjectGroup(group: StoredProjectGroup) {
+export function replaceProjectGroup({ directExpenses: _expenses, directRevenues: _revenues, ...group }: StoredProjectGroup) {
     projectGroups = projectGroups.map(item => (
-        item.projectGroupId === group.projectGroupId ? cloneProjectGroup(group) : item
+        item.projectGroupId === group.projectGroupId ? group : item
     ));
 }
 
@@ -193,11 +166,4 @@ export function detachProject(projectGroupId: number, projectId: number) {
     if (project?.projectGroupId === projectGroupId) {
         setProjectGroup([projectId], null);
     }
-}
-
-/** 공통 Expense·Revenue Mock에서 사용할 고유 항목 ID를 발급합니다. */
-export function issueFinancialEntryId(): number {
-    const entryId = nextFinancialEntryId;
-    nextFinancialEntryId += 1;
-    return entryId;
 }

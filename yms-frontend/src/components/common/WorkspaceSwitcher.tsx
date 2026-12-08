@@ -7,7 +7,7 @@ import type { WorkspaceRole } from '../../types/workspace';
 import {
     WORKSPACE_SWITCHER_OPEN_EVENT
 } from '../../workspace/workspaceSwitcherEvents';
-import { confirmUnsavedChanges } from '../../navigation/unsavedChangesGuard';
+import { confirmUnsavedChanges, navigateAfterConfirmation } from '../../navigation/unsavedChangesGuard';
 
 import './WorkspaceSwitcher.css';
 
@@ -140,8 +140,8 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination !== location.pathname || (destination === '/messenger' && location.search)) {
-            navigate(destination, { replace: true });
+        if (destination !== location.pathname || ((destination === '/messenger' || destination === '/finance') && location.search)) {
+            navigateAfterConfirmation(() => navigate(destination, { replace: true }));
         }
 
         if (announcementTimerRef.current !== null) {

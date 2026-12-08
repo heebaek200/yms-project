@@ -1,3 +1,4 @@
+import { readFinancialEntries } from '../finance/financialStore';
 import type {
     ChannelIntegrationStatus,
     WorkspaceChannel,
@@ -408,7 +409,8 @@ export async function deleteWorkspaceChannel(
     const isUsedByProject = readProjects().some(project => (
         project.workspaceId === workspaceId && project.channelId === channelId
     ));
-    if (isUsedByProject || mockUsedChannelIdsByWorkspace[workspaceId]?.has(channelId)) {
+    const isUsedByFinance = readFinancialEntries(workspaceId).some(entry => entry.channelId === channelId);
+    if (isUsedByProject || isUsedByFinance || mockUsedChannelIdsByWorkspace[workspaceId]?.has(channelId)) {
         return {
             success: false,
             errorCode: 'CHANNEL_IN_USE',

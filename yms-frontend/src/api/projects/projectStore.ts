@@ -1,3 +1,4 @@
+import { readProjectDirectAmounts } from '../finance/financialStore';
 import type {
     ProjectDetail,
     ProjectMemberAuditEvent,
@@ -5,7 +6,7 @@ import type {
 } from '../../types/project';
 
 let nextProjectId = 33;
-type DeletedProjectFinance = Pick<ProjectDetail, 'projectId' | 'projectGroupId' | 'workerAmount' | 'directExpenseAmount' | 'directRevenueAmount' | 'videoContents'>;
+type DeletedProjectFinance = Pick<ProjectDetail, 'projectId' | 'workspaceId' | 'title' | 'projectGroupId' | 'workerAmount' | 'videoContents'>;
 let deletedProjectFinance: DeletedProjectFinance[] = [];
 
 // 프로젝트·프로젝트 그룹·멤버 제외 검증이 같은 Mock 데이터를 사용하도록 한 저장소에서 관리합니다.
@@ -15,7 +16,7 @@ let projects: ProjectDetail[] = [
         channelId: 1, channelName: 'YMS 메인 채널', projectGroupId: 1, projectGroupName: '신제품 카메라 협찬', videoType: 'LONG', status: 'REVIEW',
         ownerWorkspaceMemberId: 101, ownerName: '테스트 사용자', dueDate: '2026-10-22', plannedUploadDate: '2026-10-25',
         archivedAt: null, updatedAt: '2026-10-19T14:10:00+09:00', taskCount: 4, completedTaskCount: 3, isParticipant: true,
-        workerAmount: '1200000.00', directExpenseAmount: '300000.00', directRevenueAmount: '450000.00',
+        workerAmount: '1200000.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00',
         members: [{ workspaceMemberId: 101, userId: 24601, name: '테스트 사용자', permission: 'EDIT', active: true, isOwner: true }, { workspaceMemberId: 104, userId: 24604, name: '이편집', permission: 'EDIT', active: true, isOwner: false }, { workspaceMemberId: 103, userId: 24603, name: '김관리', permission: 'VIEW', active: false, isOwner: false }],
         statusHistory: [{ status: 'PLANNING', changedAt: '2026-09-01T09:00:00+09:00', changedByName: '테스트 사용자' }, { status: 'REVIEW', changedAt: '2026-10-19T14:10:00+09:00', changedByName: '테스트 사용자' }],
         videoContents: [{
@@ -30,13 +31,13 @@ let projects: ProjectDetail[] = [
         }]
     },
     {
-        projectId: 12, workspaceId: 1, title: '카메라 Shorts #1', content: '핵심 기능 30초 요약', channelId: 2, channelName: 'YMS Shorts', projectGroupId: 1, projectGroupName: '신제품 카메라 협찬', videoType: 'SHORTS', status: 'UPLOADED', ownerWorkspaceMemberId: 102, ownerName: '윤공동', dueDate: '2026-10-03', plannedUploadDate: '2026-10-05', archivedAt: '2026-10-12T09:00:00+09:00', updatedAt: '2026-10-12T09:00:00+09:00', taskCount: 3, completedTaskCount: 3, isParticipant: false, workerAmount: '350000.00', directExpenseAmount: '100000.00', directRevenueAmount: '150000.00', members: [{ workspaceMemberId: 102, userId: 24602, name: '윤공동', permission: 'EDIT', active: true, isOwner: true }, { workspaceMemberId: 104, userId: 24604, name: '이편집', permission: 'EDIT', active: true, isOwner: false }], statusHistory: [{ status: 'UPLOADED', changedAt: '2026-10-05T18:00:00+09:00', changedByName: '윤공동' }], videoContents: []
+        projectId: 12, workspaceId: 1, title: '카메라 Shorts #1', content: '핵심 기능 30초 요약', channelId: 2, channelName: 'YMS Shorts', projectGroupId: 1, projectGroupName: '신제품 카메라 협찬', videoType: 'SHORTS', status: 'UPLOADED', ownerWorkspaceMemberId: 102, ownerName: '윤공동', dueDate: '2026-10-03', plannedUploadDate: '2026-10-05', archivedAt: '2026-10-12T09:00:00+09:00', updatedAt: '2026-10-12T09:00:00+09:00', taskCount: 3, completedTaskCount: 3, isParticipant: false, workerAmount: '350000.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: 102, userId: 24602, name: '윤공동', permission: 'EDIT', active: true, isOwner: true }, { workspaceMemberId: 104, userId: 24604, name: '이편집', permission: 'EDIT', active: true, isOwner: false }], statusHistory: [{ status: 'UPLOADED', changedAt: '2026-10-05T18:00:00+09:00', changedByName: '윤공동' }], videoContents: []
     },
     {
         projectId: 13, workspaceId: 1, title: '가을 굿즈 티저', content: null, channelId: 2, channelName: 'YMS Shorts', projectGroupId: 2, projectGroupName: '가을 굿즈 소개', videoType: 'SHORTS', status: 'PLANNING', ownerWorkspaceMemberId: 102, ownerName: '윤공동', dueDate: null, plannedUploadDate: null, archivedAt: null, updatedAt: '2026-10-18T08:00:00+09:00', taskCount: 21, completedTaskCount: 0, isParticipant: false, workerAmount: '0.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: 102, userId: 24602, name: '윤공동', permission: 'EDIT', active: true, isOwner: true }], statusHistory: [{ status: 'PLANNING', changedAt: '2026-10-18T08:00:00+09:00', changedByName: '윤공동' }], videoContents: []
     },
     {
-        projectId: 14, workspaceId: 1, title: '10월 편집 비하인드', content: '편집자의 작업 과정을 소개합니다.', channelId: 1, channelName: 'YMS 메인 채널', projectGroupId: null, projectGroupName: null, videoType: 'LONG', status: 'EDITING', ownerWorkspaceMemberId: 104, ownerName: '이편집', dueDate: '2026-10-28', plannedUploadDate: '2026-10-31', archivedAt: null, updatedAt: '2026-10-20T09:00:00+09:00', taskCount: 2, completedTaskCount: 1, isParticipant: true, workerAmount: '600000.00', directExpenseAmount: '180000.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: 104, userId: 24604, name: '이편집', permission: 'EDIT', active: true, isOwner: true }, { workspaceMemberId: 101, userId: 24601, name: '테스트 사용자', permission: 'VIEW', active: true, isOwner: false }], statusHistory: [{ status: 'EDITING', changedAt: '2026-10-20T09:00:00+09:00', changedByName: '이편집' }], videoContents: []
+        projectId: 14, workspaceId: 1, title: '10월 편집 비하인드', content: '편집자의 작업 과정을 소개합니다.', channelId: 1, channelName: 'YMS 메인 채널', projectGroupId: null, projectGroupName: null, videoType: 'LONG', status: 'EDITING', ownerWorkspaceMemberId: 104, ownerName: '이편집', dueDate: '2026-10-28', plannedUploadDate: '2026-10-31', archivedAt: null, updatedAt: '2026-10-20T09:00:00+09:00', taskCount: 2, completedTaskCount: 1, isParticipant: true, workerAmount: '600000.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: 104, userId: 24604, name: '이편집', permission: 'EDIT', active: true, isOwner: true }, { workspaceMemberId: 101, userId: 24601, name: '테스트 사용자', permission: 'VIEW', active: true, isOwner: false }], statusHistory: [{ status: 'EDITING', changedAt: '2026-10-20T09:00:00+09:00', changedByName: '이편집' }], videoContents: []
     },
     {
         projectId: 15, workspaceId: 1, title: '장비 세팅 Shorts', content: null, channelId: 3, channelName: '테크 리뷰', projectGroupId: null, projectGroupName: null, videoType: 'SHORTS', status: 'PLANNING', ownerWorkspaceMemberId: 101, ownerName: '테스트 사용자', dueDate: null, plannedUploadDate: null, archivedAt: null, updatedAt: '2026-10-17T11:00:00+09:00', taskCount: 1, completedTaskCount: 0, isParticipant: true, workerAmount: '200000.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: 101, userId: 24601, name: '테스트 사용자', permission: 'EDIT', active: true, isOwner: true }], statusHistory: [{ status: 'PLANNING', changedAt: '2026-10-17T11:00:00+09:00', changedByName: '테스트 사용자' }], videoContents: []
@@ -264,6 +265,7 @@ function cloneVideoContent(content: ProjectDetail['videoContents'][number]) {
 function cloneProject(project: ProjectDetail): ProjectDetail {
     return {
         ...project,
+        ...readProjectDirectAmounts(project.workspaceId, project.projectId),
         members: project.members.map(member => ({ ...member })),
         statusHistory: project.statusHistory.map(history => ({ ...history })),
         // 결과물은 여러 Project에 표시될 수 있으므로 게시물·성과·상태 이력까지 깊은 복사합니다.
@@ -360,13 +362,13 @@ export function readWorkspaceVideoContents(workspaceId: number) {
 export function removeProject(projectId: number) {
     const target = projects.find(project => project.projectId === projectId);
     if (target) {
-        // 일반 조회에서는 제거하되 비용·수익·정산 집계가 끊기지 않도록 귀속 금액을 별도 보존합니다.
+        // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.
         deletedProjectFinance = [...deletedProjectFinance, {
             projectId: target.projectId,
+            workspaceId: target.workspaceId,
+            title: target.title,
             projectGroupId: target.projectGroupId,
             workerAmount: target.workerAmount,
-            directExpenseAmount: target.directExpenseAmount,
-            directRevenueAmount: target.directRevenueAmount,
             // 활성 집계에서는 제외하지만 결과물과 게시 이력은 논리 삭제 이력 안에 보존합니다.
             videoContents: target.videoContents
         }];
@@ -379,7 +381,12 @@ export function removeProject(projectId: number) {
 export function readDeletedProjectFinanceByGroup(projectGroupId: number) {
     return deletedProjectFinance
         .filter(project => project.projectGroupId === projectGroupId)
-        .map(project => ({ ...project }));
+        .map(project => ({ ...project, ...readProjectDirectAmounts(project.workspaceId, project.projectId) }));
+}
+
+/** 통합 재무 목록의 삭제된 프로젝트 출처를 조회합니다. */
+export function readDeletedProjectSource(workspaceId: number, projectId: number) {
+    return deletedProjectFinance.find(item => item.workspaceId === workspaceId && item.projectId === projectId)?.title;
 }
 
 /** ProjectGroup 기능에서 여러 프로젝트의 그룹 연결만 변경합니다. */

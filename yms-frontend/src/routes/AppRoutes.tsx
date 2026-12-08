@@ -14,6 +14,7 @@ import ProfileSetupPage from '../pages/ProfileSetupPage';
 import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
 import DashboardPage from '../pages/DashboardPage';
 import NotFoundPage from '../pages/NotFoundPage';
+import FinancePage from '../pages/FinancePage';
 import ComingSoonPage from '../pages/ComingSoonPage';
 import MessengerPage from '../pages/MessengerPage';
 import WorkspaceSettingsPage from '../pages/WorkspaceSettingsPage';
@@ -293,12 +294,12 @@ const router = createBrowserRouter(
                     }
                 />
 
-                {/* SCR-10 비용·수익 관리 예정 Route */}
+                {/* SCR-10 비용·수익 관리 Route */}
                 <Route
                     path="/finance"
                     element={
                         <WorkspaceRoleRoute allowedRoles={WORKSPACE_ADMIN_ROLES}>
-                            <ComingSoonPage featureName="비용·수익" />
+                            <FinancePage />
                         </WorkspaceRoleRoute>
                     }
                 />
