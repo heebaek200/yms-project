@@ -4,7 +4,7 @@ import { Link, useBlocker, useSearchParams } from 'react-router';
 import {
     createFinancialEntry, FINANCE_SCOPE_LABELS, FINANCE_TARGET_KEYS, FINANCIAL_ENTRY_TYPES,
     listFinancialEntries, listFinancialTargets, updateFinancialEntry, voidFinancialEntry,
-    type FinanceQuery, type FinanceScope, type FinanceTargetOption, type FinancialEntry,
+    type FinanceScope, type FinanceTargetOption, type FinancialEntry,
     type FinancialEntryKind
 } from '../api/finance/financialEntries';
 import FeedbackMessage from '../components/common/FeedbackMessage';
@@ -16,6 +16,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import { formatMoney, toEditableMoneyValue } from '../utils/decimal';
+import { financeTargetId, readFinanceQuery } from './financeQuery';
 
 import './ProjectGroupPage.css';
 import './FinancePage.css';
@@ -33,31 +34,6 @@ type Editor = { kind: FinancialEntryKind; entry: FinancialEntry | null; initial:
 type Feedback = { type: 'success' | 'error'; message: string };
 type Results = { items: FinancialEntry[]; totalCount: number; page: number; size: number };
 
-/** URL의 조회 조건을 직접 귀속 목록 요청으로 변환합니다. */
-function readQuery(params: URLSearchParams, typeParam: string): FinanceQuery {
-    const scopeType = SCOPES.find(([value]) => value === params.get('scopeType'))?.[0];
-    const status = params.get('status');
-    const positiveId = (key: string) => {
-        const value = Number(params.get(key));
-        return Number.isSafeInteger(value) && value > 0 ? value : undefined;
-    };
-    return {
-        scopeType,
-        channelId: positiveId('channelId'),
-        projectGroupId: positiveId('projectGroupId'),
-        projectId: positiveId('projectId'),
-        entryType: params.get(typeParam) || undefined,
-        startDate: params.get('startDate') || undefined,
-        endDate: params.get('endDate') || undefined,
-        status: status === 'VOIDED' || status === 'ALL' ? status : 'ACTIVE',
-        page: positiveId('page') ?? 1
-    };
-}
-
-function targetIdOf(target: FinanceQuery) {
-    return target.projectId ?? target.projectGroupId ?? target.channelId ?? null;
-}
-
 /** 제작팀과 로그인 사용자마다 폼 및 조회 상태를 초기화합니다. */
 export default function FinancePage() {
     const { currentWorkspace } = useWorkspace();
@@ -72,10 +48,12 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
     const kindMeta = KINDS.find(item => item.tab === params.get('tab')) ?? KINDS[0];
     const { value: kind, label, tab } = kindMeta;
     const typeParam = kind === 'EXPENSE' ? 'expenseType' : 'revenueType';
-    const query = useMemo(() => readQuery(params, typeParam), [params, typeParam]);
-    const filterScope = query.scopeType ?? (query.projectId ? 'PROJECT' : query.projectGroupId ? 'PROJECT_GROUP' : query.channelId ? 'CHANNEL' : undefined);
+    const query = useMemo(() => readFinanceQuery(params, typeParam), [params, typeParam]);
+    const filterScope = query.scopeType;
+    const filterTargetId = financeTargetId(query);
     const [results, setResults] = useState<Results | null>(null);
     const [targets, setTargets] = useState<FinanceTargetOption[]>([]);
+    const [targetsLoading, setTargetsLoading] = useState(true);
     const [listError, setListError] = useState('');
     const [targetError, setTargetError] = useState('');
     const [loading, setLoading] = useState(true);
@@ -89,6 +67,10 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
     const formRef = useRef<HTMLFormElement>(null);
     const lock = useRef(false);
     const dirty = !!editor && JSON.stringify(editor.draft) !== JSON.stringify(editor.initial);
+    const draft = editor?.draft;
+    const targetLookupPending = targetsLoading || Boolean(targetError);
+    const draftTargets = targets.filter(target => target.scopeType === draft?.scopeType && !target.deleted);
+    const selectedTarget = draftTargets.find(target => target.id === draft?.targetId);
 
     const blocker = useBlocker(({ currentLocation, nextLocation }) => (
         (dirty || lock.current) && !isConfirmedNavigation()
@@ -120,6 +102,8 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
             else setTargetError(response.message);
         }).catch(() => {
             if (!cancelled) setTargetError('귀속 대상을 불러오지 못했습니다.');
+        }).finally(() => {
+            if (!cancelled) setTargetsLoading(false);
         });
         return () => { cancelled = true; };
     }, [workspaceId, userId, reloadTargets]);
@@ -157,12 +141,12 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         setParams(nextParams(next, keepPage));
     }
 
+    /** 대상 조회 시점과 관계없이 현재 필터 또는 항목의 귀속을 폼에 유지합니다. */
     function openEditor(entry?: FinancialEntry) {
-        const currentTarget = targets.find(target => target.id === targetIdOf(query) && target.scopeType === filterScope && !target.deleted);
         const initial: Draft = {
             ...(entry ? { entryType: entry.entryType, amount: toEditableMoneyValue(entry.amount), occurredOn: entry.occurredOn, memo: entry.memo ?? '' } : EMPTY_FINANCIAL_FORM),
-            scopeType: entry?.scopeType ?? currentTarget?.scopeType ?? 'WORKSPACE',
-            targetId: entry ? targetIdOf(entry) : currentTarget?.id ?? null
+            scopeType: entry?.scopeType ?? filterScope ?? 'WORKSPACE',
+            targetId: entry ? financeTargetId(entry) : filterTargetId
         };
         setErrors({});
         setModalError(null);
@@ -186,19 +170,26 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         if (!lock.current && (!dirty || window.confirm(DISCARD_MESSAGE))) setEditor(null);
     }
 
+    /** 모달에 입력한 값을 유지하면서 귀속 대상 조회만 재시도합니다. */
+    function retryTargets() {
+        setTargetsLoading(true);
+        setTargetError('');
+        setReloadTargets(value => value + 1);
+    }
+
     /** 귀속 변경을 확인한 뒤 비용·수익을 저장하고 현재 목록을 갱신합니다. */
     async function save(event: SubmitEvent<HTMLFormElement>) {
         event.preventDefault();
         if (!editor || lock.current) return;
         const { draft, entry } = editor;
-        const selected = targets.find(target => target.scopeType === draft.scopeType && target.id === draft.targetId && !target.deleted);
-        const nextTarget = draft.scopeType === 'WORKSPACE' ? workspaceName : selected?.name;
+        if (draft.scopeType !== 'WORKSPACE' && targetLookupPending) return;
+        const nextTarget = draft.scopeType === 'WORKSPACE' ? workspaceName : selectedTarget?.name;
         if (!nextTarget) {
             setErrors({ target: '현재 제작팀의 귀속 대상을 선택해 주세요.' });
             formRef.current?.querySelector<HTMLElement>('[name="finance-target"]')?.focus();
             return;
         }
-        const scopeChanged = entry && (entry.scopeType !== draft.scopeType || targetIdOf(entry) !== draft.targetId);
+        const scopeChanged = entry && (entry.scopeType !== draft.scopeType || financeTargetId(entry) !== draft.targetId);
         if (scopeChanged && !window.confirm(`귀속 대상을 변경할까요?\n이전 · ${entry.scopeType === 'WORKSPACE' ? workspaceName : entry.targetName}\n새 대상 · ${nextTarget}`)) return;
         const { scopeType, targetId, ...fields } = draft;
         const targetKey = scopeType === 'WORKSPACE' ? null : FINANCE_TARGET_KEYS[scopeType];
@@ -257,7 +248,6 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
 
     const page = results?.page ?? 1;
     const pageCount = Math.max(1, Math.ceil((results?.totalCount ?? 0) / (results?.size ?? 20)));
-    const draft = editor?.draft;
     const filterTargets = targets.filter(target => target.scopeType === filterScope);
     const canChooseTarget = filterScope && filterScope !== 'WORKSPACE';
 
@@ -292,9 +282,9 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                     <option value="">전체</option>
                     {SCOPES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
                 </select></label>
-                {canChooseTarget && <label className="project-group-field"><span>귀속 대상</span><select value={targetIdOf(query) ?? ''} onChange={event => setFilters({ [FINANCE_TARGET_KEYS[filterScope]]: event.target.value })}>
+                {canChooseTarget && <label className="project-group-field"><span>귀속 대상</span><select value={filterTargetId ?? ''} onChange={event => setFilters({ [FINANCE_TARGET_KEYS[filterScope]]: event.target.value })}>
                     <option value="">전체</option>
-                    {targetIdOf(query) !== null && !filterTargets.some(target => target.id === targetIdOf(query)) && <option value={targetIdOf(query)!}>지정된 대상</option>}
+                    {filterTargetId !== null && !filterTargets.some(target => target.id === filterTargetId) && <option value={filterTargetId}>지정된 대상</option>}
                     {filterTargets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
                 </select></label>}
                 <label className="project-group-field"><span>상태</span><select value={query.status} onChange={event => setFilters({ status: event.target.value })}>
@@ -306,7 +296,7 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
             </div>
 
             {feedback && <FeedbackMessage {...feedback} />}
-            {targetError && <div className="finance-page__retry"><FeedbackMessage type="error" message={targetError} /><button className="project-group-button" type="button" onClick={() => setReloadTargets(value => value + 1)}>귀속 대상 다시 불러오기</button></div>}
+            {targetError && !editor && <div className="finance-page__retry"><FeedbackMessage type="error" message={targetError} /><button className="project-group-button" type="button" onClick={retryTargets}>귀속 대상 다시 불러오기</button></div>}
             {loading && <p role="status">{label} 목록을 불러오는 중입니다.</p>}
             {listError && <div className="finance-page__retry"><FeedbackMessage type="error" message={listError} /><button className="project-group-button" type="button" onClick={() => setReload(value => value + 1)}>다시 불러오기</button></div>}
             {results && (results.items.length ? (
@@ -338,6 +328,7 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
             {editor && draft && (
                 <ProjectGroupModal titleId="finance-editor-title" title={`${label} ${editor.entry ? '수정' : '등록'}`} description={workspaceName} onRequestClose={closeEditor}>
                     <FinancialForm formRef={formRef} kind={editor.kind} values={draft} errors={errors} isSubmitting={saving} modalError={modalError}
+                        isSubmitDisabled={draft.scopeType !== 'WORKSPACE' && targetLookupPending}
                         onChange={(field, value) => changeDraft({ [field]: value })} onCancel={closeEditor} onSubmit={save}>
                         <div className="project-group-form__dates">
                             <label className="project-group-field"><span>귀속 단위</span><select value={draft.scopeType} disabled={saving} onChange={event => changeDraft({ scopeType: event.target.value as FinanceScope, targetId: null })}>
@@ -345,14 +336,21 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                             </select></label>
                             {draft.scopeType !== 'WORKSPACE' && (
                                 <label className="project-group-field"><span>귀속 대상</span>
-                                    <select name="finance-target" value={draft.targetId ?? ''} disabled={saving} aria-invalid={Boolean(errors.target)} onChange={event => changeDraft({ targetId: Number(event.target.value) || null })}>
+                                    <select name="finance-target" value={selectedTarget?.id ?? ''} disabled={saving || targetLookupPending} aria-invalid={Boolean(errors.target)} onChange={event => changeDraft({ targetId: Number(event.target.value) || null })}>
                                         <option value="">선택</option>
-                                        {targets.filter(target => target.scopeType === draft.scopeType && !target.deleted).map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
+                                        {draftTargets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
                                     </select>
+                                    {targetsLoading && <small role="status">귀속 대상을 불러오는 중입니다.</small>}
                                     {errors.target && <small role="alert">{errors.target}</small>}
                                 </label>
                             )}
                         </div>
+                        {draft.scopeType !== 'WORKSPACE' && targetError && (
+                            <div className="finance-page__retry">
+                                <FeedbackMessage type="error" message={targetError} />
+                                <button className="project-group-button" type="button" onClick={retryTargets}>다시 불러오기</button>
+                            </div>
+                        )}
                     </FinancialForm>
                 </ProjectGroupModal>
             )}

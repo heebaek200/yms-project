@@ -11,6 +11,7 @@ type FinancialFormProps = {
     values: FinancialFormValues;
     errors: Partial<Record<keyof FinancialFormValues, string>>;
     isSubmitting: boolean;
+    isSubmitDisabled?: boolean;
     modalError: string | null;
     onChange: (field: keyof FinancialFormValues, value: string) => void;
     onCancel: () => void;
@@ -26,6 +27,7 @@ export default function FinancialForm({
     values,
     errors,
     isSubmitting,
+    isSubmitDisabled,
     modalError,
     onChange,
     onCancel,
@@ -48,10 +50,10 @@ export default function FinancialForm({
                 <label className="project-group-field"><span>{kind === 'REVENUE' ? '발생일 또는 정산 기준일' : '발생일'}</span><input type="date" value={values.occurredOn} disabled={isSubmitting} aria-invalid={Boolean(errors.occurredOn)} onChange={event => onChange('occurredOn', event.target.value)} />{errors.occurredOn && <small role="alert">{errors.occurredOn}</small>}</label>
             </div>
             <label className="project-group-field"><span>메모 <em>선택</em></span><textarea value={values.memo} maxLength={500} rows={3} disabled={isSubmitting} aria-invalid={Boolean(errors.memo)} onChange={event => onChange('memo', event.target.value)} />{errors.memo && <small role="alert">{errors.memo}</small>}</label>
-            <p className="project-group-form__notice">{fixedGroup && '귀속 대상은 현재 프로젝트 그룹으로 고정됩니다. '}{kind === 'REVENUE' ? '실제로 발생했거나 금액이 확정된 수익만 등록해 주세요.' : '작업자 지급액은 작업에서 관리합니다.'}</p>
+            <p className="project-group-form__notice">{fixedGroup && '귀속 대상은 현재 프로젝트 그룹으로 고정됩니다. '}{kind === 'REVENUE' ? '실제로 발생했거나 금액이 확정된 수익만 등록해 주세요.' : '작업에서 관리하는 지급액을 여기에 다시 등록하면 실제 비용에 중복 집계됩니다.'}</p>
             <div className="project-group-form__actions">
                 <button type="button" className="project-group-button" disabled={isSubmitting} onClick={onCancel}>취소</button>
-                <button type="submit" className="project-group-button project-group-button--primary" disabled={isSubmitting}>{isSubmitting ? '저장 중...' : '저장'}</button>
+                <button type="submit" className="project-group-button project-group-button--primary" disabled={isSubmitting || isSubmitDisabled}>{isSubmitting ? '저장 중...' : '저장'}</button>
             </div>
         </form>
     );

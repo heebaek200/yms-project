@@ -6,6 +6,7 @@ const vite = await createServer({ configFile: false, server: { middlewareMode: t
 after(() => vite.close());
 
 const finance = await vite.ssrLoadModule('/src/api/finance/financialEntries.ts');
+const { financeTargetId, readFinanceQuery } = await vite.ssrLoadModule('/src/pages/financeQuery.ts');
 const { getWorkspaceProjectGroup } = await vite.ssrLoadModule('/src/api/projectGroups/projectGroups.ts');
 const { readProject, removeProject } = await vite.ssrLoadModule('/src/api/projects/projectStore.ts');
 const { deleteWorkspaceChannel } = await vite.ssrLoadModule('/src/api/workspaces/channels.ts');
@@ -34,6 +35,30 @@ test('preserves seed totals and shows only directly attributed entries in group 
     assert.deepEqual(rows.map(row => row.entryId), groupDetail.directExpenses.map(row => row.entryId));
     assert.equal(rows[0].amount, '500000.00');
     assert.equal(data(await list({ scopeType: 'CHANNEL', channelId: 1 })).items.some(row => row.projectId === 11), false);
+});
+
+test('normalizes URL attribution for both the editor and finance list', async () => {
+    const fromUrl = search => readFinanceQuery(new URLSearchParams(search), 'expenseType');
+    const query = fromUrl('scopeType=PROJECT_GROUP&projectGroupId=1&projectId=11&channelId=2&expenseType=EQUIPMENT');
+    assert.equal(query.scopeType, 'PROJECT_GROUP');
+    assert.equal(financeTargetId(query), 1);
+    assert.equal(query.projectId, undefined);
+    assert.equal(query.channelId, undefined);
+    assert.deepEqual(data(await list(query)).items.map(entry => entry.entryId), [101]);
+
+    const groupOnly = fromUrl('scopeType=PROJECT_GROUP&projectId=11');
+    assert.equal(groupOnly.scopeType, 'PROJECT_GROUP');
+    assert.equal(financeTargetId(groupOnly), null);
+    assert.equal(groupOnly.projectId, undefined);
+
+    const workspace = fromUrl('scopeType=WORKSPACE&channelId=2&projectId=11');
+    assert.equal(workspace.scopeType, 'WORKSPACE');
+    assert.equal(financeTargetId(workspace), null);
+    assert.equal(workspace.channelId, undefined);
+    const project = fromUrl('projectId=11');
+    assert.equal(project.scopeType, 'PROJECT');
+    assert.equal(financeTargetId(project), 11);
+    assert.equal(fromUrl('projectId=11&channelId=2').scopeType, undefined);
 });
 
 test('validates permissions, exclusive attribution, dates and exact decimal amounts', async () => {

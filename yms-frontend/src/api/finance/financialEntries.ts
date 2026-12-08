@@ -29,6 +29,12 @@ export const FINANCE_SCOPE_LABELS: Record<FinanceScope, string> = {
 export const FINANCE_TARGET_KEYS = { CHANNEL: 'channelId', PROJECT_GROUP: 'projectGroupId', PROJECT: 'projectId' } as const;
 const targetKeys = Object.values(FINANCE_TARGET_KEYS);
 
+/**
+ * 화면과 공통 Mock의 비용·수익 입력 모델입니다.
+ * REST 연동 시 이 API 모듈이 조회·저장 요청의 entryType을 expenseType 또는 revenueType으로 변환하고,
+ * REST 응답의 유형과 expenseId 또는 revenueId를 entryType과 entryId로 정규화합니다.
+ * 수정·무효 요청의 경로 식별자는 kind에 해당하는 리소스의 entryId를 사용합니다.
+ */
 export type SaveFinancialEntryRequest = FinanceTarget & {
     entryType: string;
     amount: string;
