@@ -2027,6 +2027,12 @@ ProjectGroup 상세 화면에서 Expense / Revenue를 등록·수정할 때는 `
 
 관리자 API는 현재 Workspace의 활성 OWNER·ADMIN만 호출할 수 있습니다. Settlement ID는 요청 Workspace 안에서 조회하며 일치하는 정산이 없으면 `404 SETTLEMENT_NOT_FOUND`를 반환합니다.
 
+재계산·초안 삭제·확정·지급 완료 요청의 JSON 본문은 `expectedVersion`(양의 정수)을 필수로 받습니다. 값이 없거나 잘못된 경우 `400 INVALID_INPUT_VALUE`를 반환합니다. 권한·존재 여부와 허용 상태를 검증한 뒤 저장 버전과 비교합니다. 버전이 다르면 변경 없이 `409 SETTLEMENT_VERSION_CONFLICT`를 반환합니다.
+
+생성·재계산 시 후보 검증 이후 다른 정산이 작업을 선점하거나 작업 ID 유일 제약 충돌이 발생하면 전체를 롤백하고 `409 SETTLEMENT_TASK_CONFLICT`를 반환합니다. 재계산 실패 시 기존 초안의 항목·합계·버전을 유지합니다.
+
+날짜는 실제 달력에 존재하는 `YYYY-MM-DD` 값이어야 하며 시작일은 종료일보다 늦을 수 없습니다. 생성과 후보 조회에서 두 날짜는 필수입니다. 날짜 형식이나 범위가 올바르지 않으면 `400 INVALID_SETTLEMENT_PERIOD`를 반환합니다.
+
 ## 13.1. 관리자 Settlement 목록
 
 GET /api/workspaces/{workspaceId}/settlements
@@ -2038,6 +2044,8 @@ Query:
 - workerMemberId
 - status
 - page / size
+
+`periodStart`와 `periodEnd`는 선택입니다. 해당 기간과 하루라도 겹치는 정산을 반환합니다. 시작일만 있으면 정산 종료일이 그날 이후인 건을, 종료일만 있으면 정산 시작일이 그날 이전인 건을 포함합니다. 두 경우 모두 설정한 날짜 당일도 포함합니다.
 
 ## 13.2. Settlement 생성
 
@@ -2056,7 +2064,7 @@ POST /api/workspaces/{workspaceId}/settlements
 DRAFT 생성 후보:
 
 - Task status = COMPLETED
-- 완료일이 시작일·종료일을 포함한 기간 안에 속함
+- `completedAt`을 `Asia/Seoul`의 달력 날짜로 환산한 완료일이 시작일·종료일을 포함한 기간 안에 속함
 - 요청 Workspace의 해당 작업자 Task
 - REQ-08-04의 지급 대상 조건을 충족하고 다른 정산 항목에 포함되지 않음
 
@@ -2077,6 +2085,7 @@ GET /api/workspaces/{workspaceId}/settlements/{settlementId}
 - 헤더는 `settlementId`, `workerMemberId`, `workerName`, `memberStatus`, `periodStart`, `periodEnd`, `status`, `totalAmount`, `version`을 포함합니다.
 - 상태 이력은 `createdByName`·`createdAt`, `confirmedByName`·`confirmedAt`, `paidByName`·`paidAt`을 사용합니다. 아직 실행되지 않은 단계의 값은 null입니다.
 - `settlementItems`의 각 항목은 `settlementItemId`, `taskId`, `projectId`, `projectTitle`, `projectDeleted`, `taskTypeName`, `completedAt`, `amountSnapshot`을 포함합니다.
+- DRAFT의 `projectTitle`은 보존된 원본 제목을 사용하고, CONFIRMED·PAID는 확정 제목 스냅샷을 사용합니다. `projectDeleted`는 모든 상태에서 현재 원본 Project의 논리 삭제 여부로 판정합니다.
 - 금액은 소수점 둘째 자리까지의 문자열로 반환합니다. 목록은 항목 대신 `taskCount`를 제공하며 페이지 응답은 `items`, `totalCount`, `page`, `size`를 반환합니다.
 
 ## 13.4. DRAFT 재계산
@@ -2099,7 +2108,7 @@ POST /api/workspaces/{workspaceId}/settlements/{settlementId}/confirm
 
 DRAFT → CONFIRMED
 
-요청은 확인 모달에서 검토한 상세의 `version`을 `expectedVersion`으로 전달합니다. 최신 후보의 작업 ID·완료일·지급액이 초안과 다르거나 버전이 불일치하면 저장하지 않고 `409 SETTLEMENT_RECALCULATION_REQUIRED`를 반환합니다. 일치하더라도 후보가 0건이면 `409 SETTLEMENT_NO_PAYABLE_TASKS`를 반환합니다.
+요청은 확인 모달에서 검토한 상세의 `version`을 전달합니다. 버전이 일치하면 13.4와 같은 조건으로 최신 후보 전체의 작업 ID·완료 일시·지급액을 초안과 비교합니다. 차이가 있으면 변경 없이 `409 SETTLEMENT_RECALCULATION_REQUIRED`를 반환합니다. 일치하더라도 후보가 0건이면 `409 SETTLEMENT_NO_PAYABLE_TASKS`를 반환합니다.
 
 확정 스냅샷 저장과 CONFIRMED 전환은 DB 설계 10장의 트랜잭션 규칙을 따릅니다. 성공 응답은 13.3 상세와 같은 구조입니다.
 
@@ -2113,6 +2122,17 @@ CONFIRMED → PAID
 
 성공 응답은 13.3 상세와 같은 구조입니다.
 
+### 관리자 정산 API 주요 오류
+
+- SETTLEMENT_NOT_FOUND → 404
+- SETTLEMENT_NOT_DRAFT → 409
+- SETTLEMENT_NOT_CONFIRMED → 409
+- SETTLEMENT_NO_PAYABLE_TASKS → 409
+- SETTLEMENT_VERSION_CONFLICT → 409
+- SETTLEMENT_TASK_CONFLICT → 409
+- SETTLEMENT_RECALCULATION_REQUIRED → 409
+- INVALID_SETTLEMENT_PERIOD → 400
+
 ## 13.7. 내 정산 조회
 
 GET /api/users/me/settlements
@@ -2125,16 +2145,6 @@ Query:
 - page / size
 
 일반 작업자는 자신의 정산만 조회할 수 있습니다.
-
-주요 오류:
-
-- SETTLEMENT_NOT_FOUND → 404
-- SETTLEMENT_NOT_DRAFT → 409
-- SETTLEMENT_NOT_CONFIRMED → 409
-- SETTLEMENT_NO_PAYABLE_TASKS → 409
-- SETTLEMENT_RECALCULATION_REQUIRED → 409
-- TASK_ALREADY_SETTLED → 409
-- INVALID_SETTLEMENT_PERIOD → 400
 
 ---
 
