@@ -592,7 +592,7 @@ Project 안에서 실제 수행하는 세부 작업입니다.
 - `worker_amount`는 Project 제작비와 정산의 원천 금액입니다.
 - `deleted_at IS NOT NULL`인 작업은 일반 목록, 일정과 현재 집계에서 제외하지만 기존 FK와 이력은 유지하고 복원할 수 있습니다. 영구 삭제 기능은 제공하지 않습니다.
 - 논리 삭제된 작업도 Task Type 사용 이력으로 간주하여 참조 대상 Task Type의 물리 삭제를 제한합니다.
-- CONFIRMED 정산에 포함된 작업은 조회 전용으로 고정하며 수정·상태 변경·완료 취소·논리 삭제를 차단합니다. 실제 지급 기준 금액은 `settlement_items.amount_snapshot`을 사용합니다.
+- 정산으로 인한 작업 잠금과 실제 지급액은 10.2의 정산 항목을 기준으로 판정합니다.
 - 수정·상태 변경·삭제·복원 시 값 비교보다 먼저 `version`을 검증하고 실제 변경이 성공할 때마다 증가시킵니다. version이 일치하더라도 정규화 후 변경 필드가 없는 수정 요청은 성공으로 응답하되 version과 수정 시각을 유지하고 이력·알림·집계를 갱신하지 않습니다.
 
 ## 7.3. project_task_histories
@@ -789,6 +789,7 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 | period_end | DATE | NOT NULL | 정산 종료일 |
 | status | VARCHAR(20) | NOT NULL | DRAFT / CONFIRMED / PAID |
 | total_amount | DECIMAL(15,2) | NOT NULL | 정산 총액 |
+| version | INT | NOT NULL, DEFAULT 1 | 정산 헤더 버전 |
 | created_by_member_id | BIGINT | FK → workspace_members | DRAFT 생성 사용자 |
 | created_at | DATETIME | NOT NULL | 정산 생성 시각 |
 | confirmed_by_member_id | BIGINT | FK → workspace_members, NULL | 확정 사용자 |
@@ -798,12 +799,8 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 
 정책:
 
-- 정산 대상 기간은 `project_tasks.completed_at`을 기준으로 판정합니다.
-- DRAFT 생성 / 재계산 시 `status = COMPLETED`이고 `completed_at`이 `period_start ~ period_end` 범위에 포함되며 아직 다른 Settlement Item에 포함되지 않은 Task를 후보로 집계합니다.
-- DRAFT에서는 최신 Task 정보 기준으로 재계산할 수 있습니다.
-- CONFIRMED 시점부터 금액을 고정합니다.
-- PAID는 일반 수정 대상이 아닙니다.
-- 실제 계좌이체 기능은 수행하지 않고 지급 완료 여부만 기록합니다.
+- 생성과 재계산은 REST API 13.2·13.4의 후보 조건을 사용합니다. 재계산과 상태 전환이 성공할 때마다 버전을 증가시킵니다.
+- 생성·재계산·확정·초안 삭제는 헤더와 항목을 한 트랜잭션에서 변경합니다. 확정은 최신 후보 검증부터 커밋까지 경쟁하는 작업 변경과 정산 변경을 직렬화합니다.
 
 ## 10.2. settlement_items
 
@@ -815,12 +812,16 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 | settlement_id | BIGINT | FK → settlements | Settlement Header |
 | project_task_id | BIGINT | FK → project_tasks, UNIQUE | 정산 대상 Task |
 | amount_snapshot | DECIMAL(15,2) | NOT NULL | 확정 시점 지급 금액 스냅샷 |
+| project_title_snapshot | VARCHAR(150) | NULL | 확정 시점 프로젝트 제목 |
+| task_type_name_snapshot | VARCHAR(100) | NULL | 확정 시점 작업 종류명 |
+| completed_at_snapshot | DATETIME | NOT NULL | 초안 계산 또는 확정 시점 작업 완료 일시 |
 
 정책:
 
-- DRAFT 재계산 시 Item은 다시 생성하거나 갱신할 수 있습니다.
-- CONFIRMED 이후 Item과 `amount_snapshot`은 변경하지 않습니다.
-- `UNIQUE(project_task_id)`로 동일 Task의 중복 정산을 차단합니다.
+- DRAFT 재계산은 항목과 합계를 갱신합니다. 초안 삭제 시 항목도 삭제하여 작업의 유일 제약 점유를 해제합니다.
+- `UNIQUE(project_task_id)`는 DRAFT를 포함한 모든 정산에 적용합니다. 경쟁 생성·재계산에서도 작업을 중복 저장할 수 없습니다.
+- CONFIRMED 전환과 함께 프로젝트 제목, 작업 종류명, 완료 일시와 지급액을 확정합니다. CONFIRMED·PAID 항목은 변경하지 않으며 연결된 Task를 조회 전용으로 처리합니다.
+- 프로젝트 논리 삭제 후에도 Task 참조와 확정 스냅샷을 유지합니다. 삭제 여부는 원본 Project에서 판정합니다.
 - Settlement 지급은 Project Expense를 새로 생성하지 않습니다. Task 지급액은 이미 제작비에 포함되므로 이중 집계를 방지합니다.
 
 ---
@@ -1454,6 +1455,7 @@ erDiagram
         date period_end
         varchar status
         decimal total_amount
+        int version
     }
 
     SETTLEMENT_ITEMS {
@@ -1461,6 +1463,9 @@ erDiagram
         bigint settlement_id FK
         bigint project_task_id FK,UK
         decimal amount_snapshot
+        varchar project_title_snapshot
+        varchar task_type_name_snapshot
+        datetime completed_at_snapshot
     }
 
     WORKSPACES ||--o{ EXPENSES : records
