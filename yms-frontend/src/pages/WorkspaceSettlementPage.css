@@ -1,0 +1,132 @@
+/* 정산 목록과 상세는 같은 간격과 카드 규칙을 사용하며 좁은 화면에서 열을 접습니다. */
+.workspace-settlement {
+    display: grid;
+    gap: 1.25rem;
+    min-width: 0;
+}
+
+.workspace-settlement > header button {
+    flex-shrink: 0;
+}
+
+.settlement-filters {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
+    align-items: end;
+    gap: 0.75rem;
+    padding: 1rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    background: var(--color-surface-hover);
+}
+
+.settlement-filters > * { min-width: 0; }
+.settlement-filters .filter-reset-button { justify-self: start; }
+
+.settlement-list,
+.settlement-items,
+.settlement-history {
+    display: grid;
+    gap: 0.5rem;
+    padding: 0;
+    margin: 0;
+    list-style: none;
+}
+
+.settlement-list > li,
+.settlement-items > li {
+    display: grid;
+    align-items: center;
+    gap: 0.75rem;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: 0.85rem;
+    overflow-wrap: anywhere;
+}
+
+.settlement-list > li {
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 5.5rem max-content;
+}
+
+.settlement-items > li {
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, max-content);
+}
+
+.settlement-list p,
+.settlement-items p {
+    margin: 0.25rem 0 0;
+    color: var(--color-text-muted);
+}
+
+.settlement-items a {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.settlement-badge {
+    width: fit-content;
+    border-radius: 999px;
+    background: var(--color-surface-active);
+    padding: 0.2rem 0.55rem;
+    font-size: 0.8125rem;
+    font-weight: 700;
+}
+
+.settlement-badge[data-status='CONFIRMED'] {
+    color: #593eac;
+    background: #eee7ff;
+}
+
+.settlement-badge[data-status='PAID'] {
+    color: #17613b;
+    background: #def7e7;
+}
+
+.settlement-detail {
+    display: grid;
+    gap: 1rem;
+    min-width: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    padding: 1rem;
+}
+
+.settlement-detail h2,
+.settlement-detail h3,
+.settlement-changes h4 { margin: 0 0 0.5rem; }
+
+.settlement-detail h2 { scroll-margin-top: 8rem; }
+
+.settlement-detail .project-group-section__header p { margin: 0; }
+
+.settlement-inline-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+}
+
+.settlement-pagination { justify-content: center; }
+
+.settlement-changes {
+    background: var(--color-surface-hover);
+    border-radius: var(--radius-md);
+    padding: 0.85rem;
+}
+
+.settlement-changes > section { margin-top: 0.75rem; }
+.settlement-history { overflow-wrap: anywhere; }
+
+@media (max-width: 40rem) {
+    .settlement-list > li,
+    .settlement-items > li {
+        grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+    }
+
+    .settlement-items > li > div { grid-column: 1 / -1; }
+
+    .settlement-filters .filter-reset-button {
+        width: 100%;
+        grid-column: 1 / -1;
+    }
+}

@@ -103,7 +103,7 @@ let mockNotifications: StoredNotification[] = [
     },
     {
         notificationId: 503,
-        recipientUserId: 24601,
+        recipientUserId: 24604,
         notificationType: 'SETTLEMENT_UPDATE',
         workspaceId: 1,
         projectId: null,
@@ -111,9 +111,9 @@ let mockNotifications: StoredNotification[] = [
         projectTitle: null,
         settlementId: 41,
         workspaceInvitationId: null,
-        senderName: 'YMS 메인 채널',
-        messageSummary: '9월 정산이 지급 완료 상태로 변경되었습니다.',
-        timestamp: '2026-09-28T17:20:00+09:00',
+        senderName: '테스트 사용자',
+        messageSummary: '9월 정산이 확정되었습니다.',
+        timestamp: '2026-09-30T10:30:00+09:00',
         read: true
     },
     {
@@ -160,17 +160,24 @@ let mockNotifications: StoredNotification[] = [
 
 let nextNotificationId = 508;
 
-/** 작업 변경 알림을 Mock 저장소에 추가하고 전역 Provider가 즉시 다시 조회하도록 알립니다. */
-export function appendTaskNotification(notification: Omit<StoredNotification, 'notificationId' | 'notificationType' | 'read' | 'settlementId' | 'workspaceInvitationId'>) {
+/** 수신자 알림을 저장하고 전역 Provider에 변경을 알립니다. */
+function appendNotification(notification: Omit<StoredNotification, 'notificationId' | 'read'>) {
     mockNotifications = [{
         ...notification,
         notificationId: nextNotificationId++,
-        notificationType: 'TASK_UPDATE',
-        settlementId: null,
-        workspaceInvitationId: null,
         read: false
     }, ...mockNotifications];
     if (typeof window !== 'undefined') window.dispatchEvent(new Event('yms:notifications-changed'));
+}
+
+/** 사용자에게 배정된 작업의 변경 알림을 기록합니다. */
+export function appendTaskNotification(notification: Omit<StoredNotification, 'notificationId' | 'notificationType' | 'read' | 'settlementId' | 'workspaceInvitationId'>) {
+    appendNotification({ ...notification, notificationType: 'TASK_UPDATE', settlementId: null, workspaceInvitationId: null });
+}
+
+/** 지급 대상 작업자에게 확정 또는 지급 완료 알림만 보냅니다. */
+export function appendSettlementNotification(notification: Omit<StoredNotification, 'notificationId' | 'notificationType' | 'read' | 'projectId' | 'projectTitle' | 'taskId' | 'workspaceInvitationId'>) {
+    appendNotification({ ...notification, notificationType: 'SETTLEMENT_UPDATE', projectId: null, projectTitle: null, taskId: null, workspaceInvitationId: null });
 }
 
 /**
