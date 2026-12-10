@@ -1258,7 +1258,7 @@ VIEW 참여자, 참여 종료 사용자나 Project 미참여자를 자동 추가
 - Project Owner, ACTIVE EDIT Project Member와 Workspace OWNER·ADMIN은 작업 생성·수정·상태 변경·논리 삭제·복원 권한을 동일하게 가집니다.
 - VIEW Project Member는 변경할 수 없습니다.
 - 보관 Project에서는 조회 API만 허용합니다. Project의 PLANNING / EDITING / REVIEW / UPLOADED / CANCELLED 상태는 작업 변경을 제한하지 않습니다.
-- CONFIRMED Settlement Item에 포함된 작업은 조회 전용이며 변경 요청에 `TASK_ALREADY_SETTLED`를 반환합니다.
+- CONFIRMED·PAID 정산에 포함된 작업은 조회 전용이며 변경 요청에 `TASK_ALREADY_SETTLED`를 반환합니다.
 
 금액 공개:
 
@@ -1398,7 +1398,7 @@ PATCH /api/projects/{projectId}/tasks/{taskId}/status
 
 COMPLETED 전환 시 completed_at을 기록합니다.
 
-COMPLETED → REVIEW 전환 시 completed_at을 NULL로 바꿉니다. CONFIRMED Settlement Item이 있으면 완료 취소를 거부합니다.
+COMPLETED → REVIEW 전환 시 completed_at을 NULL로 바꿉니다. 정산으로 인한 변경 제한은 9장의 공통 규칙을 따릅니다.
 
 논리 삭제되지 않은 작업이 하나 이상이고 마지막 미완료 작업을 COMPLETED로 바꾼 경우, Project가 UPLOADED / CANCELLED가 아니면 응답에 선택적 Project 상태 전환 안내를 포함합니다. Task 상태 변경과 Project 상태 변경은 별도 요청이며 자동으로 연동하지 않습니다.
 
@@ -1412,7 +1412,7 @@ COMPLETED → REVIEW 전환 시 completed_at을 NULL로 바꿉니다. CONFIRMED 
 
 DELETE /api/projects/{projectId}/tasks/{taskId}
 
-요청은 `expectedVersion`을 전달합니다. Task 상태와 관계없이 논리 삭제할 수 있지만 CONFIRMED Settlement Item에 포함된 작업은 거부합니다.
+요청은 `expectedVersion`을 전달합니다. Task 상태와 관계없이 논리 삭제할 수 있으며 정산으로 인한 변경 제한은 9장의 공통 규칙을 따릅니다.
 
 성공 시 deleted_at / deleted_by_member_id를 기록하고 version을 증가시키며 `DELETED` 이력을 추가합니다. 삭제된 작업은 일반 목록, 일정, 작업 수, 완료 수, 작업자 지급 예정 금액, ProjectGroup 비용, 미완료 작업 수와 검수 요청 집계에서 제외합니다. 영구 삭제 API는 제공하지 않습니다.
 
@@ -2025,6 +2025,14 @@ ProjectGroup 상세 화면에서 Expense / Revenue를 등록·수정할 때는 `
 
 # 13. Settlement API
 
+관리자 API는 현재 Workspace의 활성 OWNER·ADMIN만 호출할 수 있습니다. Settlement ID는 요청 Workspace 안에서 조회하며 일치하는 정산이 없으면 `404 SETTLEMENT_NOT_FOUND`를 반환합니다.
+
+재계산·초안 삭제·확정·지급 완료 요청의 JSON 본문은 `expectedVersion`(양의 정수)을 필수로 받습니다. 값이 없거나 잘못된 경우 `400 INVALID_INPUT_VALUE`를 반환합니다. 권한·존재 여부와 허용 상태를 검증한 뒤 저장 버전과 비교합니다. 버전이 다르면 변경 없이 `409 SETTLEMENT_VERSION_CONFLICT`를 반환합니다.
+
+생성·재계산 시 후보 검증 이후 다른 정산이 작업을 선점하거나 작업 ID 유일 제약 충돌이 발생하면 전체를 롤백하고 `409 SETTLEMENT_TASK_CONFLICT`를 반환합니다. 재계산 실패 시 기존 초안의 항목·합계·버전을 유지합니다.
+
+날짜는 실제 달력에 존재하는 `YYYY-MM-DD` 값이어야 하며 시작일은 종료일보다 늦을 수 없습니다. 생성과 후보 조회에서 두 날짜는 필수입니다. 날짜 형식이나 범위가 올바르지 않으면 `400 INVALID_SETTLEMENT_PERIOD`를 반환합니다.
+
 ## 13.1. 관리자 Settlement 목록
 
 GET /api/workspaces/{workspaceId}/settlements
@@ -2037,10 +2045,7 @@ Query:
 - status
 - page / size
 
-권한:
-
-- OWNER
-- ADMIN
+`periodStart`와 `periodEnd`는 선택입니다. 해당 기간과 하루라도 겹치는 정산을 반환합니다. 시작일만 있으면 정산 종료일이 그날 이후인 건을, 종료일만 있으면 정산 시작일이 그날 이전인 건을 포함합니다. 두 경우 모두 설정한 날짜 당일도 포함합니다.
 
 ## 13.2. Settlement 생성
 
@@ -2059,11 +2064,17 @@ POST /api/workspaces/{workspaceId}/settlements
 DRAFT 생성 후보:
 
 - Task status = COMPLETED
-- completed_at이 기간 안에 포함
-- 해당 작업자 Task
-- 다른 Settlement Item에 포함되지 않음
+- `completedAt`을 `Asia/Seoul`의 달력 날짜로 환산한 완료일이 시작일·종료일을 포함한 기간 안에 속함
+- 요청 Workspace의 해당 작업자 Task
+- REQ-08-04의 지급 대상 조건을 충족하고 다른 정산 항목에 포함되지 않음
 
-응답에는 생성된 Settlement와 Item 목록을 반환합니다.
+후보가 없으면 `409 SETTLEMENT_NO_PAYABLE_TASKS`를 반환하며 초안을 생성하지 않습니다. 성공 응답은 13.3의 상세와 같은 구조입니다.
+
+### 기간별 작업자 후보
+
+GET /api/workspaces/{workspaceId}/settlement-candidates
+
+Query는 `periodStart`, `periodEnd`를 필수로 받습니다. 생성 후보가 있는 작업자의 배열을 `data`에 반환합니다. 각 항목은 `workerMemberId`, `workerName`, `memberStatus`(ACTIVE / LEFT / REMOVED), `taskCount`, `totalAmount`를 포함합니다. 조회 결과는 작업을 예약하지 않습니다.
 
 ## 13.3. Settlement 상세
 
@@ -2071,13 +2082,11 @@ GET /api/workspaces/{workspaceId}/settlements/{settlementId}
 
 반환:
 
-- Header
-- worker 정보
-- period
-- status
-- totalAmount
-- settlementItems
-- confirmedAt / paidAt
+- 헤더는 `settlementId`, `workerMemberId`, `workerName`, `memberStatus`, `periodStart`, `periodEnd`, `status`, `totalAmount`, `version`을 포함합니다.
+- 상태 이력은 `createdByName`·`createdAt`, `confirmedByName`·`confirmedAt`, `paidByName`·`paidAt`을 사용합니다. 아직 실행되지 않은 단계의 값은 null입니다.
+- `settlementItems`의 각 항목은 `settlementItemId`, `taskId`, `projectId`, `projectTitle`, `projectDeleted`, `taskTypeName`, `completedAt`, `amountSnapshot`을 포함합니다.
+- DRAFT의 `projectTitle`은 보존된 원본 제목을 사용하고, CONFIRMED·PAID는 확정 제목 스냅샷을 사용합니다. `projectDeleted`는 모든 상태에서 현재 원본 Project의 논리 삭제 여부로 판정합니다.
+- 금액은 소수점 둘째 자리까지의 문자열로 반환합니다. 목록은 항목 대신 `taskCount`를 제공하며 페이지 응답은 `items`, `totalCount`, `page`, `size`를 반환합니다.
 
 ## 13.4. DRAFT 재계산
 
@@ -2085,7 +2094,13 @@ POST /api/workspaces/{workspaceId}/settlements/{settlementId}/recalculate
 
 DRAFT에서만 실행할 수 있습니다.
 
-최신 Task의 workerAmount와 완료 여부를 기준으로 Item을 다시 계산합니다.
+13.2의 후보 조건으로 다시 계산하되 현재 초안에 포함된 작업도 후보가 될 수 있습니다. 후보가 0건이면 초안을 빈 목록과 `0.00` 합계로 유지합니다. 성공 응답은 `settlement`(13.3 상세), `addedItems`·`removedItems`(13.3 항목 배열), `amountChanges`(`taskId`, `previousAmount`, `currentAmount` 배열), `previousTotalAmount`를 포함합니다.
+
+### DRAFT 삭제
+
+DELETE /api/workspaces/{workspaceId}/settlements/{settlementId}
+
+DRAFT만 항목과 함께 삭제하며 성공 응답에 `settlementId`를 반환합니다. 다른 상태에는 `409 SETTLEMENT_NOT_DRAFT`를 반환합니다.
 
 ## 13.5. Settlement 확정
 
@@ -2093,7 +2108,9 @@ POST /api/workspaces/{workspaceId}/settlements/{settlementId}/confirm
 
 DRAFT → CONFIRMED
 
-확정 시 각 Settlement Item의 amountSnapshot을 고정합니다.
+요청은 확인 모달에서 검토한 상세의 `version`을 전달합니다. 버전이 일치하면 13.4와 같은 조건으로 최신 후보 전체의 작업 ID·완료 일시·지급액을 초안과 비교합니다. 차이가 있으면 변경 없이 `409 SETTLEMENT_RECALCULATION_REQUIRED`를 반환합니다. 일치하더라도 후보가 0건이면 `409 SETTLEMENT_NO_PAYABLE_TASKS`를 반환합니다.
+
+확정 스냅샷 저장과 CONFIRMED 전환은 DB 설계 10장의 트랜잭션 규칙을 따릅니다. 성공 응답은 13.3 상세와 같은 구조입니다.
 
 ## 13.6. 지급 완료 처리
 
@@ -2102,6 +2119,19 @@ POST /api/workspaces/{workspaceId}/settlements/{settlementId}/mark-paid
 CONFIRMED → PAID
 
 실제 계좌이체를 수행하지 않고 지급 완료 여부만 기록합니다.
+
+성공 응답은 13.3 상세와 같은 구조입니다.
+
+### 관리자 정산 API 주요 오류
+
+- SETTLEMENT_NOT_FOUND → 404
+- SETTLEMENT_NOT_DRAFT → 409
+- SETTLEMENT_NOT_CONFIRMED → 409
+- SETTLEMENT_NO_PAYABLE_TASKS → 409
+- SETTLEMENT_VERSION_CONFLICT → 409
+- SETTLEMENT_TASK_CONFLICT → 409
+- SETTLEMENT_RECALCULATION_REQUIRED → 409
+- INVALID_SETTLEMENT_PERIOD → 400
 
 ## 13.7. 내 정산 조회
 
@@ -2115,13 +2145,6 @@ Query:
 - page / size
 
 일반 작업자는 자신의 정산만 조회할 수 있습니다.
-
-주요 오류:
-
-- SETTLEMENT_NOT_DRAFT → 409
-- SETTLEMENT_NOT_CONFIRMED → 409
-- TASK_ALREADY_SETTLED → 409
-- INVALID_SETTLEMENT_PERIOD → 400
 
 ---
 

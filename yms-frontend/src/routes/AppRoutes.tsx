@@ -15,6 +15,7 @@ import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
 import DashboardPage from '../pages/DashboardPage';
 import NotFoundPage from '../pages/NotFoundPage';
 import FinancePage from '../pages/FinancePage';
+import WorkspaceSettlementPage from '../pages/WorkspaceSettlementPage';
 import ComingSoonPage from '../pages/ComingSoonPage';
 import MessengerPage from '../pages/MessengerPage';
 import WorkspaceSettingsPage from '../pages/WorkspaceSettingsPage';
@@ -264,12 +265,12 @@ const router = createBrowserRouter(
                     element={<MessengerPage />}
                 />
 
-                {/* SCR-11A 제작팀 정산 관리 예정 Route */}
+                {/* SCR-11A 제작팀 정산 관리 */}
                 <Route
                     path="/workspace/settlements"
                     element={
                         <WorkspaceRoleRoute allowedRoles={WORKSPACE_ADMIN_ROLES}>
-                            <ComingSoonPage featureName="정산 관리" />
+                            <WorkspaceSettlementPage />
                         </WorkspaceRoleRoute>
                     }
                 />

@@ -140,7 +140,15 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination !== location.pathname || ((destination === '/messenger' || destination === '/finance') && location.search)) {
+        if (destination === '/workspace/settlements') {
+            const filters = new URLSearchParams(location.search);
+            filters.delete('workerMemberId');
+            filters.delete('page');
+            filters.delete('settlementId');
+            if (destination !== location.pathname || filters.toString() !== new URLSearchParams(location.search).toString()) {
+                navigateAfterConfirmation(() => navigate({ pathname: destination, search: filters.toString() }, { replace: true }));
+            }
+        } else if (destination !== location.pathname || ((destination === '/messenger' || destination === '/finance') && location.search)) {
             navigateAfterConfirmation(() => navigate(destination, { replace: true }));
         }
 

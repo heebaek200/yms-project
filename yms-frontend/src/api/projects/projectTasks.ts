@@ -14,6 +14,7 @@ import type {
 import type { WorkspaceRole } from '../../types/workspace';
 import { normalizeMoneyInput, sumMoney } from '../../utils/decimal';
 import type { ApiFailureResponse, ApiResponse } from '../types';
+import { isTaskSettled } from '../settlements/settlementStore';
 import { appendTaskNotification } from '../notifications/notifications';
 import { findActiveWorkspaceMemberByUserId, readWorkspaceMembers } from '../workspaces/members';
 import { readWorkspaceTaskTypes } from '../workspaces/taskTypes';
@@ -140,18 +141,20 @@ function toResponse(project: ProjectDetail, task: StoredProjectTask, context: Pr
     const assigneeIssue = getAssigneeIssue(project, task);
 
     const { workerAmount, ...safeTask } = task;
+    const settled = isTaskSettled(task.workspaceId, task.taskId);
     return {
         ...safeTask,
+        settled,
         taskTypeName: taskType?.name ?? '삭제된 작업 종류',
         assigneeUserId: workspaceMember?.userId ?? 0,
         assigneeName: workspaceMember?.name ?? '참여 종료 멤버',
         ...(manager || ownTask ? { workerAmount } : {}),
         assigneeIssue,
         latestRejectionReason: latestRejection?.rejectionReason ?? null,
-        canEdit: manager && task.deletedAt === null && !task.settled && (task.status === 'WAITING' || task.status === 'PROGRESS'),
-        canDelete: manager && task.deletedAt === null && !task.settled,
-        canRestore: manager && task.deletedAt !== null && !task.settled,
-        canChangeStatus: manager && task.deletedAt === null && !task.settled && assigneeIssue === 'NONE'
+        canEdit: manager && task.deletedAt === null && !settled && (task.status === 'WAITING' || task.status === 'PROGRESS'),
+        canDelete: manager && task.deletedAt === null && !settled,
+        canRestore: manager && task.deletedAt !== null && !settled,
+        canChangeStatus: manager && task.deletedAt === null && !settled && assigneeIssue === 'NONE'
     };
 }
 
@@ -315,7 +318,7 @@ export async function createProjectTask(workspaceId: number, projectId: number, 
     const validated = validateInput(resolved, request);
     if ('success' in validated) return validated;
     const now = new Date().toISOString();
-    const task = insertStoredProjectTask({ ...validated, workspaceId, projectId, status: 'WAITING', completedAt: null, version: 1, createdAt: now, deletedAt: null, deletedByName: null, settled: false });
+    const task = insertStoredProjectTask({ ...validated, workspaceId, projectId, status: 'WAITING', completedAt: null, version: 1, createdAt: now, deletedAt: null, deletedByName: null });
     appendProjectTaskHistory(task.taskId, { eventType: 'CREATED', toStatus: 'WAITING', processedByName: context.userName, processedAt: now });
     const assignee = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === task.assigneeWorkspaceMemberId);
     notifyTask(resolved, task, context, assignee?.userId, `${readWorkspaceTaskTypes(workspaceId).find(type => type.taskTypeId === task.taskTypeId)?.name ?? '작업'} 담당자로 배정되었습니다.`);
@@ -330,7 +333,7 @@ export async function updateProjectTask(workspaceId: number, projectId: number, 
     if (!('projectId' in resolved)) return resolved;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    if (current.settled) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 수정할 수 없습니다.');
+    if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 수정할 수 없습니다.');
     if (!canManage(resolved, context) || current.deletedAt || !['WAITING', 'PROGRESS'].includes(current.status)) return failure('TASK_EDIT_NOT_ALLOWED', '현재 상태에서는 작업 정보를 수정할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     const validated = validateInput(resolved, request, current.taskTypeId);
@@ -365,7 +368,7 @@ export async function changeProjectTaskStatus(workspaceId: number, projectId: nu
     if (!('projectId' in resolved)) return resolved;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    if (current.settled) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 상태를 변경할 수 없습니다.');
+    if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 상태를 변경할 수 없습니다.');
     if (!canManage(resolved, context) || current.deletedAt) return failure('TASK_STATUS_CHANGE_FORBIDDEN', '작업 상태를 변경할 권한이 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     if (getAssigneeIssue(resolved, current) !== 'NONE') return failure('TASK_ASSIGNEE_REASSIGNMENT_REQUIRED', '담당자를 현재 ACTIVE EDIT 참여자로 다시 지정해 주세요.');
@@ -398,7 +401,7 @@ export async function deleteProjectTask(workspaceId: number, projectId: number, 
     if (!('projectId' in resolved)) return resolved;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    if (current.settled) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 삭제할 수 없습니다.');
+    if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 삭제할 수 없습니다.');
     if (!canManage(resolved, context) || current.deletedAt) return failure('TASK_DELETE_FORBIDDEN', '작업을 삭제할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     const now = new Date().toISOString();
@@ -418,7 +421,7 @@ export async function restoreProjectTask(workspaceId: number, projectId: number,
     if (!('projectId' in resolved)) return resolved;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    if (current.settled) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 복원할 수 없습니다.');
+    if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 복원할 수 없습니다.');
     if (!canManage(resolved, context) || !current.deletedAt) return failure('TASK_RESTORE_FORBIDDEN', '작업을 복원할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     const now = new Date().toISOString();
