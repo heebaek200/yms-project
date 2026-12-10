@@ -210,3 +210,33 @@ test('personal settlement reads derive the recipient from the session before pag
     assert.equal((await getMySettlement(1, 41)).errorCode, 'FORBIDDEN');
     assert.equal((await listMySettlements(1, {})).errorCode, 'FORBIDDEN');
 });
+
+test('an unread settlement notification remains actionable alongside a read error', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: NotificationList } = await vite.ssrLoadModule('/src/components/common/NotificationList.tsx');
+    const notifications = await vite.ssrLoadModule('/src/api/notifications/notifications.ts');
+    notifications.appendSettlementNotification({
+        recipientUserId: member, workspaceId: workspace, settlementId: 41, senderName: '관리자',
+        messageSummary: '정산 읽음 재시도', timestamp: '2026-12-01T00:00:00Z'
+    });
+    const loadUnread = async () => data(await notifications.getNotifications(member, { unreadOnly: true })).notifications;
+    const item = (await loadUnread()).find(row => row.messageSummary === '정산 읽음 재시도');
+    notifications.setNotificationsMockScenario('SERVER_ERROR');
+    let failed;
+    try {
+        failed = await notifications.markNotificationAsRead(member, item.notificationId);
+    } finally {
+        notifications.setNotificationsMockScenario('SUCCESS');
+    }
+    assert.equal(failed.success, false);
+    assert.ok((await loadUnread()).some(row => row.notificationId === item.notificationId));
+    const render = items => renderToStaticMarkup(createElement(NotificationList, {
+        notifications: items, errorMessage: failed.message, onNotificationSelect() {}
+    }));
+    assert.match(render([item]), /role="alert"/);
+    assert.match(render([item]), /<button[^>]*aria-label="정산 변경: 정산 읽음 재시도"/);
+    assert.doesNotMatch(render([]), /<button|표시할 알림이 없습니다/);
+    data(await notifications.markNotificationAsRead(member, item.notificationId));
+    assert.ok(!(await loadUnread()).some(row => row.notificationId === item.notificationId));
+});

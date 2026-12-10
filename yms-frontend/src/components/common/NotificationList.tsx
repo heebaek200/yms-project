@@ -86,23 +86,16 @@ function NotificationList({
         );
     }
 
-    if (errorMessage) {
-        return (
-            <p className="notification-list__state notification-list__state--error" role="alert">
-                {errorMessage}
-            </p>
-        );
-    }
-
+    // 읽음 요청에 실패한 경우 기존 버튼을 유지해 같은 알림에서 재시도할 수 있게 합니다.
+    const error = errorMessage && (
+        <p className="notification-list__state notification-list__state--error" role="alert">{errorMessage}</p>
+    );
     if (notifications.length === 0) {
-        return (
-            <p className="notification-list__state">
-                {emptyMessage}
-            </p>
-        );
+        return error || <p className="notification-list__state">{emptyMessage}</p>;
     }
 
-    return (
+    return <>
+        {error}
         <ul className="notification-list">
             {notifications.map(notification => {
                 const presentation =
@@ -173,7 +166,7 @@ function NotificationList({
                 );
             })}
         </ul>
-    );
+    </>;
 }
 
 export default NotificationList;
