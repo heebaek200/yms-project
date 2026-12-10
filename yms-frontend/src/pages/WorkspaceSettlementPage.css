@@ -22,6 +22,7 @@
 
 .settlement-filters > * { min-width: 0; }
 .settlement-filters .filter-reset-button { justify-self: start; }
+.settlement-worker-error { grid-column: 1 / -1; }
 
 .settlement-list,
 .settlement-items,

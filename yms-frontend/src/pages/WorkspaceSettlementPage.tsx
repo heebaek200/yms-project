@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useSearchParams } from 'react-router';
 import {
     confirmWorkspaceSettlement, createWorkspaceSettlement, deleteWorkspaceSettlementDraft, getWorkspaceSettlement,
     listWorkspaceSettlements, markWorkspaceSettlementPaid, recalculateWorkspaceSettlement
@@ -40,6 +40,7 @@ export default function WorkspaceSettlementPage() {
 
 /** URL 기반 정산 목록과 상세의 관리자 흐름을 제공합니다. */
 function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspaceId: number; userId: number; workspaceName: string }) {
+    const location = useLocation();
     const [params, setParams] = useSearchParams();
     const selectedId = readSettlementId(params, 'settlementId');
     const listKey = useMemo(() => {
@@ -50,10 +51,12 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const query = useMemo(() => readSettlementQuery(new URLSearchParams(listKey)), [listKey]);
     const [listState, setListState] = useState<{ key: string; data?: List; error?: string }>();
     const [detailState, setDetailState] = useState<{ id: number; data?: SettlementDetail; error?: string }>();
-    const [workers, setWorkers] = useState<Worker[]>([]);
+    const [workerResult, setWorkerResult] = useState<{ items: Worker[]; error?: string }>();
+    const [reloadWorkers, setReloadWorkers] = useState(0);
     const [reloadList, setReloadList] = useState(0);
     const [reloadDetail, setReloadDetail] = useState(0);
     const [createOpen, setCreateOpen] = useState(false);
+    const [candidateRevision, setCandidateRevision] = useState(0);
     const [confirmation, setConfirmation] = useState<{ action: Action; settlement: SettlementDetail }>();
     const [changes, setChanges] = useState<SettlementRecalculation>();
     const [notice, setNotice] = useState<Notice>();
@@ -61,12 +64,18 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const [saving, setSaving] = useState(false);
     const lock = useRef(false);
     const mounted = useRef(false);
-    const activeSelection = useRef(selectedId);
+    const activeLocation = useRef(location);
     const detailHeading = useRef<HTMLHeadingElement>(null);
+    useLayoutEffect(() => {
+        activeLocation.current = location;
+    }, [location]);
     useEffect(() => {
-        activeSelection.current = selectedId;
+        setCreateOpen(false);
         setConfirmation(undefined);
         setChanges(undefined);
+        setModalError('');
+    }, [location]);
+    useEffect(() => {
         if (selectedId) {
             detailHeading.current?.focus({ preventScroll: true });
             detailHeading.current?.scrollIntoView({ block: 'start' });
@@ -80,10 +89,13 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     useEffect(() => {
         let active = true;
         getWorkspaceMembers(workspaceId, { status: 'ALL' }).then(response => {
-            if (active && response.success) setWorkers(response.data);
-        }).catch(() => { /* 작업자 조회에 실패해도 목록과 URL 필터는 표시합니다. */ });
+            if (!active) return;
+            setWorkerResult(response.success ? { items: response.data } : { items: [], error: response.message });
+        }).catch(() => {
+            if (active) setWorkerResult({ items: [], error: '작업자 목록을 불러오지 못했습니다.' });
+        });
         return () => { active = false; };
-    }, [workspaceId]);
+    }, [workspaceId, reloadWorkers]);
 
     useEffect(() => {
         let active = true;
@@ -125,15 +137,17 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
 
     /** 필터를 바꿀 때 페이지를 되돌리고, 선택 변경은 브라우저 이력에 남깁니다. */
     function updateQuery(fields: Record<string, string>, resetPage = false, replace = false) {
-        const next = new URLSearchParams(params);
-        if (resetPage) next.delete('page');
-        for (const [key, value] of Object.entries(fields)) {
-            if (value) next.set(key, value);
-            else next.delete(key);
-        }
         setChanges(undefined);
         setNotice(undefined);
-        setParams(next, { replace });
+        setParams(current => {
+            const next = new URLSearchParams(current);
+            if (resetPage) next.delete('page');
+            for (const [key, value] of Object.entries(fields)) {
+                if (value) next.set(key, value);
+                else next.delete(key);
+            }
+            return next;
+        }, { replace });
     }
 
     function refreshList() {
@@ -144,6 +158,13 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     function refreshDetail() {
         setDetailState(undefined);
         setReloadDetail(value => value + 1);
+    }
+
+    /** 이동 후 끝난 변경은 현재 목록만 갱신하고 필요한 경우 선택 상세를 다시 조회합니다. */
+    function refreshAfterNavigation(settlementId: number) {
+        if (readSettlementId(new URLSearchParams(activeLocation.current.search), 'settlementId') === settlementId) {
+            refreshDetail();
+        }
     }
 
     /** 검토한 정산에서 충돌이 발생하면 최신 상세를 다시 표시하고 자동 재실행하지 않습니다. */
@@ -171,23 +192,27 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
         if (mounted.current) setSaving(false);
     }
 
-    /** 생성 성공 직후 새 상세를 열고 선택된 목록 조건은 URL에 유지합니다. */
+    /** 제출한 화면에 머무른 경우에만 생성한 초안의 상세를 엽니다. */
     async function createDraft(request: SettlementDraftRequest) {
         if (!beginMutation()) return;
         try {
             const response = await createWorkspaceSettlement(workspaceId, userId, request);
             if (!mounted.current) return;
+            if (response.success) refreshList();
+            if (activeLocation.current !== location) return;
             if (!response.success) {
                 setModalError(response.message);
+                if (response.errorCode === 'SETTLEMENT_NO_PAYABLE_TASKS' || response.errorCode === 'SETTLEMENT_TASK_CONFLICT') {
+                    setCandidateRevision(value => value + 1);
+                }
                 return;
             }
             setCreateOpen(false);
             setDetailState({ id: response.data.settlementId, data: response.data });
             updateQuery({ settlementId: String(response.data.settlementId) });
             setNotice({ type: 'success', message: '정산 초안을 생성했습니다.' });
-            refreshList();
         } catch {
-            if (mounted.current) setModalError('정산을 생성하지 못했습니다. 다시 시도해 주세요.');
+            if (mounted.current && activeLocation.current === location) setModalError('정산을 생성하지 못했습니다. 다시 시도해 주세요.');
         } finally {
             finishMutation();
         }
@@ -201,7 +226,10 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             const response = await recalculateWorkspaceSettlement(workspaceId, userId, settlement.settlementId, { expectedVersion: settlement.version });
             if (!mounted.current) return;
             if (response.success) refreshList();
-            if (activeSelection.current !== settlement.settlementId) return;
+            if (activeLocation.current !== location) {
+                if (response.success) refreshAfterNavigation(settlement.settlementId);
+                return;
+            }
             if (!response.success) {
                 showActionFailure(response.errorCode, response.message);
                 return;
@@ -209,7 +237,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             setDetailState({ id: settlement.settlementId, data: response.data.settlement });
             setChanges(response.data);
         } catch {
-            if (mounted.current && activeSelection.current === settlement.settlementId) setNotice({ type: 'error', message: '재계산하지 못했습니다. 다시 시도해 주세요.' });
+            if (mounted.current && activeLocation.current === location) setNotice({ type: 'error', message: '재계산하지 못했습니다. 다시 시도해 주세요.' });
         } finally {
             finishMutation();
         }
@@ -225,7 +253,10 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                 : action === 'confirm' ? confirmWorkspaceSettlement(...args) : markWorkspaceSettlementPaid(...args));
             if (!mounted.current) return;
             if (response.success) refreshList();
-            if (activeSelection.current !== settlement.settlementId) return;
+            if (activeLocation.current !== location) {
+                if (response.success) refreshAfterNavigation(settlement.settlementId);
+                return;
+            }
             if (!response.success) {
                 showActionFailure(response.errorCode, response.message);
                 return;
@@ -239,7 +270,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             }
             setNotice({ type: 'success', message: ACTIONS[action].complete });
         } catch {
-            if (mounted.current && activeSelection.current === settlement.settlementId) setModalError('정산을 변경하지 못했습니다. 다시 시도해 주세요.');
+            if (mounted.current && activeLocation.current === location) setModalError('정산을 변경하지 못했습니다. 다시 시도해 주세요.');
         } finally {
             finishMutation();
         }
@@ -249,6 +280,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const pageCount = list?.data ? Math.max(1, Math.ceil(list.data.totalCount / list.data.size)) : 1;
     const button = 'project-group-button';
     const primary = `${button} project-group-button--primary`;
+    const workers = workerResult?.items ?? [];
     const activeConfirmation = confirmation?.settlement.settlementId === selectedId ? confirmation : undefined;
 
     return (
@@ -261,8 +293,8 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             <div className="settlement-filters" aria-label="정산 필터">
                 <label className="project-group-field"><span>시작일</span><input type="date" disabled={saving} value={query.periodStart ?? ''} onChange={event => updateQuery({ periodStart: event.target.value }, true)} /></label>
                 <label className="project-group-field"><span>종료일</span><input type="date" disabled={saving} value={query.periodEnd ?? ''} onChange={event => updateQuery({ periodEnd: event.target.value }, true)} /></label>
-                <label className="project-group-field"><span>작업자</span><select value={query.workerMemberId ?? ''} disabled={saving} onChange={event => updateQuery({ workerMemberId: event.target.value }, true)}>
-                    <option value="">전체</option>
+                <label className="project-group-field"><span>작업자</span><select value={query.workerMemberId ?? ''} disabled={saving || !workerResult || Boolean(workerResult.error)} onChange={event => updateQuery({ workerMemberId: event.target.value }, true)}>
+                    <option value="">{workerResult ? '전체' : '불러오는 중…'}</option>
                     {query.workerMemberId && !workers.some(worker => worker.workspaceMemberId === query.workerMemberId) && <option value={query.workerMemberId}>지정된 작업자</option>}
                     {workers.map(worker => <option key={worker.workspaceMemberId} value={worker.workspaceMemberId}><SettlementWorker name={worker.name} status={worker.status} /></option>)}
                 </select></label>
@@ -270,6 +302,13 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                     <option value="">전체</option><option value="DRAFT">초안</option><option value="CONFIRMED">확정</option><option value="PAID">지급 완료</option>
                 </select></label>
                 <FilterResetButton disabled={saving} onClick={() => updateQuery({ periodStart: '', periodEnd: '', workerMemberId: '', status: '' }, true)} />
+                {workerResult?.error && <div className="settlement-inline-actions settlement-worker-error">
+                    <small role="alert">{workerResult.error}</small>
+                    <button className={`${button} project-group-button--small`} type="button" onClick={() => {
+                        setWorkerResult(undefined);
+                        setReloadWorkers(value => value + 1);
+                    }}>작업자 다시 불러오기</button>
+                </div>}
             </div>
 
             {notice && <FeedbackMessage {...notice} />}
@@ -324,7 +363,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             </section>}
 
             {createOpen && <ProjectGroupModal titleId="settlement-create-title" title="정산 생성" description="기간을 선택하고 지급할 작업자를 지정합니다." onRequestClose={() => { if (!lock.current) setCreateOpen(false); }}>
-                <SettlementCreateForm workspaceId={workspaceId} userId={userId} saving={saving} saveError={modalError}
+                <SettlementCreateForm workspaceId={workspaceId} userId={userId} saving={saving} saveError={modalError} candidateRevision={candidateRevision}
                     initialPeriod={{ periodStart: query.periodStart ?? '', periodEnd: query.periodEnd ?? '' }} initialWorker={query.workerMemberId}
                     onCreate={request => void createDraft(request)} onCancel={() => setCreateOpen(false)} />
             </ProjectGroupModal>}

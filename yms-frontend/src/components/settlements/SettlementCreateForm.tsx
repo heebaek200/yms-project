@@ -12,19 +12,20 @@ type Props = {
     initialWorker?: number;
     saving: boolean;
     saveError: string;
+    candidateRevision: number;
     onCreate: (request: SettlementDraftRequest) => void;
     onCancel: () => void;
 };
 
 /** 기간에 정산할 작업이 있는 작업자만 선택할 수 있는 초안 생성 폼입니다. */
-export default function SettlementCreateForm({ workspaceId, userId, initialPeriod, initialWorker, saving, saveError, onCreate, onCancel }: Props) {
+export default function SettlementCreateForm({ workspaceId, userId, initialPeriod, initialWorker, saving, saveError, candidateRevision, onCreate, onCancel }: Props) {
     const [period, setPeriod] = useState(initialPeriod);
     const [workerId, setWorkerId] = useState(initialWorker);
     const [result, setResult] = useState<{ key: string; items: SettlementCandidate[]; error?: string }>();
     const [reload, setReload] = useState(0);
     const completePeriod = Boolean(period.periodStart && period.periodEnd);
     const validRange = completePeriod && period.periodStart <= period.periodEnd;
-    const key = `${period.periodStart}:${period.periodEnd}:${reload}`;
+    const key = `${period.periodStart}:${period.periodEnd}:${reload}:${candidateRevision}`;
     const current = result?.key === key ? result : undefined;
     const candidate = current?.items.find(item => item.workerMemberId === workerId);
 
@@ -33,7 +34,12 @@ export default function SettlementCreateForm({ workspaceId, userId, initialPerio
         let active = true;
         listSettlementCandidates(workspaceId, userId, period).then(response => {
             if (!active) return;
-            setResult(response.success ? { key, items: response.data } : { key, items: [], error: response.message });
+            if (response.success) {
+                setResult({ key, items: response.data });
+                setWorkerId(selected => response.data.some(item => item.workerMemberId === selected) ? selected : undefined);
+            } else {
+                setResult({ key, items: [], error: response.message });
+            }
         }).catch(() => {
             if (active) setResult({ key, items: [], error: '정산할 작업자를 불러오지 못했습니다.' });
         });
