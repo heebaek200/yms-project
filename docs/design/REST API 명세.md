@@ -821,7 +821,7 @@ Query:
 - TASK_UPDATE
 - NEW_CHAT
 - WORKSPACE_INVITATION
-- SETTLEMENT_UPDATE
+- SETTLEMENT_UPDATE — 응답에 대상 제작팀의 `workspaceId`와 해당 정산의 `settlementId`를 필수로 포함합니다. 읽음 요청에는 `notificationId`를 사용합니다.
 
 ## 6.4. 알림 읽음 처리
 
@@ -2135,16 +2135,17 @@ CONFIRMED → PAID
 
 ## 13.7. 내 정산 조회
 
-GET /api/users/me/settlements
+두 API 모두 `workspaceId`가 필수입니다. 서버는 인증된 사용자의 해당 Workspace 내 ACTIVE MEMBER 자격을 확인하고 그 멤버에게 귀속된 정산만 조회합니다. 사용자·작업자 식별자는 요청으로 받지 않습니다. 인증·권한 실패는 공통 401·403 규칙을 따릅니다.
 
-Query:
+| 메서드와 경로 | 추가 Query | 성공 응답의 `data` |
+| --- | --- | --- |
+| `GET /api/users/me/settlements` | `periodStart`, `periodEnd`, `status`, `page`, `size` (선택) | `items`, `totalCount`, `page`, `size`. 기간은 13.1의 겹침 기준을 적용하며 건수는 필터에 맞는 본인 정산만 셉니다. |
+| `GET /api/users/me/settlements/{settlementId}` | 없음 | 목록 필터·페이지와 독립적으로 조회한 본인 정산 한 건 |
 
-- workspaceId
-- periodStart / periodEnd
-- status
-- page / size
-
-일반 작업자는 자신의 정산만 조회할 수 있습니다.
+- 목록 항목은 `settlementId`, `periodStart`, `periodEnd`, `status`(DRAFT / CONFIRMED / PAID), `taskCount`, `totalAmount`를 반환합니다.
+- 목록은 `periodEnd` 내림차순, 같은 종료일에는 `settlementId` 내림차순으로 정렬한 뒤 페이징합니다. `size`는 기본 20, 범위 1~100입니다. `page`는 기본 1이며 1부터 마지막 페이지까지로 보정합니다. 결과가 없으면 `page=1`, `items=[]`를 반환합니다.
+- 상세는 같은 필드와 `settlementItems`를 반환합니다. 각 항목은 `settlementItemId`, `taskId`, `projectId`, `projectTitle`, `projectDeleted`, `taskTypeName`, `completedAt`, `amountSnapshot`을 포함합니다. 프로젝트 출처와 금액 형식은 13.3을 따릅니다.
+- 상세 조회 범위 밖의 ID(다른 작업자, 다른 Workspace)와 존재하지 않는 ID에는 동일하게 `404 SETTLEMENT_NOT_FOUND`를 반환합니다.
 
 ---
 
@@ -2415,6 +2416,7 @@ Workspace Settlement API
 
 ~~~text
 GET /api/users/me/settlements
+GET /api/users/me/settlements/{settlementId}
 ~~~
 
 ## SCR-12 콘텐츠 성과 / 재무 분석

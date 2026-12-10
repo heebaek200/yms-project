@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
-import { useChatNotificationNavigation } from '../../hooks/useChatNotificationNavigation';
+import { useNotificationNavigation } from '../../hooks/useNotificationNavigation';
 import CloseIcon from './CloseIcon';
 import NotificationList from './NotificationList';
 
@@ -22,7 +22,7 @@ type NotificationFilter = 'ALL' | 'UNREAD';
  */
 function NotificationDrawer({ onClose }: NotificationDrawerProps) {
     const navigate = useNavigate();
-    const chatNavigation = useChatNotificationNavigation();
+    const notificationNavigation = useNotificationNavigation();
     const {
         notifications,
         unreadCount,
@@ -69,10 +69,14 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
      */
     const handleNotificationSelect = async (notification: NotificationItem) => {
         if (notification.notificationType === 'NEW_CHAT') {
-            if (await chatNavigation.open(notification)) onClose();
+            if (await notificationNavigation.openChat(notification)) onClose();
             return;
         }
-        chatNavigation.cancel();
+        if (notification.notificationType === 'SETTLEMENT_UPDATE') {
+            if (await notificationNavigation.openSettlement(notification)) onClose();
+            return;
+        }
+        notificationNavigation.cancel();
         if (!notification.read) {
             await readNotification(notification.notificationId);
         }
@@ -159,14 +163,14 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
                 </div>
 
                 <div className="notification-drawer__content">
-                    {chatNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
-                    {chatNavigation.feedback?.message && <p role="alert">{chatNavigation.feedback.message}</p>}
+                    {notificationNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
+                    {notificationNavigation.feedback?.message && <p role="alert">{notificationNavigation.feedback.message}</p>}
                     <NotificationList
                         notifications={visibleNotifications}
                         isLoading={isLoading}
                         updatingNotificationIds={updatingNotificationIds}
                         isReadingAll={isReadingAll}
-                        errorMessage={chatNavigation.feedback?.message ? null : errorMessage}
+                        errorMessage={notificationNavigation.feedback?.message ? null : errorMessage}
                         emptyMessage={filter === 'UNREAD'
                             ? '읽지 않은 알림이 없습니다.'
                             : '알림이 없습니다.'

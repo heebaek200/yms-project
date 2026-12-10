@@ -8,9 +8,10 @@ type MockAccount = {
 
 export const MOCK_ACCOUNT_TOKEN_PREFIX = 'mock-new-account:';
 export const MOCK_DEMO_TOKEN = 'mock-access-token';
-const reservedEmails = new Set(['co-owner@yms.test', 'admin@yms.test', 'editor@yms.test', 'left@yms.test', 'removed@yms.test']);
+const reservedEmails = new Set(['co-owner@yms.test', 'admin@yms.test', 'left@yms.test', 'removed@yms.test']);
 const accounts = new Map<string, MockAccount>([
     ['test@test.com', { user: { userId: 24601, email: 'test@test.com', name: '테스트 사용자', roles: ['CREATOR', 'EDITOR'], profileSetupRequired: false }, sessionToken: MOCK_DEMO_TOKEN }],
+    ['editor@yms.test', { user: { userId: 24604, email: 'editor@yms.test', name: '이편집', roles: ['EDITOR', 'THUMBNAILER'], profileSetupRequired: false }, sessionToken: MOCK_DEMO_TOKEN }],
     ['creator@sample.test', { user: { userId: 24621, email: 'creator@sample.test', name: '샘플 크리에이터', roles: ['CREATOR'], profileSetupRequired: false }, sessionToken: MOCK_DEMO_TOKEN }]
 ]);
 const userSeed = crypto.getRandomValues(new Uint32Array(2));

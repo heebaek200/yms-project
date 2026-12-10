@@ -10,8 +10,8 @@ import { useWorkspace } from './useWorkspace';
 // 두 알림 진입점 중 사용자가 마지막에 요청한 이동만 완료할 수 있습니다.
 let latestIntent = 0;
 
-/** 제작팀을 변경하기 전에 대상 채팅방을 검증하고 알림을 읽음 처리합니다. */
-export function useChatNotificationNavigation() {
+/** 알림 서랍과 대시보드의 마지막 이동 요청만 현재 제작팀 문맥에서 완료합니다. */
+export function useNotificationNavigation() {
     const { user } = useAuth();
     const { workspaces, currentWorkspace, selectWorkspace } = useWorkspace();
     const { readNotification } = useNotifications();
@@ -25,9 +25,9 @@ export function useChatNotificationNavigation() {
         activeScope.current = Symbol();
         setFeedback(undefined);
         return () => { activeScope.current = null; };
-    }, [user?.userId, currentWorkspace?.workspaceId, location.key]);
+    }, [user?.userId, currentWorkspace?.workspaceId, currentWorkspace?.myRole, location.key]);
 
-    async function open({ projectId, workspaceId, notificationId, read }: NotificationItem) {
+    async function openChat({ projectId, workspaceId, notificationId, read }: NotificationItem) {
         const intent = ++latestIntent;
         const scope = activeScope.current;
         const isCurrent = () => intent === latestIntent && scope === activeScope.current;
@@ -70,5 +70,19 @@ export function useChatNotificationNavigation() {
         }
     }
 
-    return { open, cancel, feedback: feedback?.intent === latestIntent ? feedback : undefined };
+    /** 같은 제작팀의 개인 정산만 열며 읽음 처리 중 화면이 바뀌면 이동을 취소합니다. */
+    async function openSettlement(notification: NotificationItem) {
+        const intent = ++latestIntent;
+        const scope = activeScope.current;
+        setFeedback(undefined);
+        const eligible = currentWorkspace?.myRole === 'MEMBER' && notification.workspaceId === currentWorkspace.workspaceId
+            && notification.settlementId !== null;
+        if (eligible && !confirmUnsavedChanges(true)) return false;
+        if (!notification.read && !await readNotification(notification.notificationId)) return false;
+        if (!eligible || intent !== latestIntent || scope !== activeScope.current) return false;
+        navigateAfterConfirmation(() => void navigate('/my/settlements?settlementId=' + notification.settlementId));
+        return true;
+    }
+
+    return { openChat, openSettlement, cancel, feedback: feedback?.intent === latestIntent ? feedback : undefined };
 }

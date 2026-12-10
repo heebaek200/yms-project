@@ -140,7 +140,7 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination === '/workspace/settlements') {
+        if (destination === '/workspace/settlements' || destination === '/my/settlements') {
             const filters = new URLSearchParams(location.search);
             filters.delete('workerMemberId');
             filters.delete('page');

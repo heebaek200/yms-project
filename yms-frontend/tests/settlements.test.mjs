@@ -166,3 +166,77 @@ test('includes completed work from departed workers and cancelled or deleted pro
     assert.equal(draftFromDeleted.settlementItems[0].projectDeleted, true);
     assert.equal(draftFromDeleted.settlementItems[0].projectTitle, '변경 후 프로젝트명');
 });
+
+test('personal settlement reads derive the recipient from the session before paging or looking up details', async t => {
+    const { listMySettlements, getMySettlement } = await vite.ssrLoadModule('/src/api/settlements/mySettlements.ts');
+    const { saveStoredAuth, clearStoredAuth } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
+    const { login } = await vite.ssrLoadModule('/src/api/auth/login.ts');
+    for (const key of ['localStorage', 'sessionStorage']) {
+        const values = new Map();
+        const original = Object.getOwnPropertyDescriptor(globalThis, key);
+        Object.defineProperty(globalThis, key, { configurable: true, value: {
+            getItem: k => values.get(k) ?? null, setItem: (k, v) => values.set(k, v), removeItem: k => values.delete(k)
+        } });
+        t.after(() => { if (original) Object.defineProperty(globalThis, key, original); else delete globalThis[key]; });
+    }
+    async function signIn(email) {
+        const { accessToken, tokenType, ...user } = data(await login({ email, password: '123456' }));
+        saveStoredAuth({ accessToken, tokenType, user });
+    }
+    const dates = period('2031-01-01');
+    const seed = store.readSettlement(1, 41);
+    const draft = { ...seed, ...dates, settlementId: undefined, items: [], totalAmount: '0.00', status: 'DRAFT' };
+    const first = store.saveSettlement(draft);
+    const second = store.saveSettlement(draft);
+    const other = store.saveSettlement({ ...draft, workerMemberId: 101 });
+    const outside = store.saveSettlement({ ...draft, workspaceId: 2, workerMemberId: 201 });
+    assert.equal((await listMySettlements(1, {})).errorCode, 'UNAUTHORIZED');
+    await signIn('editor@yms.test');
+    const rows = data(await listMySettlements(1, { ...dates, workerMemberId: 101, size: 1 }));
+    assert.deepEqual([rows.totalCount, rows.items[0].settlementId], [2, second.settlementId]);
+    assert.deepEqual(Object.keys(rows.items[0]).sort(), ['periodEnd','periodStart','settlementId','status','taskCount','totalAmount'].sort());
+    assert.equal(data(await listMySettlements(1, { ...dates, size: 1, page: 99 })).items[0].settlementId, first.settlementId);
+    assert.equal(data(await listMySettlements(1, { ...dates, status: 'PAID', page: 99 })).page, 1);
+    const detail = data(await getMySettlement(1, 41));
+    assert.equal(detail.settlementItems[0].taskId, 111);
+    assert.equal(Object.hasOwn(detail, 'workerName'), false);
+    for (const id of [other.settlementId, outside.settlementId, 999999]) {
+        assert.equal((await getMySettlement(1, id)).errorCode, 'SETTLEMENT_NOT_FOUND');
+    }
+    const pending = getMySettlement(1, 41);
+    clearStoredAuth();
+    assert.equal((await pending).errorCode, 'UNAUTHORIZED');
+    await signIn('test@test.com');
+    assert.equal((await getMySettlement(1, 41)).errorCode, 'FORBIDDEN');
+    assert.equal((await listMySettlements(1, {})).errorCode, 'FORBIDDEN');
+});
+
+test('an unread settlement notification remains actionable alongside a read error', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: NotificationList } = await vite.ssrLoadModule('/src/components/common/NotificationList.tsx');
+    const notifications = await vite.ssrLoadModule('/src/api/notifications/notifications.ts');
+    notifications.appendSettlementNotification({
+        recipientUserId: member, workspaceId: workspace, settlementId: 41, senderName: '관리자',
+        messageSummary: '정산 읽음 재시도', timestamp: '2026-12-01T00:00:00Z'
+    });
+    const loadUnread = async () => data(await notifications.getNotifications(member, { unreadOnly: true })).notifications;
+    const item = (await loadUnread()).find(row => row.messageSummary === '정산 읽음 재시도');
+    notifications.setNotificationsMockScenario('SERVER_ERROR');
+    let failed;
+    try {
+        failed = await notifications.markNotificationAsRead(member, item.notificationId);
+    } finally {
+        notifications.setNotificationsMockScenario('SUCCESS');
+    }
+    assert.equal(failed.success, false);
+    assert.ok((await loadUnread()).some(row => row.notificationId === item.notificationId));
+    const render = items => renderToStaticMarkup(createElement(NotificationList, {
+        notifications: items, errorMessage: failed.message, onNotificationSelect() {}
+    }));
+    assert.match(render([item]), /role="alert"/);
+    assert.match(render([item]), /<button[^>]*aria-label="정산 변경: 정산 읽음 재시도"/);
+    assert.doesNotMatch(render([]), /<button|표시할 알림이 없습니다/);
+    data(await notifications.markNotificationAsRead(member, item.notificationId));
+    assert.ok(!(await loadUnread()).some(row => row.notificationId === item.notificationId));
+});
