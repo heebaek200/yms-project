@@ -15,6 +15,7 @@ import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
 import DashboardPage from '../pages/DashboardPage';
 import NotFoundPage from '../pages/NotFoundPage';
 import FinancePage from '../pages/FinancePage';
+import MySettlementPage from '../pages/MySettlementPage';
 import WorkspaceSettlementPage from '../pages/WorkspaceSettlementPage';
 import ComingSoonPage from '../pages/ComingSoonPage';
 import MessengerPage from '../pages/MessengerPage';
@@ -275,12 +276,12 @@ const router = createBrowserRouter(
                     }
                 />
 
-                {/* SCR-11B 개인 정산 예정 Route */}
+                {/* SCR-11B 개인 정산 */}
                 <Route
                     path="/my/settlements"
                     element={
                         <WorkspaceRoleRoute allowedRoles={MEMBER_ONLY_ROLES}>
-                            <ComingSoonPage featureName="내 정산" />
+                            <MySettlementPage />
                         </WorkspaceRoleRoute>
                     }
                 />

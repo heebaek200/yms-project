@@ -1,15 +1,15 @@
 import { getDecimalSign, normalizeMoneyInput, sumMoney } from '../../utils/decimal';
 import type {
     SettlementCandidate, SettlementDetail, SettlementDraftRequest, SettlementHeader,
-    SettlementItem, SettlementListQuery, SettlementPeriod, SettlementRecalculation,
+    SettlementListQuery, SettlementPeriod, SettlementRecalculation,
     SettlementStatus, SettlementSummary, SettlementVersionRequest
 } from '../../types/settlement';
 import type { ApiFailureResponse, ApiResponse } from '../types';
 import { appendSettlementNotification } from '../notifications/notifications';
-import { readDeletedProjectSource, readProjects } from '../projects/projectStore';
+import { readDeletedProjectSource } from '../projects/projectStore';
 import { readStoredProjectTasks } from '../projects/projectTaskStore';
-import { findActiveWorkspaceMemberByUserId, readWorkspaceMembers } from '../workspaces/members';
-import { readWorkspaceTaskTypes } from '../workspaces/taskTypes';
+import { findActiveWorkspaceMemberByUserId } from '../workspaces/members';
+import { repositoryContext, settlementPage, toItem, validPeriod, type RepositoryContext } from './settlementReadModel';
 import { discardDraft, readSettlement, readSettlements, saveSettlement, type StoredSettlement, type StoredSettlementItem } from './settlementStore';
 
 const koreanDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' });
@@ -37,28 +37,9 @@ function settlementManager(workspaceId: number, userId: number) {
     return member?.workspaceRole === 'OWNER' || member?.workspaceRole === 'ADMIN' ? member : null;
 }
 
-/** 월별 날짜와 윤년을 검증하고 선택적 목록 범위도 같은 계약으로 처리합니다. */
-function validPeriod({ periodStart, periodEnd }: Partial<SettlementPeriod>, required: boolean): boolean {
-    const validDate = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) && value.slice(0, 4) !== '0000'
-        && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
-    if (required && (!periodStart || !periodEnd)) return false;
-    return (periodStart === undefined || validDate(periodStart)) && (periodEnd === undefined || validDate(periodEnd))
-        && (!periodStart || !periodEnd || periodStart <= periodEnd);
-}
-
 function invalidPeriod() {
     return failure('INVALID_SETTLEMENT_PERIOD', '시작일과 종료일을 확인해 주세요.');
 }
-
-function repositoryContext(workspaceId: number) {
-    return {
-        members: new Map(readWorkspaceMembers(workspaceId).map(member => [member.workspaceMemberId, member])),
-        projects: new Map(readProjects().filter(project => project.workspaceId === workspaceId).map(project => [project.projectId, project.title])),
-        taskTypes: new Map(readWorkspaceTaskTypes(workspaceId).map(type => [type.taskTypeId, type.name]))
-    };
-}
-
-type RepositoryContext = ReturnType<typeof repositoryContext>;
 
 /** 현재 정산의 점유를 제외하고 기간 안에 새로 지급할 수 있는 작업을 집계합니다. */
 function collectCandidates(workspaceId: number, period: SettlementPeriod, context: RepositoryContext, current?: StoredSettlement) {
@@ -81,18 +62,6 @@ function toStoredItem(workspaceId: number, task: CandidateTask, context: Reposit
         projectTitle: context.projects.get(task.projectId) ?? readDeletedProjectSource(workspaceId, task.projectId) ?? '프로젝트',
         taskTypeId: task.taskTypeId, taskTypeName: context.taskTypes.get(task.taskTypeId) ?? '작업 종류',
         completedAt: task.completedAt!, amountSnapshot: task.workerAmount
-    };
-}
-
-/** 초안에는 최신 원본 제목을 제공하고 확정 항목의 표시명은 스냅샷을 유지합니다. */
-function toItem(record: StoredSettlement, item: StoredSettlementItem, context: RepositoryContext): SettlementItem {
-    const { taskTypeId, ...snapshot } = item;
-    const deletedTitle = readDeletedProjectSource(record.workspaceId, item.projectId);
-    return {
-        ...snapshot,
-        projectDeleted: deletedTitle !== undefined,
-        projectTitle: record.status === 'DRAFT' ? context.projects.get(item.projectId) ?? deletedTitle ?? snapshot.projectTitle : snapshot.projectTitle,
-        taskTypeName: record.status === 'DRAFT' ? context.taskTypes.get(taskTypeId) ?? snapshot.taskTypeName : snapshot.taskTypeName
     };
 }
 
@@ -119,17 +88,11 @@ export async function listWorkspaceSettlements(workspaceId: number, userId: numb
     await waitForResponse();
     if (!settlementManager(workspaceId, userId)) return forbidden();
     if (!validPeriod(query, false)) return invalidPeriod();
-    const rows = readSettlements(workspaceId).filter(record =>
-        (!query.periodStart || record.periodEnd >= query.periodStart) && (!query.periodEnd || record.periodStart <= query.periodEnd)
-        && (!query.workerMemberId || record.workerMemberId === query.workerMemberId) && (!query.status || record.status === query.status)
-    ).sort((left, right) => right.periodEnd.localeCompare(left.periodEnd) || right.settlementId - left.settlementId);
-    const size = query.size && Number.isSafeInteger(query.size) ? Math.min(Math.max(query.size, 1), 100) : 20;
-    const lastPage = Math.max(1, Math.ceil(rows.length / size));
-    const page = query.page && Number.isSafeInteger(query.page) ? Math.min(Math.max(query.page, 1), lastPage) : 1;
+    const records = readSettlements(workspaceId).filter(row => !query.workerMemberId || row.workerMemberId === query.workerMemberId);
+    const page = settlementPage(records, query);
     const context = repositoryContext(workspaceId);
     return { success: true, data: {
-        items: rows.slice((page - 1) * size, page * size).map(record => ({ ...toHeader(record, context), taskCount: record.items.length })),
-        totalCount: rows.length, page, size
+        ...page, items: page.items.map(record => ({ ...toHeader(record, context), taskCount: record.items.length }))
     } };
 }
 
