@@ -1,5 +1,4 @@
-import { useMemo } from 'react';
-import { useNavigate } from 'react-router';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
@@ -17,11 +16,13 @@ const DASHBOARD_NOTIFICATION_LIMIT = 5;
 /**
  * 현재 Workspace의 최근 미확인 알림을 대시보드 피드로 표시합니다.
  * 공통 Provider 목록에서 필요한 항목만 파생하여 헤더와 읽음 상태를 공유합니다.
- * 항목을 선택하면 읽음 처리하며 상세 화면 이동은 관련 라우트 추가 후 연결합니다.
+ * 공통 Drawer와 같은 대상 확인·읽음·이동 규칙을 사용합니다.
  */
 function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
-    const navigate = useNavigate();
     const notificationNavigation = useNotificationNavigation();
+    const [lastSelectedNotificationId, setLastSelectedNotificationId] =
+        useState<number | null>(null);
+    const feedRef = useRef<HTMLDivElement>(null);
 
     const {
         notifications,
@@ -29,7 +30,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
         updatingNotificationIds,
         isReadingAll,
         errorMessage,
-        readNotification
+        refreshNotifications
     } = useNotifications();
 
     const workspaceUnreadNotifications = useMemo(
@@ -42,40 +43,92 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
     );
 
     // 대시보드는 최근 항목만 보여주되 요약 개수는 Workspace의 전체 미확인 수를 유지합니다.
-    const visibleNotifications = workspaceUnreadNotifications.slice(
-        0,
-        DASHBOARD_NOTIFICATION_LIMIT
+    const visibleNotifications = useMemo(
+        () => workspaceUnreadNotifications.slice(0, DASHBOARD_NOTIFICATION_LIMIT),
+        [workspaceUnreadNotifications]
     );
 
+    /** 처리 중 비활성화되거나 읽음 성공으로 사라진 행의 포커스를 다음 조작점으로 복구합니다. */
+    useLayoutEffect(() => {
+        if (lastSelectedNotificationId === null) return;
+
+        const isSelectedNotificationVisible = visibleNotifications.some(
+            notification => notification.notificationId === lastSelectedNotificationId
+        );
+        const isSelectedNotificationPending =
+            notificationNavigation.pendingNotificationId === lastSelectedNotificationId;
+        if (isSelectedNotificationVisible && !isSelectedNotificationPending) return;
+
+        const activeElement = document.activeElement;
+        if (activeElement instanceof HTMLElement
+            && activeElement !== document.body
+            && activeElement.isConnected) return;
+
+        const frame = window.requestAnimationFrame(() => {
+            const nextNotification = feedRef.current?.querySelector<HTMLButtonElement>(
+                '.notification-list__button:not(:disabled)'
+            );
+            (nextNotification ?? feedRef.current)?.focus();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [
+        lastSelectedNotificationId,
+        notificationNavigation.pendingNotificationId,
+        visibleNotifications
+    ]);
+
     /**
-     * 대시보드에서 선택한 알림을 읽음 처리합니다.
-     * 성공한 항목은 공통 상태가 갱신되면서 미확인 피드에서 자동으로 제거됩니다.
+     * 대시보드 알림도 유형 분기 없이 공통 이동 흐름으로 엽니다.
      */
     const handleNotificationSelect = async (notification: NotificationItem) => {
-        if (notification.notificationType === 'NEW_CHAT') {
-            await notificationNavigation.openChat(notification);
-            return;
-        }
-        if (notification.notificationType === 'SETTLEMENT_UPDATE') {
-            await notificationNavigation.openSettlement(notification);
-            return;
-        }
-        notificationNavigation.cancel();
-        const succeeded = await readNotification(notification.notificationId);
-
-        // 읽음 처리 실패 시 현재 화면과 알림을 유지하여 사용자가 실패를 확인할 수 있게 합니다.
-        if (succeeded && notification.projectId !== null) {
-            const target = notification.notificationType === 'TASK_UPDATE' && notification.taskId
-                ? `/projects/${notification.projectId}/tasks?taskId=${notification.taskId}`
-                : `/projects/${notification.projectId}`;
-            navigate(target);
-        }
+        setLastSelectedNotificationId(notification.notificationId);
+        await notificationNavigation.open(notification);
     };
 
+    const navigationError = notificationNavigation.feedback?.message;
+    const visibleError = navigationError
+        ?? (notificationNavigation.feedback?.pending ? null : errorMessage);
+    const retryNotification = navigationError && lastSelectedNotificationId !== null
+        ? notifications.find(notification => (
+            notification.notificationId === lastSelectedNotificationId
+            && !notification.read
+        ))
+        : undefined;
+
     return (
-        <div className="dashboard-notification-feed">
-            {notificationNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
-            {notificationNavigation.feedback?.message && <p role="alert">{notificationNavigation.feedback.message}</p>}
+        <div
+            ref={feedRef}
+            className="dashboard-notification-feed"
+            tabIndex={-1}
+            aria-label="현재 제작팀 알림 피드"
+        >
+            {notificationNavigation.feedback?.pending && (
+                <p className="dashboard-notification-feed__feedback" role="status">
+                    알림 대상을 확인하는 중입니다.
+                </p>
+            )}
+            {visibleError && (
+                <div
+                    className="dashboard-notification-feed__feedback dashboard-notification-feed__feedback--error"
+                    role="alert"
+                >
+                    <p>{visibleError}</p>
+                    {(retryNotification || !navigationError) && (
+                        <button
+                            type="button"
+                            onClick={() => {
+                                if (retryNotification) {
+                                    void handleNotificationSelect(retryNotification);
+                                } else {
+                                    void refreshNotifications();
+                                }
+                            }}
+                        >
+                            다시 시도
+                        </button>
+                    )}
+                </div>
+            )}
             {!isLoading && !errorMessage && (
                 <p className="dashboard-notification-feed__summary">
                     현재 제작팀의 읽지 않은 알림이{' '}
@@ -87,8 +140,9 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
                 notifications={visibleNotifications}
                 isLoading={isLoading}
                 updatingNotificationIds={updatingNotificationIds}
+                pendingNotificationId={notificationNavigation.pendingNotificationId}
                 isReadingAll={isReadingAll}
-                errorMessage={notificationNavigation.feedback?.message ? null : errorMessage}
+                errorMessage={null}
                 emptyMessage="새로운 알림이 없습니다."
                 onNotificationSelect={handleNotificationSelect}
             />

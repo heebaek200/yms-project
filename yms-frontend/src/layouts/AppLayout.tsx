@@ -1,6 +1,15 @@
-import { Outlet } from 'react-router';
+import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router';
 import AppHeader from '../components/common/AppHeader';
 import NotificationProvider from '../contexts/NotificationContext';
+import { useWorkspace } from '../hooks/useWorkspace';
+import {
+    getNotificationHistoryDestination,
+    isNotificationPushPending,
+    readNotificationHistoryWorkspaceId,
+    rememberNotificationHistoryWorkspace,
+    replaceNotificationHistoryState
+} from '../navigation/notificationNavigationHistory';
 
 import './AppLayout.css';
 
@@ -16,11 +25,66 @@ function AppLayout() {
                 <AppHeader />
 
                 <main className="app-main">
-                    <Outlet />
+                    <NotificationHistoryBoundary>
+                        <Outlet />
+                    </NotificationHistoryBoundary>
                 </main>
             </div>
         </NotificationProvider>
     );
+}
+
+/**
+ * 알림으로 교차 Workspace 이동한 이력을 복원할 때 현재 Workspace 선택은 유지합니다.
+ * 이전 Workspace의 상세 ID와 전용 필터를 적용하기 전에 현재 화면의 전환 정책으로 URL을 정리합니다.
+ */
+function NotificationHistoryBoundary({ children }: { children: ReactNode }) {
+    const location = useLocation();
+    const navigate = useNavigate();
+    const navigationType = useNavigationType();
+    const { currentWorkspace } = useWorkspace();
+    const previousLocationKey = useRef<string | null>(null);
+    const restoredHistoryEntry = previousLocationKey.current !== location.key;
+    const historyWorkspaceId = readNotificationHistoryWorkspaceId(location.state);
+    const shouldNormalize = navigationType === 'POP'
+        && restoredHistoryEntry
+        && !isNotificationPushPending()
+        && currentWorkspace !== null
+        && historyWorkspaceId !== null
+        && historyWorkspaceId !== currentWorkspace.workspaceId;
+
+    useLayoutEffect(() => {
+        previousLocationKey.current = location.key;
+        if (currentWorkspace) rememberNotificationHistoryWorkspace(currentWorkspace.workspaceId);
+    }, [currentWorkspace, location.key]);
+
+    useLayoutEffect(() => {
+        if (!shouldNormalize || !currentWorkspace) return;
+
+        const destination = getNotificationHistoryDestination(
+            location.pathname,
+            location.search
+        );
+        navigate(destination, {
+            replace: true,
+            state: replaceNotificationHistoryState(
+                location.state,
+                currentWorkspace.workspaceId
+            )
+        });
+    }, [
+        currentWorkspace,
+        location.pathname,
+        location.search,
+        location.state,
+        navigate,
+        navigationType,
+        restoredHistoryEntry,
+        shouldNormalize
+    ]);
+
+    // 이전 Workspace ID로 하위 화면이 조회를 시작하지 않도록 URL 정리가 끝날 때까지 렌더링을 보류합니다.
+    return shouldNormalize ? null : children;
 }
 
 export default AppLayout;

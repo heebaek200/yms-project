@@ -55,7 +55,9 @@ function WorkspaceInvitationList({
                 return (
                     <li
                         key={invitation.invitationId}
+                        id={`workspace-invitation-${invitation.invitationId}`}
                         className="workspace-invitation-card"
+                        tabIndex={-1}
                     >
                         <div className="workspace-invitation-card__content">
                             <h3>{invitation.workspaceName}</h3>

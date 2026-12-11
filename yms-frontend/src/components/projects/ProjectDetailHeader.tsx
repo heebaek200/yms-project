@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLocation } from 'react-router';
 import ChatConversation from '../../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../../chat/chatContext';
 import type { ChatSession } from '../../chat/chatSession';
+import { shouldFocusNotificationTarget } from '../../navigation/notificationNavigationHistory';
 import type { ProjectStatus } from '../../types/projectGroup';
 import { PROJECT_STATUS_LABELS } from '../../projectStatuses';
 import ProjectAreaTabs from '../project-groups/ProjectAreaTabs';
@@ -21,6 +23,7 @@ type ProjectDetailHeaderProps = {
 
 /** 모든 Project 하위 탭에서 목록 복귀·기본 정보·상태·탭을 같은 위치에 표시합니다. */
 function ProjectDetailHeader({ projectId, title, channelName, ownerName, status, listSearch, children }: ProjectDetailHeaderProps) {
+    const location = useLocation();
     const session = useChatSession();
     const [openRoom, setOpenRoom] = useState<{ session: ChatSession; projectId: number } | null>(null);
     const trigger = useRef<HTMLButtonElement>(null);
@@ -38,6 +41,20 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
         }
         setOpenRoom(null);
     };
+
+    /** Project 자체를 가리킨 알림 이동은 로드된 상세 제목으로 포커스를 전달합니다. */
+    useEffect(() => {
+        if (
+            location.pathname !== `/projects/${projectId}`
+            || !shouldFocusNotificationTarget(location.state)
+        ) return;
+
+        const frame = window.requestAnimationFrame(() => {
+            heading.current?.focus({ preventScroll: true });
+            heading.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [location.key, location.pathname, location.state, projectId]);
 
     return <>
         <ProjectAreaTabs />

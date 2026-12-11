@@ -21,6 +21,7 @@ import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { ProjectDetailResponse } from '../types/project';
 import type { ProjectTask, ProjectTaskHistory, SaveProjectTaskRequest, TaskStatus } from '../types/projectTask';
@@ -127,6 +128,7 @@ function ProjectTasksPage() {
     const [deletionTask, setDeletionTask] = useState<ProjectTask | null>(null);
     const [uploadPromptOpen, setUploadPromptOpen] = useState(false);
     const latestTaskRequestIdRef = useRef(0);
+    const focusedNotificationTaskRef = useRef<string | null>(null);
     const allowSuccessfulSaveNavigationRef = useRef(false);
 
     const context = useMemo(() => user && currentWorkspace
@@ -201,10 +203,10 @@ function ProjectTasksPage() {
         if (response.data.filtersOverridden) {
             const next = new URLSearchParams(searchParams);
             ['keyword', 'taskTypeId', 'assigneeProjectMemberId', 'status', 'mineOnly'].forEach(name => next.delete(name));
-            setSearchParams(next, { replace: true });
+            setSearchParams(next, { replace: true, state: location.state });
             setFeedback({ type: 'info', message: '요청한 작업을 표시하기 위해 작업 필터를 초기화했습니다.' });
         }
-    }, [context, currentWorkspace, deletedOpen, projectId, searchParams, setSearchParams]);
+    }, [context, currentWorkspace, deletedOpen, location.state, projectId, searchParams, setSearchParams]);
 
     /** Project 기본 정보와 작업 종류는 Workspace·Project가 바뀔 때만 다시 불러옵니다. */
     useEffect(() => {
@@ -250,11 +252,11 @@ function ProjectTasksPage() {
                     if (deleted) next.set('deletedState', 'DELETED');
                     else next.delete('deletedState');
                     return next;
-                }, { replace: true });
+                }, { replace: true, state: location.state });
             }
         });
         return () => { cancelled = true; };
-    }, [context, currentWorkspace, directTaskId, projectId, requestedDeletionState, setSearchParams]);
+    }, [context, currentWorkspace, directTaskId, location.state, projectId, requestedDeletionState, setSearchParams]);
 
     useEffect(() => {
         if (!loading) void refreshTasks(requestedPage);
@@ -264,8 +266,17 @@ function ProjectTasksPage() {
     useEffect(() => {
         const taskId = Number(searchParams.get('taskId'));
         if (!taskId || !tasks.some(task => task.taskId === taskId)) return;
-        document.getElementById(`task-${taskId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, [searchParams, tasks]);
+        const target = document.getElementById(`task-${taskId}`);
+        const focusKey = `${location.key}:${taskId}`;
+        if (
+            shouldFocusNotificationTarget(location.state)
+            && focusedNotificationTaskRef.current !== focusKey
+        ) {
+            focusedNotificationTaskRef.current = focusKey;
+            target?.focus({ preventScroll: true });
+        }
+        target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, [location.key, location.state, searchParams, tasks]);
 
     /** 필터 하나를 URL에 저장하고 페이지·직접 진입 anchor를 초기화합니다. */
     function setFilter(name: string, value: string) {
@@ -500,7 +511,7 @@ function ProjectTasksPage() {
 
             <div className="project-task-list">
                 {tasks.length === 0 ? <div className="projects-empty"><strong>{deletedOpen ? '삭제된 작업이 없습니다.' : '조건에 맞는 작업이 없습니다.'}</strong></div> : tasks.map(task => (
-                    <article key={task.taskId} id={`task-${task.taskId}`} className={`project-task-card${task.deletedAt ? ' project-task-card--deleted' : ''}${Number(searchParams.get('taskId')) === task.taskId ? ' project-task-card--anchored' : ''}`}>
+                    <article key={task.taskId} id={`task-${task.taskId}`} tabIndex={-1} className={`project-task-card${task.deletedAt ? ' project-task-card--deleted' : ''}${Number(searchParams.get('taskId')) === task.taskId ? ' project-task-card--anchored' : ''}`}>
                         <div className="project-task-card__main">
                             <div className="project-task-card__title"><TaskStatusBadge status={task.status} /><h2>{task.content || task.taskTypeName}</h2>{task.content && <span className="task-type-chip">{task.taskTypeName}</span>}{task.settled && <span className="task-settled">정산 확정</span>}</div>
                             {task.latestRejectionReason && <p className="project-task-card__rejection">최근 반려 사유: {task.latestRejectionReason}</p>}

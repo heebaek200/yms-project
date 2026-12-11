@@ -1,88 +1,105 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router';
-import { createMockChatAdapter } from '../api/chat/mockChatAdapter';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate, useNavigation } from 'react-router';
 import type { NotificationItem } from '../api/notifications/notifications';
+import { resolveNotificationDestination } from '../api/notifications/notificationTargets';
 import { useAuth } from '../contexts/AuthContext';
+import { createNotificationNavigationState, markNotificationNavigationSource } from '../navigation/notificationNavigationHistory';
+import { selectNotification } from '../navigation/selectNotification';
 import { confirmUnsavedChanges, navigateAfterConfirmation } from '../navigation/unsavedChangesGuard';
 import { useNotifications } from './useNotifications';
 import { useWorkspace } from './useWorkspace';
 
-// 두 알림 진입점 중 사용자가 마지막에 요청한 이동만 완료할 수 있습니다.
-let latestIntent = 0;
+type SelectionIntent = { notificationId: number; cancel: () => void };
+type NavigationFeedback = { pending?: true; message?: string };
 
-/** 알림 서랍과 대시보드의 마지막 이동 요청만 현재 제작팀 문맥에서 완료합니다. */
+// 헤더와 대시보드에서 동시에 선택해도 한 탭에서 최신 선택만 후속 동작을 수행합니다.
+let activeSelection: SelectionIntent | null = null;
+
+/** 현재 계정, 제작팀과 화면에 속하는 알림 선택을 시작하고 취소합니다. */
 export function useNotificationNavigation() {
     const { user } = useAuth();
-    const { workspaces, currentWorkspace, selectWorkspace } = useWorkspace();
-    const { readNotification } = useNotifications();
+    const { currentWorkspace, selectWorkspace } = useWorkspace();
+    const { readNotification, isReadingAll, updatingNotificationIds } = useNotifications();
     const navigate = useNavigate();
     const location = useLocation();
-    const activeScope = useRef<symbol | null>(null);
-    const [feedback, setFeedback] = useState<{ intent: number; pending?: true; message?: string }>();
-    const cancel = () => { latestIntent += 1; setFeedback(undefined); };
+    const navigation = useNavigation();
+    const ownedSelection = useRef<SelectionIntent | null>(null);
+    const [pendingNotificationId, setPendingNotificationId] = useState<number | null>(null);
+    const [feedback, setFeedback] = useState<NavigationFeedback>();
+
+    const cancel = useCallback(() => {
+        if (activeSelection === ownedSelection.current) activeSelection = null;
+        ownedSelection.current = null;
+        setPendingNotificationId(null);
+        setFeedback(undefined);
+    }, []);
 
     useLayoutEffect(() => {
-        activeScope.current = Symbol();
+        setPendingNotificationId(null);
         setFeedback(undefined);
-        return () => { activeScope.current = null; };
-    }, [user?.userId, currentWorkspace?.workspaceId, currentWorkspace?.myRole, location.key]);
+        return () => {
+            if (activeSelection === ownedSelection.current) activeSelection = null;
+            ownedSelection.current = null;
+        };
+    }, [user?.userId, user?.email, currentWorkspace?.workspaceId, currentWorkspace?.myRole, location.key, navigation.location?.key]);
 
-    async function openChat({ projectId, workspaceId, notificationId, read }: NotificationItem) {
-        const intent = ++latestIntent;
-        const scope = activeScope.current;
-        const isCurrent = () => intent === latestIntent && scope === activeScope.current;
-        const report = (message: string) => setFeedback({ intent, message });
-        setFeedback({ intent, pending: true });
-        if (!user || !workspaceId || !projectId || !workspaces.some(workspace => workspace.workspaceId === workspaceId)) {
-            report('이 제작팀의 채팅방을 열 수 없습니다.');
-            return false;
-        }
+    async function open(notification: NotificationItem) {
+        const { notificationId } = notification;
+        if (!user || navigation.location || isReadingAll || updatingNotificationIds.has(notificationId)
+            || activeSelection?.notificationId === notificationId) return false;
+
+        activeSelection?.cancel();
+        const intent = { notificationId, cancel };
+        activeSelection = intent;
+        ownedSelection.current = intent;
+        setPendingNotificationId(notificationId);
+        setFeedback({ pending: true });
+        const isCurrent = () => activeSelection === intent && ownedSelection.current === intent;
+        const report = (message: string) => setFeedback({ message });
 
         try {
-            const result = await createMockChatAdapter({ workspaceId, userId: user.userId }).getRoom(projectId);
-            if (!isCurrent()) return false;
-            if (!result.success) {
-                report(result.errorCode === 'FORBIDDEN_CHAT_ACCESS' ? '이 채팅방을 열 수 없습니다.' : result.message);
-                return false;
-            }
-            if (!confirmUnsavedChanges(true)) {
-                setFeedback(undefined);
-                return false;
-            }
-            if (!read) {
-                const succeeded = await readNotification(notificationId);
-                if (!isCurrent()) return false;
-                if (!succeeded) {
-                    report('알림을 읽음 처리하지 못했습니다. 다시 시도해 주세요.');
-                    return false;
+            return await selectNotification(notification, {
+                isCurrent,
+                resolve: () => resolveNotificationDestination(notification, user),
+                confirmDeparture: () => confirmUnsavedChanges(true),
+                read: readNotification,
+                report,
+                open: ({ path, workspaceId }) => {
+                    let finishWorkspacePush: (() => void) | undefined;
+                    if (workspaceId !== null && workspaceId !== currentWorkspace?.workspaceId) {
+                        if (currentWorkspace) finishWorkspacePush = markNotificationNavigationSource(currentWorkspace.workspaceId);
+                        if (!selectWorkspace(workspaceId)) {
+                            finishWorkspacePush?.();
+                            report('이 제작팀에 접근할 수 없습니다.');
+                            return false;
+                        }
+                    }
+                    const state = workspaceId === null
+                        ? { focusFromNotification: true }
+                        : createNotificationNavigationState(workspaceId);
+                    try {
+                        navigateAfterConfirmation(() => {
+                            const movement = navigate(path, { state, flushSync: finishWorkspacePush !== undefined });
+                            if (finishWorkspacePush) {
+                                void Promise.resolve(movement).then(finishWorkspacePush, finishWorkspacePush);
+                            }
+                        });
+                    } catch (error) {
+                        finishWorkspacePush?.();
+                        throw error;
+                    }
+                    return true;
                 }
+            });
+        } finally {
+            if (isCurrent()) {
+                activeSelection = null;
+                ownedSelection.current = null;
+                setPendingNotificationId(null);
+                setFeedback(current => current?.pending ? undefined : current);
             }
-            if (workspaceId !== currentWorkspace?.workspaceId && !selectWorkspace(workspaceId)) {
-                report('이 제작팀의 채팅방을 열 수 없습니다.');
-                return false;
-            }
-            setFeedback(undefined);
-            navigateAfterConfirmation(() => void navigate(`/messenger?projectId=${projectId}`));
-            return true;
-        } catch {
-            if (isCurrent()) report('채팅방을 열지 못했습니다. 다시 시도해 주세요.');
-            return false;
         }
     }
 
-    /** 같은 제작팀의 개인 정산만 열며 읽음 처리 중 화면이 바뀌면 이동을 취소합니다. */
-    async function openSettlement(notification: NotificationItem) {
-        const intent = ++latestIntent;
-        const scope = activeScope.current;
-        setFeedback(undefined);
-        const eligible = currentWorkspace?.myRole === 'MEMBER' && notification.workspaceId === currentWorkspace.workspaceId
-            && notification.settlementId !== null;
-        if (eligible && !confirmUnsavedChanges(true)) return false;
-        if (!notification.read && !await readNotification(notification.notificationId)) return false;
-        if (!eligible || intent !== latestIntent || scope !== activeScope.current) return false;
-        navigateAfterConfirmation(() => void navigate('/my/settlements?settlementId=' + notification.settlementId));
-        return true;
-    }
-
-    return { openChat, openSettlement, cancel, feedback: feedback?.intent === latestIntent ? feedback : undefined };
+    return { open, cancel, feedback, pendingNotificationId };
 }

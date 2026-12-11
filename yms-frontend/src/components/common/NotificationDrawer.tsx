@@ -1,5 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router';
+import {
+    useCallback,
+    useEffect,
+    useLayoutEffect,
+    useMemo,
+    useRef,
+    useState
+} from 'react';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
@@ -10,19 +16,29 @@ import NotificationList from './NotificationList';
 import './NotificationDrawer.css';
 
 type NotificationDrawerProps = {
-    onClose: () => void;
+    onDismiss: () => void;
+    onNavigationSuccess: () => void;
 };
 
 type NotificationFilter = 'ALL' | 'UNREAD';
 
+const FOCUSABLE_SELECTOR = [
+    'a[href]',
+    'button:not([disabled])',
+    'input:not([disabled])',
+    'select:not([disabled])',
+    'textarea:not([disabled])',
+    '[tabindex]:not([tabindex="-1"])'
+].join(',');
+
 /**
  * 헤더에서 열리는 공통 알림 Drawer를 렌더링합니다.
- * 전체와 읽지 않음 필터를 제공하고 공통 Context의 읽음 기능을 호출합니다.
- * 관련 상세 라우트가 추가되면 항목 선택 처리에 대상별 이동만 연결하면 됩니다.
+ * 전체와 읽지 않음 필터를 제공하고 모든 유형을 공통 알림 이동 규칙으로 처리합니다.
+ * 닫기와 성공 이동의 포커스 복원을 분리하여 목적지 포커스를 보존합니다.
  */
-function NotificationDrawer({ onClose }: NotificationDrawerProps) {
-    const navigate = useNavigate();
+function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDrawerProps) {
     const notificationNavigation = useNotificationNavigation();
+    const { cancel } = notificationNavigation;
     const {
         notifications,
         unreadCount,
@@ -30,31 +46,66 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
         updatingNotificationIds,
         isReadingAll,
         errorMessage,
-        readNotification,
-        readAllNotifications
+        readAllNotifications,
+        refreshNotifications
     } = useNotifications();
     const [filter, setFilter] = useState<NotificationFilter>('ALL');
+    const [lastSelectedNotificationId, setLastSelectedNotificationId] =
+        useState<number | null>(null);
+    const drawerRef = useRef<HTMLElement>(null);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
+
+    const handleDismiss = useCallback(() => {
+        cancel();
+        onDismiss();
+    }, [cancel, onDismiss]);
 
     /**
      * Drawer가 열리면 첫 조작 요소인 닫기 버튼으로 포커스를 이동합니다.
      * 키보드 사용자가 현재 위치와 닫는 방법을 즉시 인지할 수 있게 합니다.
-     * Escape 입력도 같은 onClose 흐름을 사용해 Header가 포커스를 복원합니다.
+     * Tab은 모달 안에서만 순환하고 Escape는 dismiss 흐름으로 Header 포커스를 복원합니다.
      */
     useEffect(() => {
         const handleKeyDown = (event: KeyboardEvent) => {
-            if (event.key === 'Escape') {
-                onClose();
+            if (event.key === 'Escape' && !event.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                handleDismiss();
+                return;
+            }
+
+            if (event.key !== 'Tab') return;
+            const drawer = drawerRef.current;
+            if (!drawer) return;
+
+            const focusableElements = Array.from(
+                drawer.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+            ).filter(element => element.offsetParent !== null);
+            if (focusableElements.length === 0) {
+                event.preventDefault();
+                drawer.focus();
+                return;
+            }
+
+            const first = focusableElements[0];
+            const last = focusableElements[focusableElements.length - 1];
+            const activeElement = document.activeElement;
+            if (event.shiftKey && (activeElement === first || !drawer.contains(activeElement))) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && (activeElement === last || !drawer.contains(activeElement))) {
+                event.preventDefault();
+                first.focus();
             }
         };
 
         closeButtonRef.current?.focus();
-        window.addEventListener('keydown', handleKeyDown);
+        document.addEventListener('keydown', handleKeyDown, true);
 
         return () => {
-            window.removeEventListener('keydown', handleKeyDown);
+            document.removeEventListener('keydown', handleKeyDown, true);
         };
-    }, [onClose]);
+    }, [handleDismiss]);
 
     const visibleNotifications = useMemo(
         () => filter === 'UNREAD'
@@ -63,44 +114,70 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
         [filter, notifications]
     );
 
+    /** 처리 중 비활성화되거나 읽음 필터에서 사라진 행의 포커스를 다음 조작점으로 복구합니다. */
+    useLayoutEffect(() => {
+        if (lastSelectedNotificationId === null) return;
+
+        const isSelectedNotificationVisible = visibleNotifications.some(
+            notification => notification.notificationId === lastSelectedNotificationId
+        );
+        const isSelectedNotificationPending =
+            notificationNavigation.pendingNotificationId === lastSelectedNotificationId;
+        if (isSelectedNotificationVisible && !isSelectedNotificationPending) return;
+
+        const activeElement = document.activeElement;
+        if (activeElement instanceof HTMLElement
+            && activeElement !== document.body
+            && activeElement.isConnected) return;
+
+        const frame = window.requestAnimationFrame(() => {
+            const nextNotification = drawerRef.current?.querySelector<HTMLButtonElement>(
+                '.notification-list__button:not(:disabled)'
+            );
+            (nextNotification ?? closeButtonRef.current)?.focus();
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [
+        lastSelectedNotificationId,
+        notificationNavigation.pendingNotificationId,
+        visibleNotifications
+    ]);
+
     /**
-     * 선택한 미확인 알림을 읽음 상태로 변경합니다.
-     * 작업 알림은 Project 작업 탭의 해당 작업으로 이동하고 Drawer를 닫습니다.
+     * 모든 알림 유형을 공통 이동 흐름으로 열고 성공한 경우에만 Drawer를 닫습니다.
      */
     const handleNotificationSelect = async (notification: NotificationItem) => {
-        if (notification.notificationType === 'NEW_CHAT') {
-            if (await notificationNavigation.openChat(notification)) onClose();
-            return;
-        }
-        if (notification.notificationType === 'SETTLEMENT_UPDATE') {
-            if (await notificationNavigation.openSettlement(notification)) onClose();
-            return;
-        }
-        notificationNavigation.cancel();
-        if (!notification.read) {
-            await readNotification(notification.notificationId);
-        }
-
-        if (notification.notificationType === 'TASK_UPDATE' && notification.projectId && notification.taskId) {
-            navigate(`/projects/${notification.projectId}/tasks?taskId=${notification.taskId}`);
-            onClose();
-        }
+        setLastSelectedNotificationId(notification.notificationId);
+        if (await notificationNavigation.open(notification)) onNavigationSuccess();
     };
+
+    const navigationError = notificationNavigation.feedback?.message;
+    const visibleError = navigationError
+        ?? (notificationNavigation.feedback?.pending ? null : errorMessage);
+    const retryNotification = navigationError && lastSelectedNotificationId !== null
+        ? notifications.find(notification => (
+            notification.notificationId === lastSelectedNotificationId
+            && !notification.read
+        ))
+        : undefined;
 
     return (
         <>
             <button
                 type="button"
                 className="notification-drawer__backdrop"
-                onClick={onClose}
+                tabIndex={-1}
+                onClick={handleDismiss}
                 aria-label="알림 창 닫기"
             />
 
             <aside
+                ref={drawerRef}
                 className="notification-drawer"
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby="notification-drawer-title"
+                tabIndex={-1}
             >
                 <header className="notification-drawer__header">
                     <div>
@@ -114,7 +191,7 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
                         ref={closeButtonRef}
                         type="button"
                         className="notification-drawer__close"
-                        onClick={onClose}
+                        onClick={handleDismiss}
                         aria-label="알림 창 닫기"
                     >
                         <CloseIcon />
@@ -154,23 +231,53 @@ function NotificationDrawer({ onClose }: NotificationDrawerProps) {
                         disabled={
                             unreadCount === 0
                             || isReadingAll
+                            || notificationNavigation.pendingNotificationId !== null
                             || updatingNotificationIds.size > 0
                         }
-                        onClick={() => readAllNotifications()}
+                        onClick={() => {
+                            void readAllNotifications();
+                        }}
                     >
                         모두 읽음
                     </button>
                 </div>
 
                 <div className="notification-drawer__content">
-                    {notificationNavigation.feedback?.pending && <p role="status">채팅방 접근을 확인하는 중입니다.</p>}
-                    {notificationNavigation.feedback?.message && <p role="alert">{notificationNavigation.feedback.message}</p>}
+                    {notificationNavigation.feedback?.pending && (
+                        <p className="notification-drawer__feedback" role="status">
+                            알림 대상을 확인하는 중입니다.
+                        </p>
+                    )}
+                    {visibleError && (
+                        <div
+                            className="notification-drawer__feedback notification-drawer__feedback--error"
+                            role="alert"
+                        >
+                            <p>{visibleError}</p>
+                            {(retryNotification || !navigationError) && (
+                                <button
+                                    type="button"
+                                    className="notification-drawer__retry"
+                                    onClick={() => {
+                                        if (retryNotification) {
+                                            void handleNotificationSelect(retryNotification);
+                                        } else {
+                                            void refreshNotifications();
+                                        }
+                                    }}
+                                >
+                                    다시 시도
+                                </button>
+                            )}
+                        </div>
+                    )}
                     <NotificationList
                         notifications={visibleNotifications}
                         isLoading={isLoading}
                         updatingNotificationIds={updatingNotificationIds}
+                        pendingNotificationId={notificationNavigation.pendingNotificationId}
                         isReadingAll={isReadingAll}
-                        errorMessage={notificationNavigation.feedback?.message ? null : errorMessage}
+                        errorMessage={null}
                         emptyMessage={filter === 'UNREAD'
                             ? '읽지 않은 알림이 없습니다.'
                             : '알림이 없습니다.'

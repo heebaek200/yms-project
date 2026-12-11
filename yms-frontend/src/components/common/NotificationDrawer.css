@@ -29,6 +29,10 @@
     backdrop-filter: blur(16px);
 }
 
+.notification-drawer:focus {
+    outline: none;
+}
+
 .notification-drawer__header {
     display: flex;
     align-items: flex-start;
@@ -121,6 +125,45 @@
     min-height: 0;
     padding: 0 12px 12px;
     overflow-y: auto;
+}
+
+/* 대상 확인과 실패를 목록 앞의 같은 위치에 표시해 비동기 선택 상태를 놓치지 않게 합니다. */
+.notification-drawer__feedback {
+    margin: 0 0 10px;
+    padding: 10px 12px;
+
+    color: var(--color-text-muted);
+    font-size: 13px;
+
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+}
+
+.notification-drawer__feedback--error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+
+    color: var(--color-primary);
+}
+
+.notification-drawer__feedback--error p {
+    margin: 0;
+}
+
+.notification-drawer__retry {
+    flex: 0 0 auto;
+    padding: 5px 8px;
+
+    color: var(--color-primary);
+    font-size: 12px;
+    font-weight: 700;
+
+    background: var(--color-background);
+    border: 1px solid currentcolor;
+    border-radius: 4px;
 }
 
 .notification-drawer__content .notification-list {
