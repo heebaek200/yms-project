@@ -9,6 +9,8 @@ const analytics = await vite.ssrLoadModule('/src/api/analytics/analytics.ts');
 const finance = await vite.ssrLoadModule('/src/api/finance/financialEntries.ts');
 const tasks = await vite.ssrLoadModule('/src/api/projects/projectTaskStore.ts');
 const projects = await vite.ssrLoadModule('/src/api/projects/projectStore.ts');
+const projectApi = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+const youtube = await vite.ssrLoadModule('/src/api/projects/youtube.ts');
 const settlements = await vite.ssrLoadModule('/src/api/settlements/settlements.ts');
 const channels = await vite.ssrLoadModule('/src/api/workspaces/channels.ts');
 const queryRoutes = await vite.ssrLoadModule('/src/routes/analyticsQuery.ts');
@@ -17,6 +19,7 @@ const workspaceId = 1;
 const owner = 24601;
 const admin = 24603;
 const member = 24604;
+const ownerContext = { userId: owner, userName: '테스트 사용자', workspaceRole: 'OWNER' };
 
 function data(response) {
     assert.equal(response.success, true, response.message);
@@ -321,11 +324,84 @@ test('keeps deleted Project finance under deletion-time filters without counting
         && item.deleted && item.archived && item.channelId === 2 && item.status === 'UPLOADED'));
 });
 
-test('keeps a Channel referenced after its sole Project is logically deleted', async () => {
-    assert.equal(projects.readProject(workspaceId, 15)?.channelId, 3);
-    projects.removeProject(15);
-    assert.equal((await channels.deleteWorkspaceChannel(workspaceId, 3)).errorCode, 'CHANNEL_IN_USE');
+test('resolves current Channel names and protects Project and publication references after regular deletion', async () => {
+    const assignedChannel = data(await channels.createWorkspaceChannel(workspaceId, {
+        name: '분석 Project Channel 원본', description: '프로젝트 담당 Channel 회귀 검증',
+        longFormRate: '1.000000', shortFormRate: '0.100000'
+    }));
+    const publicationChannel = data(await channels.createWorkspaceChannel(workspaceId, {
+        name: '분석 Publication Channel 원본', description: '게시물에만 연결된 Channel 회귀 검증',
+        longFormRate: '2.000000', shortFormRate: '0.200000'
+    }));
+    const createdProject = data(await projectApi.createWorkspaceProject(workspaceId, {
+        title: 'Channel 이력 분석 프로젝트', content: null,
+        channelId: assignedChannel.channelId, projectGroupId: null,
+        videoType: 'LONG', status: 'PLANNING', dueDate: null, plannedUploadDate: null
+    }, ownerContext));
+    const detail = data(await youtube.createProjectVideoContent(workspaceId, createdProject.projectId, {
+        title: 'Channel 참조 보존 콘텐츠', videoType: 'LONG',
+        initialPublication: {
+            channelId: publicationChannel.channelId,
+            youtubeVideo: 'RefChan0001',
+            publishedAt: '2035-01-01T09:00:00+09:00',
+            revenueOption: 'DISABLED'
+        }
+    }, ownerContext));
+    const publication = detail.videoContents
+        .find(content => content.title === 'Channel 참조 보존 콘텐츠')
+        ?.publications.find(item => item.youtubeVideoId === 'RefChan0001');
+    assert.ok(publication);
+
+    const assignedNameAtDeletion = '분석 Project Channel 삭제 시점';
+    const publicationCurrentName = '분석 Publication Channel 현재';
+    data(await channels.updateWorkspaceChannel(workspaceId, assignedChannel.channelId, {
+        ...assignedChannel, name: assignedNameAtDeletion, active: true
+    }));
+    data(await channels.updateWorkspaceChannel(workspaceId, publicationChannel.channelId, {
+        ...publicationChannel, name: publicationCurrentName, active: true
+    }));
+
+    const active = data(await read({ scopeType: 'PROJECT', projectId: createdProject.projectId }));
+    assert.equal(projectRow(active, createdProject.projectId).channelName, assignedNameAtDeletion);
+    assert.equal(
+        active.publicationSync.find(item => item.publicationId === publication.publicationId)?.channelName,
+        publicationCurrentName
+    );
+    assert.equal(
+        (await channels.deleteWorkspaceChannel(workspaceId, publicationChannel.channelId)).errorCode,
+        'CHANNEL_IN_USE'
+    );
+
+    data(await projectApi.deleteWorkspaceProject(
+        workspaceId,
+        createdProject.projectId,
+        ownerContext
+    ));
+    data(await channels.updateWorkspaceChannel(workspaceId, assignedChannel.channelId, {
+        ...assignedChannel, name: '분석 Project Channel 삭제 후', active: true
+    }));
+    data(await channels.updateWorkspaceChannel(workspaceId, publicationChannel.channelId, {
+        ...publicationChannel, name: '분석 Publication Channel 삭제 후', active: true
+    }));
+
+    const deleted = data(await read({ scopeType: 'PROJECT', projectId: createdProject.projectId }));
+    const deletedRow = projectRow(deleted, createdProject.projectId);
+    assert.equal(deletedRow.deleted, true);
+    assert.equal(deletedRow.channelName, assignedNameAtDeletion);
+    assert.equal(deleted.publicationSync.length, 0);
+    assert.equal(
+        (await channels.deleteWorkspaceChannel(workspaceId, assignedChannel.channelId)).errorCode,
+        'CHANNEL_IN_USE'
+    );
+    assert.equal(
+        (await channels.deleteWorkspaceChannel(workspaceId, publicationChannel.channelId)).errorCode,
+        'CHANNEL_IN_USE'
+    );
     const targetData = data(await targets());
-    assert.ok(targetData.channels.some(item => item.channelId === 3));
-    assert.ok(targetData.projects.some(item => item.projectId === 15 && item.deleted && item.channelId === 3));
+    assert.ok(targetData.channels.some(item => item.channelId === assignedChannel.channelId));
+    assert.ok(targetData.projects.some(item => (
+        item.projectId === createdProject.projectId
+        && item.deleted
+        && item.channelId === assignedChannel.channelId
+    )));
 });

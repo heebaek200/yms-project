@@ -166,6 +166,7 @@ type ProjectSource = {
 type AnalyticsStoreSnapshot = {
     entries: StoredFinancialEntry[];
     tasks: StoredProjectTask[];
+    channelNames: ReadonlyMap<number, string>;
 };
 
 type ProjectCalculation = {
@@ -521,7 +522,8 @@ function aggregatePublications(
 function toPublicationSync(
     projectId: number,
     content: VideoContent,
-    publication: YouTubePublication
+    publication: YouTubePublication,
+    channelNames: ReadonlyMap<number, string>
 ): AnalyticsPublicationSync {
     return {
         publicationId: publication.publicationId,
@@ -529,7 +531,8 @@ function toPublicationSync(
         videoContentId: content.videoContentId,
         youtubeVideoId: publication.youtubeVideoId,
         contentTitle: content.title,
-        channelName: publication.channelName,
+        channelName: channelNames.get(publication.channelId)
+            ?? publication.channelName,
         lifecycleStatus: publication.lifecycleStatus,
         syncStatus: publication.performance?.syncStatus ?? null,
         lastSuccessAt: publication.performance?.lastSuccessAt ?? null,
@@ -539,7 +542,10 @@ function toPublicationSync(
 }
 
 /** 삭제되지 않은 대표 Project의 현재·누적 성과와 게시물 상태를 함께 계산합니다. */
-function calculateProjectContent(source: ProjectSource): {
+function calculateProjectContent(
+    source: ProjectSource,
+    channelNames: ReadonlyMap<number, string>
+): {
     contentMetrics: AnalyticsContentMetrics | null;
     publicationSync: AnalyticsPublicationSync[];
 } {
@@ -559,7 +565,8 @@ function calculateProjectContent(source: ProjectSource): {
             .map(publication => toPublicationSync(
                 source.projectId,
                 content,
-                publication
+                publication,
+                channelNames
             )))
         .sort((left, right) => left.publicationId - right.publicationId);
 
@@ -653,14 +660,17 @@ function calculateProject(
     snapshot: AnalyticsStoreSnapshot
 ): ProjectCalculation {
     const financial = calculateProjectFinancial(source, query, snapshot);
-    const content = calculateProjectContent(source);
+    const content = calculateProjectContent(source, snapshot.channelNames);
     return {
         source,
         row: {
             projectId: source.projectId,
             title: source.title,
             channelId: source.channelId,
-            channelName: source.channelName,
+            // 현재 Project는 최신 표시명을 사용하고 삭제 이력은 삭제 당시 표시명을 유지합니다.
+            channelName: source.deleted
+                ? source.channelName
+                : snapshot.channelNames.get(source.channelId) ?? source.channelName,
             projectGroupId: source.projectGroupId,
             status: source.status,
             archived: source.archivedAt !== null,
@@ -923,7 +933,11 @@ export async function getWorkspaceAnalytics(
 
     const snapshot: AnalyticsStoreSnapshot = {
         entries: readFinancialEntries(workspaceId),
-        tasks: readStoredProjectTasks(workspaceId)
+        tasks: readStoredProjectTasks(workspaceId),
+        channelNames: new Map(
+            readWorkspaceChannels(workspaceId)
+                .map(channel => [channel.channelId, channel.name])
+        )
     };
     const calculations = projectSources
         .filter(project => matchesProjectFilters(project, query))

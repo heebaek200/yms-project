@@ -370,8 +370,11 @@ export function readWorkspaceVideoContents(workspaceId: number) {
     return [...contents.values()].map(cloneVideoContent);
 }
 
-/** 논리 삭제된 프로젝트를 일반 조회 경계 밖으로 이동합니다. */
-export function removeProject(projectId: number) {
+/** 논리 삭제된 프로젝트를 일반 조회 경계 밖으로 이동하고 삭제 시점 Channel 표시명을 보존합니다. */
+export function removeProject(
+    projectId: number,
+    channelNameAtDeletion?: string
+) {
     const target = projects.find(project => project.projectId === projectId);
     if (target) {
         // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.
@@ -380,7 +383,7 @@ export function removeProject(projectId: number) {
             workspaceId: target.workspaceId,
             title: target.title,
             channelId: target.channelId,
-            channelName: target.channelName,
+            channelName: channelNameAtDeletion ?? target.channelName,
             projectGroupId: target.projectGroupId,
             status: target.status,
             archivedAt: target.archivedAt,

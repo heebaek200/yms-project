@@ -117,15 +117,21 @@
 
 .analytics-bar-row {
     display: grid;
-    grid-template-columns: 4.75rem minmax(4rem, 1fr) minmax(6.5rem, auto);
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     gap: 0.625rem;
     font-size: 0.8rem;
 }
 
-.analytics-bar-row strong { text-align: right; }
+.analytics-bar-row strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: right;
+}
 
 .analytics-bar-track {
+    grid-column: 1 / -1;
+    grid-row: 2;
     height: 0.7rem;
     overflow: hidden;
     border-radius: 999px;
@@ -220,7 +226,7 @@
 }
 
 .analytics-comparison-list {
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
 }
 
 .analytics-comparison-card,
@@ -276,19 +282,28 @@
     margin-top: 0.875rem;
 }
 
+/* 금액 문자열 길이와 무관하게 같은 비교 목록의 막대가 동일한 물리 축을 사용합니다. */
 .analytics-mini-bar {
     display: grid;
-    grid-template-columns: 2.25rem minmax(3rem, 1fr) auto;
+    grid-template-columns: 2.25rem minmax(0, 1fr);
     align-items: center;
     gap: 0.5rem;
     font-size: 0.75rem;
 }
 
 .analytics-mini-bar i {
+    grid-column: 1 / -1;
+    grid-row: 2;
     height: 0.5rem;
     overflow: hidden;
     border-radius: 999px;
     background: var(--color-surface-active);
+}
+
+.analytics-mini-bar > strong {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    text-align: right;
 }
 
 .analytics-mini-bar b {
@@ -517,8 +532,6 @@
     .analytics-sync dl,
     .analytics-performance-card dl,
     .analytics-project-performance { grid-template-columns: minmax(0, 1fr); }
-    .analytics-bar-row { grid-template-columns: minmax(0, 1fr) auto; }
-    .analytics-bar-track { grid-column: 1 / -1; grid-row: 2; }
     .analytics-comparison-card__header,
     .analytics-direct-list > li > div:first-child,
     .analytics-source-groups > article > header,

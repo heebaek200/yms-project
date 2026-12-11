@@ -333,7 +333,11 @@ export async function deleteWorkspaceProject(workspaceId: number, projectId: num
             }]
         });
     });
-    removeProject(projectId);
+    const channelNameAtDeletion = findWorkspaceChannel(
+        workspaceId,
+        project.channelId
+    )?.name ?? project.channelName;
+    removeProject(projectId, channelNameAtDeletion);
     return { success: true, message: '프로젝트를 삭제했습니다. 비용·수익과 정산 이력은 유지됩니다.', data: { projectId } };
 }
 

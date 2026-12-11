@@ -416,13 +416,23 @@ export async function deleteWorkspaceChannel(
         };
     }
 
-    const isUsedByProject = readProjects().some(project => (
-        project.workspaceId === workspaceId && project.channelId === channelId
-    )) || readDeletedProjectFinance(workspaceId).some(project => (
-        project.channelId === channelId
+    const projectHistory = [
+        ...readProjects().filter(project => project.workspaceId === workspaceId),
+        ...readDeletedProjectFinance(workspaceId)
+    ];
+    const isUsedByProject = projectHistory.some(
+        project => project.channelId === channelId
+    );
+    // 모든 생명주기의 게시 이력은 Channel 업무 데이터이므로 삭제 Project에 보존된 결과물까지 확인합니다.
+    const isUsedByPublication = projectHistory.some(project => (
+        project.videoContents.some(content => (
+            content.publications.some(publication => (
+                publication.channelId === channelId
+            ))
+        ))
     ));
     const isUsedByFinance = readFinancialEntries(workspaceId).some(entry => entry.channelId === channelId);
-    if (isUsedByProject || isUsedByFinance || mockUsedChannelIdsByWorkspace[workspaceId]?.has(channelId)) {
+    if (isUsedByProject || isUsedByPublication || isUsedByFinance || mockUsedChannelIdsByWorkspace[workspaceId]?.has(channelId)) {
         return {
             success: false,
             errorCode: 'CHANNEL_IN_USE',
