@@ -927,7 +927,7 @@ GET /api/workspaces/{workspaceId}/project-groups/{projectGroupId}
 - 연결 Project의 Channel과 상태
 - 실제 비용, 실제 수익, 손익과 ROI
 
-실제 비용은 ProjectGroup 직접 ACTIVE Expense, 소속 Project의 지급 대상 Task 금액과 소속 Project 직접 ACTIVE Expense를 합산합니다. 실제 수익은 ProjectGroup 직접 ACTIVE Revenue와 소속 Project 직접 ACTIVE Revenue를 합산합니다. 실제 비용이 0이면 ROI는 null로 반환합니다.
+그룹 상세의 비용 요약은 그룹 직접 ACTIVE Expense, 소속 Project의 삭제되지 않은 Task 지급 예정 금액과 Project 직접 ACTIVE Expense를 합산합니다. 실제 수익은 그룹 직접 ACTIVE Revenue와 Project 직접 ACTIVE Revenue를 합산합니다. 비용이 0이면 ROI는 null로 반환합니다. 기간·완료일 기준의 SCR-12 재무 분석은 [14.1절](#141-project--projectgroup-분석-조회)을 따릅니다.
 
 ## 7.4. ProjectGroup 수정
 
@@ -1143,7 +1143,7 @@ DELETE /api/projects/{projectId}
 
 프로젝트 소유자와 Workspace OWNER / ADMIN만 호출할 수 있습니다. 다른 활성 연결 Project가 있는 VideoContent는 새 대표를 반드시 명시해야 하며, 후보가 하나뿐이어도 서버가 임의 이전하지 않습니다. 대표 변경과 논리 삭제는 하나의 트랜잭션으로 처리합니다. 후보가 없으면 삭제된 Project를 역사적 대표로 계속 참조하고 연결을 유지하되 활성 Project·ProjectGroup 콘텐츠 성과 집계에서 제외합니다.
 
-새 대표가 같은 ProjectGroup에 있거나 양쪽 모두 그룹이 없으면 삭제 요청자에게 두 Project의 관리 권한이 있어야 합니다. 그룹 경계를 넘으면 Workspace OWNER 또는 ADMIN만 수행할 수 있습니다. 콘텐츠 성과 또는 계산 가능한 예상 플랫폼 수익이 다른 그룹으로 이동할 때 `confirmContentPerformanceMove`가 없으면 영향 정보를 포함한 409를 반환합니다. 하위 업무 이력과 대표 변경 이력을 유지하고 deleted_at / deleted_by_member_id를 기록합니다. 삭제 Project는 업무 목록, 보관함, 일정, 검색과 콘텐츠 성과에서 제외하지만 실제 Expense, Revenue와 확정 Settlement는 재무 합계에서 유지합니다.
+새 대표가 같은 ProjectGroup에 있거나 양쪽 모두 그룹이 없으면 삭제 요청자에게 두 Project의 관리 권한이 있어야 합니다. 그룹 경계를 넘으면 Workspace OWNER 또는 ADMIN만 수행할 수 있습니다. 콘텐츠 성과 또는 계산 가능한 예상 플랫폼 수익이 다른 그룹으로 이동할 때 `confirmContentPerformanceMove`가 없으면 영향 정보를 포함한 409를 반환합니다. 하위 업무 이력과 대표 변경 이력을 유지하고 deleted_at / deleted_by_member_id를 기록합니다. 삭제 Project는 업무 목록, 보관함, 일정, 검색과 콘텐츠 성과에서 제외합니다. 재무·정산 이력과 Project 출처를 보존하며 SCR-12 합계는 [DB 설계 15장](./데이터베이스%20설계%20및%20ERD.md#15-집계-및-파생-데이터-정책)을 따릅니다.
 
 ## 8.7. Project Member 목록 및 추가 후보 조회
 
@@ -2151,88 +2151,59 @@ CONFIRMED → PAID
 
 # 14. Analytics API
 
-Backend는 Scatter Chart, Pie Chart처럼 특정 UI 라이브러리 형태에 종속된 DTO를 반환하지 않습니다.
-
-Project / ProjectGroup의 도메인 성과 데이터를 반환하고 React가 화면에 맞게 시각화합니다.
-
 ## 14.1. Project / ProjectGroup 분석 조회
 
 GET /api/workspaces/{workspaceId}/analytics
 
-Query:
+요청 Workspace의 활성 OWNER·ADMIN만 조회할 수 있습니다. 활성 MEMBER 요청은 `403 FORBIDDEN_FINANCE_ACCESS`, Workspace 접근 권한이 없는 요청은 `403 FORBIDDEN_WORKSPACE_ACCESS`로 거부합니다.
+
+### 요청 Query
 
 | 필드 | 필수 | 설명 |
 | --- | --- | --- |
-| scopeType | Y | PROJECT / PROJECT_GROUP |
-| targetId | Y | 분석 대상 ID |
+| scopeType | Y | `PROJECT` / `PROJECT_GROUP`, 요약 범위와 비교 단위 |
+| startDate | N | 재무 시작일 `YYYY-MM-DD`, 포함 |
+| endDate | N | 재무 종료일 `YYYY-MM-DD`, 포함 |
+| channelId | N | Project의 담당 Channel ID |
+| projectGroupId | N | ProjectGroup ID. Project 조회에서는 소속 그룹을 제한 |
+| projectId | N | Project ID |
+| projectStatus | N | `PLANNING` / `EDITING` / `REVIEW` / `UPLOADED` / `CANCELLED` |
 
-접근 권한:
+- 선택 필터를 AND로 적용합니다. 날짜 경계를 생략하면 해당 방향의 제한 없이 조회합니다. 기간은 재무 항목을 좁히며 Project 선정과 콘텐츠 성과에는 적용하지 않습니다.
+- `PROJECT`의 상단 요약과 비교 행은 필터에 맞는 Project 자체 금액과 콘텐츠 성과를 집계합니다. 그룹 미소속 Project도 조건에 맞으면 포함합니다.
+- `PROJECT_GROUP`의 상단 요약은 기준에 맞는 그룹별 비교 행을 합산합니다. 그룹별 비교 행은 필터에 맞는 소속 Project와 포함 대상 그룹 직접 금액을 사용하며, 콘텐츠는 해당 소속 Project의 성과를 집계합니다. `channelId`, `projectId`, `projectStatus` 중 하나라도 지정하면 일치하는 소속 Project가 있는 그룹만 반환합니다. 명시한 `projectGroupId`는 일치하는 Project가 0개여도 반환합니다.
+- Project의 Channel·그룹·상태는 조회 시점 값을 사용하고, 삭제 Project는 삭제 당시의 값을 사용합니다. Channel 필터는 담당 Channel로 Project를 선택하며, 선택된 Project의 콘텐츠 성과는 대표 Project 기준으로 집계합니다.
+- 잘못된 날짜 또는 역전된 기간은 `400 INVALID_DATE_RANGE`, 잘못된 분석 단위·상태·ID 형식은 `400 INVALID_FILTER_OPTION`을 반환합니다. ID는 현재 Workspace 안에서 검증하고, 다른 Workspace의 대상은 존재하지 않는 ID와 동일한 `404 CHANNEL_NOT_FOUND` / `PROJECT_GROUP_NOT_FOUND` / `PROJECT_NOT_FOUND`로 처리합니다.
 
-- OWNER
-- ADMIN
+### 응답 data
 
-Project 분석 예:
+아래 표의 필드는 모두 반환합니다. 금액은 원 단위 소수 문자열, 시각은 시간대 오프셋을 포함한 ISO 8601 문자열입니다.
 
-~~~json
-{
-  "success": true,
-  "data": {
-    "scopeType": "PROJECT",
-    "targetId": 12,
-    "financial": {
-      "actualCost": "900000.00",
-      "actualRevenue": "450000.00",
-      "profit": "-450000.00",
-      "roi": "-50.000000",
-      "revenueCostRatio": "0.500000"
-    },
-    "contentMetrics": {
-      "viewCount": 50230,
-      "likeCount": 2100,
-      "commentCount": 320,
-      "estimatedPlatformRevenue": "15721.990000"
-    }
-  }
-}
-~~~
+| 필드 | 타입 | 계약 |
+| --- | --- | --- |
+| scopeType | string | 적용된 분석 단위 |
+| financial | Financial | 분석 단위와 필터에 따른 상단 재무 합계. 손익·ROI·수익/비용 배수는 합계 금액으로 계산 |
+| revenueByType | RevenueTotal[] | 합계에 포함된 ACTIVE Revenue를 유형별로 합산 |
+| contentMetrics | ContentMetrics | 필터 결과의 최신 콘텐츠 성과 |
+| projects | ProjectRow[] | 집계 대상 Project. 삭제 Project의 재무 출처 포함 |
+| projectGroups | ProjectGroupRow[] | 그룹별 비교 행. `PROJECT`이면 빈 배열 |
+| publicationSync | PublicationSync[] | 현재 또는 누적 집계 대상 게시물의 동기화 상태. 게시물당 한 행 |
 
-ProjectGroup 분석 예:
+| 타입 | 필드 |
+| --- | --- |
+| Financial | `actualCost`, `actualRevenue`, `profit`(각 string, 소수 2자리), `roi`, `revenueCostRatio`(각 string, 소수 6자리, 분모 0이면 null) |
+| RevenueTotal | `revenueType`(REQ-09-01의 Revenue 유형), `amount`(string, 소수 2자리) |
+| ProjectRow | `projectId`(number), `title`(string), `channelId`(number), `channelName`(string), `projectGroupId`(number 또는 null), `status`(Project 상태), `archived`, `deleted`(각 boolean), `financial`(Financial), `contentMetrics`(ContentMetrics, 삭제 Project이면 null) |
+| ProjectGroupRow | `projectGroupId`(number), `name`(string), `status`(ProjectGroup 상태), `financial`(Financial), `contentMetrics`(ContentMetrics), `directFinancial`(GroupDirectFinancial). 소속 Project는 `projects[].projectGroupId`로 연결 |
+| GroupDirectFinancial | `actualCost`, `actualRevenue`(각 string, 소수 2자리), `includedInTotals`(boolean) |
+| ContentMetrics | `current`, `cumulative`(각 PerformanceAggregate) |
+| PerformanceAggregate | `viewCount`, `likeCount`, `commentCount`(각 number 또는 null), `estimatedPlatformRevenue`(string, 소수 6자리, 또는 null), `completeness`(`COMPLETE` / `PARTIAL` / `UNAVAILABLE`), `includedPublicationCount`, `missingPublicationCount`(각 number) |
+| PublicationSync | `publicationId`, `projectId`, `videoContentId`(각 number), `youtubeVideoId`, `contentTitle`, `channelName`(각 string), `lifecycleStatus`(`CURRENT` / `SUPERSEDED` / `REMOVED`), `syncStatus`(`SUCCESS` / `ERROR` 또는 미시도 시 null), `lastSuccessAt`, `lastAttemptedAt`(각 string 또는 null), `lastErrorMessage`(string 또는 null, 사용자용 오류 요약) |
 
-~~~json
-{
-  "success": true,
-  "data": {
-    "scopeType": "PROJECT_GROUP",
-    "targetId": 7,
-    "financial": {
-      "actualCost": "2300000.00",
-      "actualRevenue": "11000000.00",
-      "profit": "8700000.00",
-      "roi": "378.260870",
-      "revenueCostRatio": "4.782609"
-    },
-    "projects": [
-      {
-        "projectId": 12,
-        "title": "롱폼 리뷰",
-        "channelName": "테크 리뷰",
-        "actualCost": "1500000.00",
-        "actualRevenue": "450000.00",
-        "viewCount": 50230
-      }
-    ],
-    "contentMetrics": {
-      "viewCount": 1420000,
-      "likeCount": 42000,
-      "estimatedPlatformRevenue": "620000.000000"
-    }
-  }
-}
-~~~
-
-실제 비용이 0인 경우 roi와 revenueCostRatio는 null로 반환합니다.
-
-Channel 또는 Workspace에 직접 귀속된 Expense / Revenue를 ProjectGroup 또는 Project에 임의 배분하지 않습니다.
+- 재무 계산은 [DB 설계 15장](./데이터베이스%20설계%20및%20ERD.md#15-집계-및-파생-데이터-정책)을 따릅니다. Channel·Workspace 직접 항목은 합계와 `revenueByType`에서 제외합니다. `PROJECT_GROUP`에서 선택 기간의 그룹 직접 금액은 그룹별 `directFinancial`로 반환합니다. `channelId`가 있으면 `includedInTotals=false`이며 해당 금액을 그룹·상단 합계와 `revenueByType`에서 제외합니다. `channelId`가 없으면 `projectId`와 `projectStatus` 적용 여부와 관계없이 `includedInTotals=true`이며 반환된 각 그룹의 직접 금액을 한 번 포함합니다.
+- 그룹 현황의 포함 Project 수는 해당 그룹에 연결된 `projects` 중 `deleted=false`인 행의 수입니다. 삭제 Project 행은 재무 출처입니다.
+- 콘텐츠 집계는 [11.7절](#117-콘텐츠-성과-집계-조회)을 따릅니다. 삭제 Project가 대표인 콘텐츠의 게시물은 성과 값, 게시물 수와 `publicationSync`에서 제외합니다. 포함 수는 마지막 성공값이 있는 게시물 수이고, 미집계 수는 집계 대상 중 성공 이력이 없는 게시물 수입니다. 포함 수가 0이면 `UNAVAILABLE`이며 성과 값은 모두 null입니다. 두 수가 모두 양수이면 `PARTIAL`, 포함 수만 양수이면 `COMPLETE`입니다. 마지막 시도 실패는 성공값과 함께 표시할 수 있도록 `publicationSync`로 제공합니다.
+- 조건에 일치하는 분석 대상이 없으면 빈 배열, 재무 합계 `0.00`, ROI·배수 null, 집계 불가 콘텐츠 성과를 성공 응답으로 반환합니다.
 
 ---
 

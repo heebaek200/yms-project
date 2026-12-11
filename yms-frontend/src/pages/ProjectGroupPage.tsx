@@ -43,6 +43,7 @@ import { EMPTY_FINANCIAL_FORM, type FinancialFormValues } from '../components/fi
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { analyticsPath } from '../routes/analyticsQuery';
 import type {
     ProjectGroupDetail,
     ProjectGroupFinancialEntry,
@@ -1446,7 +1447,7 @@ function ProjectGroupDetailView({
 
             <div className="project-group-detail-footer">
                 <Link to={`/finance?scopeType=PROJECT_GROUP&projectGroupId=${detail.projectGroupId}`}>전체 비용·수익에서 보기 →</Link>
-                <Link to={`/analytics?scopeType=PROJECT_GROUP&projectGroupId=${detail.projectGroupId}`}>성과 분석에서 보기 →</Link>
+                <Link to={analyticsPath({ scopeType: 'PROJECT_GROUP', projectGroupId: detail.projectGroupId })}>성과 분석에서 보기 →</Link>
             </div>
         </>
     );

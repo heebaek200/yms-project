@@ -6,7 +6,19 @@ import type {
 } from '../../types/project';
 
 let nextProjectId = 33;
-type DeletedProjectFinance = Pick<ProjectDetail, 'projectId' | 'workspaceId' | 'title' | 'projectGroupId' | 'workerAmount' | 'videoContents'>;
+export type DeletedProjectFinance = Pick<
+    ProjectDetail,
+    | 'projectId'
+    | 'workspaceId'
+    | 'title'
+    | 'channelId'
+    | 'channelName'
+    | 'projectGroupId'
+    | 'status'
+    | 'archivedAt'
+    | 'workerAmount'
+    | 'videoContents'
+>;
 let deletedProjectFinance: DeletedProjectFinance[] = [];
 
 // 프로젝트·프로젝트 그룹·멤버 제외 검증이 같은 Mock 데이터를 사용하도록 한 저장소에서 관리합니다.
@@ -358,8 +370,11 @@ export function readWorkspaceVideoContents(workspaceId: number) {
     return [...contents.values()].map(cloneVideoContent);
 }
 
-/** 논리 삭제된 프로젝트를 일반 조회 경계 밖으로 이동합니다. */
-export function removeProject(projectId: number) {
+/** 논리 삭제된 프로젝트를 일반 조회 경계 밖으로 이동하고 삭제 시점 Channel 표시명을 보존합니다. */
+export function removeProject(
+    projectId: number,
+    channelNameAtDeletion?: string
+) {
     const target = projects.find(project => project.projectId === projectId);
     if (target) {
         // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.
@@ -367,7 +382,11 @@ export function removeProject(projectId: number) {
             projectId: target.projectId,
             workspaceId: target.workspaceId,
             title: target.title,
+            channelId: target.channelId,
+            channelName: channelNameAtDeletion ?? target.channelName,
             projectGroupId: target.projectGroupId,
+            status: target.status,
+            archivedAt: target.archivedAt,
             workerAmount: target.workerAmount,
             // 활성 집계에서는 제외하지만 결과물과 게시 이력은 논리 삭제 이력 안에 보존합니다.
             videoContents: target.videoContents
@@ -375,6 +394,16 @@ export function removeProject(projectId: number) {
     }
     projects = projects.filter(project => project.projectId !== projectId);
     if (target) notifyProjectChange(target, null);
+}
+
+/** 분석 화면이 삭제 당시 필터 속성과 보존 재무 출처를 Workspace 단위로 조회하도록 깊은 복사본을 제공합니다. */
+export function readDeletedProjectFinance(workspaceId: number): DeletedProjectFinance[] {
+    return deletedProjectFinance
+        .filter(project => project.workspaceId === workspaceId)
+        .map(project => ({
+            ...project,
+            videoContents: project.videoContents.map(cloneVideoContent)
+        }));
 }
 
 /** 삭제 프로젝트의 보존 재무 금액을 ProjectGroup 실제 집계에 제공합니다. */

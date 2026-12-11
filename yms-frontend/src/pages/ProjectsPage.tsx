@@ -31,6 +31,7 @@ import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, Prim
 import type { ProjectStatus } from '../types/projectGroup';
 import type { WorkspaceChannelListItem } from '../types/workspaceSettings';
 import { PROJECT_STATUS_LABELS } from '../projectStatuses';
+import { analyticsPath } from '../routes/analyticsQuery';
 import { formatMoney } from '../utils/decimal';
 import { normalizeRateInput } from '../utils/format';
 import './ProjectGroupPage.css';
@@ -129,7 +130,7 @@ function ProjectsPage() {
     const latestConnectionRequestIdRef = useRef(0);
     const activeViewContextRef = useRef('');
     const activeWorkspaceIdRef = useRef<number | null>(null);
-    const isAdmin = currentWorkspace?.myRole !== 'MEMBER';
+    const isAdmin = currentWorkspace?.myRole === 'OWNER' || currentWorkspace?.myRole === 'ADMIN';
     const context = useMemo(() => ({ userId: user?.userId ?? 0, userName: user?.name ?? '', workspaceRole: currentWorkspace?.myRole ?? 'MEMBER' as const }), [currentWorkspace?.myRole, user]);
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
     const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}`;
@@ -912,7 +913,18 @@ function ProjectDetailView({ detail, loading, error, feedback, canSeeRevenue, ca
         <>
             <ProjectDetailHeader projectId={detail.projectId} title={detail.title} channelName={detail.channelName} ownerName={detail.ownerName} status={detail.status} listSearch={back}>
             {feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}
-            {!videoView && (canEdit || canManage) && <div className="project-detail-management-actions">{canEdit && <button className="project-button" onClick={onEdit}>기본 정보 수정</button>}{canManage && <span className="project-action-tooltip" title={archiveActionAvailable ? undefined : archiveUnavailableMessage}><button className="project-button" disabled={!archiveActionAvailable} aria-label={archiveActionAvailable ? undefined : `보관: ${archiveUnavailableMessage}`} onClick={onArchive}>{detail.archivedAt ? '복원' : '보관'}</button></span>}{canManage && <button className="project-button project-button--danger" onClick={onDelete}>삭제</button>}</div>}
+            {!videoView && (canEdit || canManage || canSeeRevenue) && (
+                <div className="project-detail-management-actions">
+                    {canSeeRevenue && <Link className="project-button" to={analyticsPath({ scopeType: 'PROJECT', projectId: detail.projectId })}>성과 분석</Link>}
+                    {canEdit && <button className="project-button" onClick={onEdit}>기본 정보 수정</button>}
+                    {canManage && <span className="project-action-tooltip" title={archiveActionAvailable ? undefined : archiveUnavailableMessage}>
+                        <button className="project-button" disabled={!archiveActionAvailable} aria-label={archiveActionAvailable ? undefined : `보관: ${archiveUnavailableMessage}`} onClick={onArchive}>
+                            {detail.archivedAt ? '복원' : '보관'}
+                        </button>
+                    </span>}
+                    {canManage && <button className="project-button project-button--danger" onClick={onDelete}>삭제</button>}
+                </div>
+            )}
             {!videoView && canEdit && <section className="project-status-editor" aria-labelledby="project-status-editor-title">
                 <div>
                     <h2 id="project-status-editor-title">프로젝트 상태</h2>
