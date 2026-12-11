@@ -109,6 +109,34 @@ export function sumMoney(values: readonly string[]): string {
     return fromScaledInteger(total, MONEY_SCALE);
 }
 
+/** 같은 소수 자릿수의 문자열들을 지정 scale로 정확히 합산합니다. */
+export function sumDecimal(
+    values: readonly string[],
+    scale: number
+): string {
+    const total = values.reduce(
+        (sum, value) => sum + toScaledInteger(value, scale),
+        0n
+    );
+    return fromScaledInteger(total, scale);
+}
+
+/** 안전 정수와 소수 문자열을 곱해 지정 scale의 문자열로 반환합니다. */
+export function multiplyIntegerByDecimal(
+    integer: number,
+    decimal: string,
+    scale: number
+): string {
+    if (!Number.isSafeInteger(integer)) {
+        throw new Error(`안전 정수 범위를 벗어났습니다: ${integer}`);
+    }
+
+    return fromScaledInteger(
+        BigInt(integer) * toScaledInteger(decimal, scale),
+        scale
+    );
+}
+
 /** 두 DECIMAL(15,2) 금액을 정수 센트로 차감한 뒤 문자열로 반환합니다. */
 export function subtractMoney(left: string, right: string): string {
     return fromScaledInteger(
@@ -134,6 +162,26 @@ export function calculateRoi(
         costInMinorUnits
     );
     return fromScaledInteger(scaledPercentage, ROI_SCALE);
+}
+
+/** 실제 수익을 비용으로 나눈 배수를 소수 6자리로 계산하며 비용 0원은 null로 반환합니다. */
+export function calculateRevenueCostRatio(
+    actualRevenue: string,
+    actualCost: string
+): string | null {
+    const revenueInMinorUnits = toScaledInteger(actualRevenue, MONEY_SCALE);
+    const costInMinorUnits = toScaledInteger(actualCost, MONEY_SCALE);
+    if (costInMinorUnits === 0n) {
+        return null;
+    }
+
+    return fromScaledInteger(
+        divideRounded(
+            revenueInMinorUnits * powerOfTen(ROI_SCALE),
+            costInMinorUnits
+        ),
+        ROI_SCALE
+    );
 }
 
 /** 소수 문자열의 값을 숫자 변환 없이 음수, 0, 양수로 구분합니다. */

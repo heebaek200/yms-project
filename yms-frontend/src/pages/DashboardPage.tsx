@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
+import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
 import DashboardSummary from '../components/dashboard/Summary';
 import DashboardSchedule from '../components/dashboard/Schedule';
 import DashboardNotifications from '../components/dashboard/Notifications';
@@ -8,6 +9,7 @@ import SchedulerFilter from '../components/dashboard/SchedulerFilter';
 import { getWorkspaceChannels } from '../api/workspaces/channels';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useAuth } from '../contexts/AuthContext';
+import { WORKSPACE_ADMIN_ROLES } from '../routes/navigation';
 import type { ChannelSummary } from '../types/workspace';
 
 import './DashboardPage.css';
@@ -158,12 +160,12 @@ function DashboardPage() {
                     </p>
                 </div>
 
-                <Link
-                    to="/projects?create=true"
-                    className="dashboard-create-button"
-                >
-                    새 프로젝트
-                </Link>
+                <div className="dashboard-header-actions">
+                    {WORKSPACE_ADMIN_ROLES.includes(currentWorkspace.myRole) && (
+                        <ResourceNavigationLink to="/analytics" label="성과 분석" variant="detail" />
+                    )}
+                    <Link to="/projects?create=true" className="dashboard-create-button">새 프로젝트</Link>
+                </div>
             </header>
 
 

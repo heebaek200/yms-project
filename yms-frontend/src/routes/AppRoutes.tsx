@@ -17,7 +17,7 @@ import NotFoundPage from '../pages/NotFoundPage';
 import FinancePage from '../pages/FinancePage';
 import MySettlementPage from '../pages/MySettlementPage';
 import WorkspaceSettlementPage from '../pages/WorkspaceSettlementPage';
-import ComingSoonPage from '../pages/ComingSoonPage';
+import AnalyticsPage from '../pages/AnalyticsPage';
 import MessengerPage from '../pages/MessengerPage';
 import WorkspaceSettingsPage from '../pages/WorkspaceSettingsPage';
 import ProjectsPage from '../pages/ProjectsPage';
@@ -286,12 +286,12 @@ const router = createBrowserRouter(
                     }
                 />
 
-                {/* SCR-12 콘텐츠 및 재무 분석 예정 Route */}
+                {/* SCR-12 콘텐츠 및 재무 분석 */}
                 <Route
                     path="/analytics"
                     element={
                         <WorkspaceRoleRoute allowedRoles={WORKSPACE_ADMIN_ROLES}>
-                            <ComingSoonPage featureName="분석" />
+                            <AnalyticsPage />
                         </WorkspaceRoleRoute>
                     }
                 />

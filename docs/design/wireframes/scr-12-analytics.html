@@ -11,61 +11,151 @@
     <header class="wireframe-header">
         <h1>SCR-12. 콘텐츠 성과 및 재무 분석</h1>
         <p>접근 권한: OWNER / ADMIN</p>
+        <p><span class="badge">예시</span> ProjectGroup 모드 · Channel 필터 적용</p>
     </header>
 
-    <div class="toolbar">
-        <select><option>분석 단위: 프로젝트 그룹</option><option>프로젝트</option></select>
-        <select><option>신제품 카메라 협찬</option></select>
-        <input type="text" placeholder="기간">
+    <div class="toolbar" aria-label="분석 필터">
+        <select aria-label="분석 단위">
+            <option selected>분석 단위: ProjectGroup</option>
+            <option>분석 단위: Project</option>
+        </select>
+        <input type="date" value="2026-09-01" aria-label="시작일">
+        <input type="date" value="2026-10-31" aria-label="종료일">
+        <select aria-label="채널">
+            <option>Channel: 전체</option>
+            <option selected>Channel: 테크 리뷰</option>
+        </select>
+        <select aria-label="프로젝트 그룹">
+            <option selected>ProjectGroup: 전체</option>
+            <option>신제품 카메라 협찬</option>
+        </select>
+        <select aria-label="프로젝트">
+            <option selected>Project: 전체</option>
+            <option>카메라 롱폼 리뷰</option>
+        </select>
+        <select aria-label="프로젝트 상태">
+            <option selected>프로젝트 상태: 전체</option>
+            <option>준비 중</option>
+            <option>편집 중</option>
+            <option>검수 중</option>
+            <option>업로드 완료</option>
+            <option>취소</option>
+        </select>
+        <button type="button" class="small-button">필터 초기화</button>
     </div>
 
-    <section class="grid-4">
-        <article class="card metric-card"><span>실제 비용</span><strong>2,300,000원</strong></article>
-        <article class="card metric-card"><span>실제 수익</span><strong>11,000,000원</strong></article>
-        <article class="card metric-card"><span>손익</span><strong>8,700,000원</strong></article>
-        <article class="card metric-card"><span>ROI</span><strong>378.3%</strong></article>
+    <p class="help-text" style="margin-top:16px;">집계 범위 · Channel ‘테크 리뷰’에 일치하는 그룹 소속 Project(미소속 Project 제외). 그룹 직접 금액은 합계와 수익 유형 구성에서 제외하고 아래에 별도 표시합니다.</p>
+    <section class="grid-4" style="margin-top:16px;" aria-label="재무 요약">
+        <article class="card metric-card"><span>실제 비용</span><strong>1,500,000원</strong></article>
+        <article class="card metric-card"><span>실제 수익</span><strong>450,000원</strong></article>
+        <article class="card metric-card"><span>손익</span><strong>-1,050,000원</strong></article>
+        <article class="card metric-card"><span>ROI</span><strong>-70.0%</strong></article>
+        <article class="card metric-card"><span>수익 / 비용 배수</span><strong>0.30배</strong></article>
+    </section>
+    <section class="panel" style="margin-top:16px;" aria-labelledby="excluded-direct-finance-title">
+        <h2 id="excluded-direct-finance-title" class="section-title">그룹별 직접 금액 <span class="badge">필터 합계 제외</span></h2>
+        <div class="table-wrap">
+            <table class="table">
+                <thead>
+                <tr><th>ProjectGroup</th><th>직접 비용</th><th>직접 수익</th><th>합계 반영</th></tr>
+                </thead>
+                <tbody>
+                <tr><td>신제품 카메라 협찬</td><td>500,000원</td><td>10,000,000원</td><td><span class="badge">필터 합계 제외</span></td></tr>
+                <tr><td>장비 가이드</td><td>0원</td><td>0원</td><td><span class="badge">필터 합계 제외</span></td></tr>
+                </tbody>
+            </table>
+        </div>
     </section>
 
-    <section class="grid-3" style="margin-top:16px;">
+    <section class="panel" style="margin-top:16px;" aria-labelledby="comparison-row-title">
+        <h2 id="comparison-row-title" class="section-title">프로젝트 그룹별 비교</h2>
+        <div class="table-wrap">
+            <table class="table">
+                <thead>
+                <tr><th>ProjectGroup</th><th>포함 Project 수</th><th>합계 포함 실제 비용</th><th>합계 포함 실제 수익</th><th>손익</th><th>누적 조회수</th><th>집계 상태</th></tr>
+                </thead>
+                <tbody>
+                <tr><td>신제품 카메라 협찬</td><td>1개</td><td>1,000,000</td><td>450,000</td><td>-550,000</td><td>170,000</td><td><span class="badge">PARTIAL</span></td></tr>
+                <tr><td>장비 가이드</td><td>1개</td><td>500,000</td><td>0</td><td>-500,000</td><td>미집계</td><td><span class="badge">UNAVAILABLE</span></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="panel" style="margin-top:16px;" aria-labelledby="finance-source-title">
+        <h2 id="finance-source-title" class="section-title">신제품 카메라 협찬 · 프로젝트별 재무</h2>
+        <div class="table-wrap">
+            <table class="table">
+                <thead>
+                <tr><th>출처</th><th>Channel</th><th>실제 비용</th><th>실제 수익</th></tr>
+                </thead>
+                <tbody>
+                <tr><td>카메라 롱폼 리뷰</td><td>테크 리뷰</td><td>850,000</td><td>450,000</td></tr>
+                <tr><td>삭제된 프로젝트 · 카메라 티저</td><td>테크 리뷰</td><td>150,000</td><td>0</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
+    <section class="grid-3" style="margin-top:16px;" aria-label="재무 차트">
         <div class="fake-chart">
-            <h2 class="section-title">비용 / 수익 비교</h2>
+            <h2 class="section-title">실제 비용·수익 비교</h2>
             <div class="fake-bars">
-                <span style="height:30%;"></span>
                 <span style="height:85%;"></span>
+                <span style="height:26%;"></span>
             </div>
+            <p class="help-text">비용 1,500,000원 · 수익 450,000원</p>
         </div>
 
         <div class="fake-chart">
             <h2 class="section-title">수익 유형 구성</h2>
             <div class="fake-pie"></div>
+            <p class="help-text">제휴 수익 450,000원</p>
         </div>
 
         <div class="fake-chart">
-            <h2 class="section-title">Project별 콘텐츠 성과</h2>
-            <div class="fake-bar"><span style="width:70%;"></span></div>
-            <div class="fake-bar"><span style="width:45%;"></span></div>
+            <h2 class="section-title">프로젝트별 비용·수익</h2>
             <div class="fake-bar"><span style="width:85%;"></span></div>
+            <div class="fake-bar"><span style="width:45%;"></span></div>
+            <p class="help-text">카메라 롱폼 리뷰 850,000원 / 450,000원</p>
         </div>
     </section>
 
-    <section class="grid-2" style="margin-top:16px;">
-        <div class="panel">
-            <h2 class="section-title">프로젝트 그룹 프로젝트</h2>
-            <div class="table-wrap">
-                <table class="table">
-                    <tr><th>Project</th><th>Channel</th><th>비용</th><th>실제 수익</th></tr>
-                    <tr><td>롱폼 리뷰</td><td>테크 리뷰</td><td>1,500,000</td><td>450,000</td></tr>
-                    <tr><td>Shorts #1</td><td>쇼츠 채널</td><td>300,000</td><td>0</td></tr>
-                </table>
-            </div>
+    <section class="panel" style="margin-top:16px;" aria-labelledby="content-performance-title">
+        <h2 id="content-performance-title" class="section-title">콘텐츠 성과</h2>
+        <p class="help-text">최신 동기화 성과입니다. 기간은 재무에만 적용됩니다.</p>
+        <div class="grid-2">
+            <article>
+                <h3>누적 게시 성과 <span class="badge">PARTIAL</span></h3>
+                <p>조회수 170,000 · 좋아요 11,100 · 댓글 590</p>
+                <p>예상 플랫폼 수익 480,000원</p>
+                <p>3개 포함 · 1개 미집계</p>
+            </article>
+            <article>
+                <h3>현재 성과 <span class="badge">PARTIAL</span></h3>
+                <p>조회수 50,000 · 좋아요 3,200 · 댓글 180</p>
+                <p>예상 플랫폼 수익 150,000원</p>
+                <p>1개 포함 · 1개 미집계</p>
+            </article>
         </div>
+        <p><strong>카메라 롱폼 리뷰 · 동영상 abc123DEF45 · 확인 필요</strong></p>
+        <p>마지막 성공 2026-10-19 13:00 · 마지막 시도 2026-10-20 13:00</p>
+        <p class="error-text">YouTube API 할당량 제한으로 갱신하지 못했습니다.</p>
+    </section>
 
-        <div class="panel">
-            <h2 class="section-title">콘텐츠 참고 지표</h2>
-            <p>총 조회수: 1,420,000</p>
-            <p>좋아요: 42,000</p>
-            <p>조회수 1회당 단가 기반 예상 플랫폼 수익: 620,000원</p>
-            <p class="help-text">예상 수익은 실제 ROI 계산에 포함하지 않습니다.</p>
+    <section class="panel" style="margin-top:16px;" aria-labelledby="project-progress-title">
+        <h2 id="project-progress-title" class="section-title">프로젝트 현황</h2>
+        <p class="help-text">포함 Project 수는 Channel 필터에 일치하고 삭제되지 않은 Project만 계산합니다.</p>
+        <div class="table-wrap">
+            <table class="table">
+                <thead>
+                <tr><th>그룹</th><th>프로젝트</th><th>담당 Channel</th><th>업무 상태</th><th>누적 조회수</th></tr>
+                </thead>
+                <tbody>
+                <tr><td>신제품 카메라 협찬 · 1개</td><td>카메라 롱폼 리뷰</td><td>테크 리뷰</td><td>업로드 완료</td><td><meter aria-label="누적 조회수" min="0" max="170000" value="170000"></meter> 170,000 · 부분 집계</td></tr>
+                <tr><td>장비 가이드 · 1개</td><td>촬영 장비 소개</td><td>테크 리뷰</td><td>검수 중</td><td>미집계</td></tr>
+                </tbody>
+            </table>
         </div>
     </section>
 </main>

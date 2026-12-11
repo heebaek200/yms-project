@@ -6,7 +6,10 @@ import type {
 } from '../../types/workspaceSettings';
 import type { WorkspaceRole } from '../../types/workspace';
 import type { ApiResponse } from '../types';
-import { readProjects } from '../projects/projectStore';
+import {
+    readDeletedProjectFinance,
+    readProjects
+} from '../projects/projectStore';
 
 export type ChannelListRequest = {
     activeOnly?: boolean;
@@ -213,6 +216,13 @@ export function findWorkspaceChannel(
     return channel ? { ...channel } : null;
 }
 
+/** 분석 등 복합 조회가 별도 Mock 시나리오에 영향받지 않고 Workspace Channel 원본을 읽도록 복사본을 제공합니다. */
+export function readWorkspaceChannels(workspaceId: number): WorkspaceChannel[] {
+    return (mockChannelsByWorkspace[workspaceId] ?? []).map(channel => ({
+        ...channel
+    }));
+}
+
 /** 현재 제작팀의 Channel을 활성 상태와 검색어 기준으로 조회합니다. */
 export async function getWorkspaceChannels(
     workspaceId: number,
@@ -408,6 +418,8 @@ export async function deleteWorkspaceChannel(
 
     const isUsedByProject = readProjects().some(project => (
         project.workspaceId === workspaceId && project.channelId === channelId
+    )) || readDeletedProjectFinance(workspaceId).some(project => (
+        project.channelId === channelId
     ));
     const isUsedByFinance = readFinancialEntries(workspaceId).some(entry => entry.channelId === channelId);
     if (isUsedByProject || isUsedByFinance || mockUsedChannelIdsByWorkspace[workspaceId]?.has(channelId)) {

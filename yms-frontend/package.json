@@ -10,6 +10,7 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "test:analytics": "node --test tests/analytics.test.mjs",
     "test:settlements": "node --test tests/settlements.test.mjs",
     "test:finance": "node --test tests/finance.test.mjs",
     "test:chat": "node --test tests/chat.test.mjs",

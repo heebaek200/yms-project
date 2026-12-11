@@ -362,6 +362,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 | archived_by_member_id | BIGINT | FK → workspace_members, NULL | 보관 처리 사용자 |
 | archived_at | DATETIME | NULL | 보관 시각 |
 | deleted_by_member_id | BIGINT | FK → workspace_members, NULL | 삭제 처리 사용자 |
+| deleted_at | DATETIME | NULL | 논리 삭제 시각 |
 
 정책:
 
@@ -381,7 +382,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 - 생성 시 status는 PLANNING 또는 EDITING만 허용하며 별도 입력이 없으면 PLANNING을 사용합니다.
 - `channel_id`와 `default_video_type`은 새 VideoContent 및 YouTubePublication 입력의 기본값이며 실제 결과물 유형이나 게시 Channel을 확정하지 않습니다.
 - UPLOADED / CANCELLED만 보관할 수 있고 활성 상태로 변경하면 `archived_by_member_id`와 `archived_at`을 null로 되돌립니다.
-- 삭제된 Project의 실제 Expense, Revenue와 확정 Settlement는 집계에서 유지하고 콘텐츠 성과와 예상 수익 집계에서는 제외합니다.
+- 삭제된 Project의 재무·정산 이력은 출처와 함께 보존합니다. 콘텐츠 성과와 예상 수익은 집계에서 제외합니다. SCR-12 재무 금액의 포함 기준은 [15장](#15-집계-및-파생-데이터-정책)을 따릅니다.
 
 ## 6.3. video_contents
 
@@ -1573,39 +1574,19 @@ erDiagram
 
 다음 값은 중복 저장하지 않고 조회 또는 서비스 계층에서 계산합니다.
 
-## Project 실제 비용
+## SCR-12 재무 집계
 
 ```text
-Project 실제 비용
-= Project Task의 worker_amount 합계
-+ Project에 직접 귀속된 ACTIVE Expense 합계
+Project 실제 비용 = 완료 작업의 worker_amount 합계 + Project 직접 ACTIVE Expense 합계
+Project 실제 수익 = Project 직접 ACTIVE Revenue 합계
+ProjectGroup 실제 비용 = 포함 Project의 실제 비용 합계 + 그룹 직접 ACTIVE Expense 합계
+ProjectGroup 실제 수익 = 포함 Project의 실제 수익 합계 + 그룹 직접 ACTIVE Revenue 합계
 ```
 
-## Project 실제 수익
-
-```text
-Project 실제 수익
-= Project에 직접 귀속된 ACTIVE Revenue 합계
-```
-
-## ProjectGroup 실제 비용
-
-```text
-ProjectGroup 실제 비용
-= ProjectGroup 직접 ACTIVE Expense
-+ 연결 Project Task의 worker_amount
-+ 연결 Project 직접 ACTIVE Expense
-```
-
-## ProjectGroup 실제 수익
-
-```text
-ProjectGroup 실제 수익
-= ProjectGroup 직접 ACTIVE Revenue
-+ 연결 Project 직접 ACTIVE Revenue
-```
-
-Channel 또는 Workspace에 직접 귀속된 Expense / Revenue는 ProjectGroup 또는 Project에 임의 배분하지 않습니다.
+- 작업자 비용은 논리 삭제되지 않은 `COMPLETED` Task의 `worker_amount`를 작업당 한 번 집계합니다. Settlement는 같은 작업의 지급 이력으로 보존합니다.
+- 기간은 Expense·Revenue의 `occurred_on`과 Task `completed_at`의 한국 시간(`Asia/Seoul`) 날짜에 적용하고 양 끝 날짜를 포함합니다. 기간을 생략해도 완료 작업만 집계합니다.
+- 논리 삭제 Project의 완료 작업과 ACTIVE 직접 Expense·Revenue는 같은 기준으로 합계에 포함하고 Project 출처를 유지합니다.
+- 직접 항목은 원래의 귀속 단위에 유지합니다. 그룹 직접 금액의 필터별 포함 여부는 [Analytics API 14.1절](./REST%20API%20명세.md#141-project--projectgroup-분석-조회)을 따릅니다.
 
 ## 재무 성과
 
@@ -1617,7 +1598,7 @@ ROI = (실제 수익 - 실제 비용) ÷ 실제 비용 × 100
 수익/비용 배수 = 실제 수익 ÷ 실제 비용
 ```
 
-실제 비용이 0원인 경우 ROI는 계산하지 않습니다.
+실제 비용이 0원이면 ROI와 수익/비용 배수를 계산하지 않습니다.
 
 ## YouTube 콘텐츠 성과와 예상 플랫폼 수익
 

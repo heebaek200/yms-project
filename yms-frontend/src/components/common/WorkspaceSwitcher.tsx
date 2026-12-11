@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 import { useWorkspace } from '../../hooks/useWorkspace';
+import { readAnalyticsWorkspaceSwitchQuery } from '../../routes/analyticsQuery';
 import { getWorkspaceSwitchDestination } from '../../routes/navigation';
 import type { WorkspaceRole } from '../../types/workspace';
 import {
@@ -140,7 +141,13 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination === '/workspace/settlements' || destination === '/my/settlements') {
+        if (destination === '/analytics') {
+            const previous = new URLSearchParams(location.search);
+            const filters = readAnalyticsWorkspaceSwitchQuery(previous);
+            if (destination !== location.pathname || filters.toString() !== previous.toString()) {
+                navigateAfterConfirmation(() => navigate({ pathname: destination, search: filters.toString() }, { replace: true }));
+            }
+        } else if (destination === '/workspace/settlements' || destination === '/my/settlements') {
             const filters = new URLSearchParams(location.search);
             filters.delete('workerMemberId');
             filters.delete('page');
