@@ -10,6 +10,7 @@ import {
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useNotificationNavigation } from '../../hooks/useNotificationNavigation';
+import { findNotificationForRetry } from '../../navigation/selectNotification';
 import CloseIcon from './CloseIcon';
 import NotificationList from './NotificationList';
 
@@ -151,15 +152,13 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
         if (await notificationNavigation.open(notification)) onNavigationSuccess();
     };
 
+    const isSelecting = notificationNavigation.pendingNotificationId !== null;
     const navigationError = notificationNavigation.feedback?.message;
-    const visibleError = navigationError
-        ?? (notificationNavigation.feedback?.pending ? null : errorMessage);
-    const retryNotification = navigationError && lastSelectedNotificationId !== null
-        ? notifications.find(notification => (
-            notification.notificationId === lastSelectedNotificationId
-            && !notification.read
-        ))
-        : undefined;
+    const visibleError = isSelecting ? null : navigationError ?? errorMessage;
+    const retryNotification = findNotificationForRetry(
+        notifications,
+        notificationNavigation.feedback?.retryNotificationId
+    );
 
     return (
         <>
@@ -243,7 +242,7 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
                 </div>
 
                 <div className="notification-drawer__content">
-                    {notificationNavigation.feedback?.pending && (
+                    {isSelecting && (
                         <p className="notification-drawer__feedback" role="status">
                             알림 대상을 확인하는 중입니다.
                         </p>

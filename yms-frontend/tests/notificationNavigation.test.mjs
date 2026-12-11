@@ -5,7 +5,16 @@ import { createServer } from 'vite';
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
 after(() => vite.close());
 
-const { selectNotification } = await vite.ssrLoadModule('/src/navigation/selectNotification.ts');
+const { findNotificationForRetry, selectNotification } = await vite.ssrLoadModule('/src/navigation/selectNotification.ts');
+const {
+    beginNotificationSelection,
+    cancelNotificationSelection,
+    createNotificationSelectionOwner,
+    finishNotificationSelection,
+    getNotificationSelectionSnapshot,
+    reportNotificationSelection,
+    subscribeNotificationSelection
+} = await vite.ssrLoadModule('/src/navigation/notificationSelectionStore.ts');
 const {
     getNotificationHistoryDestination,
     isNotificationPushPending,
@@ -133,7 +142,7 @@ function recordSelection(overrides = {}) {
         confirmDeparture: () => { actions.push('confirm'); return true; },
         read: async id => { actions.push(id); return true; },
         open: () => { actions.push('open'); return true; },
-        report: () => { actions.push('notice'); },
+        report: (_message, retryable) => { actions.push(['notice', retryable]); },
         ...overrides
     };
     return { actions, selection };
@@ -151,10 +160,10 @@ test('checks access before reading and again before opening', async () => {
 test('reads only an unusable alert and preserves unread status for a blocked or cancelled selection', async () => {
     const unusable = recordSelection({ resolve: async () => ({ kind: 'read-only', message: '대상 없음' }) });
     assert.equal(await selectNotification(unread, unusable.selection), false);
-    assert.deepEqual(unusable.actions, [520, 'notice']);
+    assert.deepEqual(unusable.actions, [520, ['notice', false]]);
     const blocked = recordSelection({ resolve: async () => ({ kind: 'blocked', message: '접근 확인 불가' }) });
     assert.equal(await selectNotification(unread, blocked.selection), false);
-    assert.deepEqual(blocked.actions, ['notice']);
+    assert.deepEqual(blocked.actions, [['notice', true]]);
     const cancelled = recordSelection({ confirmDeparture: () => false });
     assert.equal(await selectNotification(unread, cancelled.selection), false);
     assert.deepEqual(cancelled.actions, ['check']);
@@ -188,16 +197,62 @@ test('suppresses stale read requests and stale navigation before and after an as
 test('permits retry after read failure and keeps a successful read if final access fails', async () => {
     const failed = recordSelection({ read: async () => false });
     assert.equal(await selectNotification(unread, failed.selection), false);
-    assert.deepEqual(failed.actions, ['check', 'confirm', 'notice']);
+    assert.deepEqual(failed.actions, ['check', 'confirm', ['notice', true]]);
 
     let checks = 0;
-    const revoked = recordSelection({ resolve: async () => {
-        checks += 1;
-        return checks === 1 ? chatDestination : { kind: 'blocked', message: '접근 확인 불가' };
-    } });
-    assert.equal(await selectNotification(unread, revoked.selection), false);
-    assert.deepEqual(revoked.actions, ['confirm', 520, 'notice']);
-    assert.ok(await selectNotification(unread, recordSelection().selection));
+    let currentNotification = unread;
+    let retryNotificationId;
+    const failedAfterRead = recordSelection({
+        resolve: async () => {
+            checks += 1;
+            return checks === 1 ? chatDestination : { kind: 'blocked', message: '접근 확인 불가' };
+        },
+        read: async () => {
+            currentNotification = { ...unread, read: true };
+            return true;
+        },
+        report: (_message, retryable) => {
+            if (retryable) retryNotificationId = unread.notificationId;
+        }
+    });
+    assert.equal(await selectNotification(unread, failedAfterRead.selection), false);
+    assert.deepEqual(failedAfterRead.actions, ['confirm']);
+    assert.deepEqual([currentNotification].filter(item => !item.read), []);
+    const retryNotification = findNotificationForRetry([currentNotification], retryNotificationId);
+    assert.equal(retryNotification, currentNotification);
+    const retryRun = recordSelection();
+    assert.ok(await selectNotification(retryNotification, retryRun.selection));
+    assert.deepEqual(retryRun.actions, ['check', 'confirm', 'check', 'open']);
+});
+
+test('shares pending rows across both entry points without cancelling the other entry owner', t => {
+    const dashboard = createNotificationSelectionOwner();
+    const drawer = createNotificationSelectionOwner();
+    const dashboardSnapshots = [];
+    const drawerSnapshots = [];
+    t.after(subscribeNotificationSelection(() => dashboardSnapshots.push(getNotificationSelectionSnapshot())));
+    t.after(subscribeNotificationSelection(() => drawerSnapshots.push(getNotificationSelectionSnapshot())));
+    t.after(() => {
+        cancelNotificationSelection(dashboard);
+        cancelNotificationSelection(drawer);
+    });
+    const first = beginNotificationSelection(dashboard, 501);
+    assert.equal(dashboardSnapshots.at(-1), drawerSnapshots.at(-1));
+    assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 501);
+    assert.equal(beginNotificationSelection(drawer, 501), null);
+    cancelNotificationSelection(drawer);
+    assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 501);
+
+    const latest = beginNotificationSelection(drawer, 505);
+    cancelNotificationSelection(dashboard);
+    reportNotificationSelection(first, '이전 알림 오류', true);
+    finishNotificationSelection(first);
+    assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 505);
+    reportNotificationSelection(latest, '새 알림 일시 실패', true);
+    finishNotificationSelection(latest);
+    assert.equal(dashboardSnapshots.at(-1), drawerSnapshots.at(-1));
+    assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, null);
+    assert.equal(getNotificationSelectionSnapshot().feedback.retryNotificationId, 505);
 });
 
 test('normalizes old team history without carrying over team-specific filters or detail IDs', () => {

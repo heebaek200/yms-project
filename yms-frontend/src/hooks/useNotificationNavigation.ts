@@ -1,19 +1,24 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, useNavigation } from 'react-router';
 import type { NotificationItem } from '../api/notifications/notifications';
 import { resolveNotificationDestination } from '../api/notifications/notificationTargets';
 import { useAuth } from '../contexts/AuthContext';
 import { createNotificationNavigationState, markNotificationNavigationSource } from '../navigation/notificationNavigationHistory';
+import {
+    beginNotificationSelection,
+    cancelNotificationSelection,
+    createNotificationSelectionOwner,
+    finishNotificationSelection,
+    getNotificationSelectionSnapshot,
+    isNotificationSelectionCurrent,
+    reportNotificationSelection,
+    subscribeNotificationSelection,
+    type NotificationSelectionOwner
+} from '../navigation/notificationSelectionStore';
 import { selectNotification } from '../navigation/selectNotification';
 import { confirmUnsavedChanges, navigateAfterConfirmation } from '../navigation/unsavedChangesGuard';
 import { useNotifications } from './useNotifications';
 import { useWorkspace } from './useWorkspace';
-
-type SelectionIntent = { notificationId: number; cancel: () => void };
-type NavigationFeedback = { pending?: true; message?: string };
-
-// 헤더와 대시보드에서 동시에 선택해도 한 탭에서 최신 선택만 후속 동작을 수행합니다.
-let activeSelection: SelectionIntent | null = null;
 
 /** 현재 계정, 제작팀과 화면에 속하는 알림 선택을 시작하고 취소합니다. */
 export function useNotificationNavigation() {
@@ -23,39 +28,45 @@ export function useNotificationNavigation() {
     const navigate = useNavigate();
     const location = useLocation();
     const navigation = useNavigation();
-    const ownedSelection = useRef<SelectionIntent | null>(null);
-    const [pendingNotificationId, setPendingNotificationId] = useState<number | null>(null);
-    const [feedback, setFeedback] = useState<NavigationFeedback>();
+    const ownerRef = useRef<NotificationSelectionOwner | null>(null);
+    if (ownerRef.current === null) {
+        ownerRef.current = createNotificationSelectionOwner();
+    }
+    const owner = ownerRef.current;
+    const selection = useSyncExternalStore(
+        subscribeNotificationSelection,
+        getNotificationSelectionSnapshot,
+        getNotificationSelectionSnapshot
+    );
 
     const cancel = useCallback(() => {
-        if (activeSelection === ownedSelection.current) activeSelection = null;
-        ownedSelection.current = null;
-        setPendingNotificationId(null);
-        setFeedback(undefined);
-    }, []);
+        cancelNotificationSelection(owner);
+    }, [owner]);
 
+    // 계정·제작팀·경로 변경이나 소유 진입점 unmount는 해당 요청만 취소합니다.
     useLayoutEffect(() => {
-        setPendingNotificationId(null);
-        setFeedback(undefined);
-        return () => {
-            if (activeSelection === ownedSelection.current) activeSelection = null;
-            ownedSelection.current = null;
-        };
-    }, [user?.userId, user?.email, currentWorkspace?.workspaceId, currentWorkspace?.myRole, location.key, navigation.location?.key]);
+        return () => cancelNotificationSelection(owner);
+    }, [
+        currentWorkspace?.myRole,
+        currentWorkspace?.workspaceId,
+        location.key,
+        navigation.location?.key,
+        owner,
+        user?.email,
+        user?.userId
+    ]);
 
     async function open(notification: NotificationItem) {
         const { notificationId } = notification;
-        if (!user || navigation.location || isReadingAll || updatingNotificationIds.has(notificationId)
-            || activeSelection?.notificationId === notificationId) return false;
+        if (!user || navigation.location || isReadingAll
+            || updatingNotificationIds.has(notificationId)) return false;
 
-        activeSelection?.cancel();
-        const intent = { notificationId, cancel };
-        activeSelection = intent;
-        ownedSelection.current = intent;
-        setPendingNotificationId(notificationId);
-        setFeedback({ pending: true });
-        const isCurrent = () => activeSelection === intent && ownedSelection.current === intent;
-        const report = (message: string) => setFeedback({ message });
+        const intent = beginNotificationSelection(owner, notificationId);
+        if (!intent) return false;
+        const isCurrent = () => isNotificationSelectionCurrent(intent);
+        const report = (message: string, retryable: boolean) => {
+            reportNotificationSelection(intent, message, retryable);
+        };
 
         try {
             return await selectNotification(notification, {
@@ -70,7 +81,7 @@ export function useNotificationNavigation() {
                         if (currentWorkspace) finishWorkspacePush = markNotificationNavigationSource(currentWorkspace.workspaceId);
                         if (!selectWorkspace(workspaceId)) {
                             finishWorkspacePush?.();
-                            report('이 제작팀에 접근할 수 없습니다.');
+                            report('이 제작팀에 접근할 수 없습니다.', true);
                             return false;
                         }
                     }
@@ -92,14 +103,14 @@ export function useNotificationNavigation() {
                 }
             });
         } finally {
-            if (isCurrent()) {
-                activeSelection = null;
-                ownedSelection.current = null;
-                setPendingNotificationId(null);
-                setFeedback(current => current?.pending ? undefined : current);
-            }
+            finishNotificationSelection(intent);
         }
     }
 
-    return { open, cancel, feedback, pendingNotificationId };
+    return {
+        open,
+        cancel,
+        feedback: selection.feedback,
+        pendingNotificationId: selection.pendingNotificationId
+    };
 }

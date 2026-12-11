@@ -149,15 +149,28 @@ function ProjectTasksPage() {
     const directTaskId = Number(searchParams.get('taskId')) || null;
     const requestedPage = Math.max(1, Number(searchParams.get('page')) || 1);
     const requestedDeletionState = searchParams.get('deletedState');
+
+    /** 확인을 마친 폼 폐기에서 입력값·비교 기준과 폼 전용 보조 상태를 함께 초기화합니다. */
+    const discardFormState = useCallback(() => {
+        setForm(null);
+        initialFormRef.current = null;
+        setFieldErrors({});
+        setDueDateConfirmationOpen(false);
+    }, []);
+
     const blocker = useBlocker(({ currentLocation, nextLocation }) => !isConfirmedNavigation() && !allowSuccessfulSaveNavigationRef.current && formDirty
         && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search));
 
     /** 앱 내부 Route 이동이 막히면 변경 폐기 여부를 한 번 확인하고 선택에 따라 진행하거나 유지합니다. */
     useEffect(() => {
         if (blocker.state !== 'blocked') return;
-        if (window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) blocker.proceed();
-        else blocker.reset();
-    }, [blocker]);
+        if (window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) {
+            discardFormState();
+            blocker.proceed();
+            return;
+        }
+        blocker.reset();
+    }, [blocker, discardFormState]);
 
     /** Header·제작팀 전환과 브라우저 새로고침에서도 같은 미저장 변경 보호 규칙을 적용합니다. */
     useEffect(() => {
@@ -318,8 +331,7 @@ function ProjectTasksPage() {
     /** 변경된 폼을 닫을 때만 폐기 확인을 표시하고 취소하면 입력을 그대로 유지합니다. */
     function closeForm() {
         if (formDirty && !window.confirm('저장하지 않은 변경사항이 있습니다. 입력 내용을 버릴까요?')) return;
-        setForm(null);
-        initialFormRef.current = null;
+        discardFormState();
     }
 
     /** 금액을 blur 시점에 입력용 문자열로 정규화하되 저장용 소수 자릿수는 노출하지 않습니다. */

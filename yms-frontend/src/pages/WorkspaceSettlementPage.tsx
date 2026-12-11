@@ -12,6 +12,7 @@ import SettlementCreateForm from '../components/settlements/SettlementCreateForm
 import { SettlementChanges, SettlementHistory, SettlementItems, SettlementStatusBadge, SettlementWorker } from '../components/settlements/SettlementDetails';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import { readSettlementId, readSettlementQuery } from '../routes/settlementQuery';
 import type { SettlementDetail, SettlementDraftRequest, SettlementRecalculation, SettlementSummary } from '../types/settlement';
 import { formatMoney } from '../utils/decimal';
@@ -43,6 +44,9 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const location = useLocation();
     const [params, setParams] = useSearchParams();
     const selectedId = readSettlementId(params, 'settlementId');
+    const notificationFocusKey = shouldFocusNotificationTarget(location.state)
+        ? location.key
+        : undefined;
     const listKey = useMemo(() => {
         const copy = new URLSearchParams(params);
         copy.delete('settlementId');
@@ -81,6 +85,12 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             detailHeading.current?.scrollIntoView({ block: 'start' });
         }
     }, [selectedId]);
+    // 같은 정산을 가리키는 새 알림 이력은 상세 상태를 유지한 채 제목 포커스만 복원합니다.
+    useEffect(() => {
+        if (!selectedId || !notificationFocusKey) return;
+        detailHeading.current?.focus({ preventScroll: true });
+        detailHeading.current?.scrollIntoView({ block: 'start' });
+    }, [notificationFocusKey, selectedId]);
     useEffect(() => {
         mounted.current = true;
         return () => { mounted.current = false; };

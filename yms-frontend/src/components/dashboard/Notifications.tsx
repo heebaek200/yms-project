@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
 import { useNotificationNavigation } from '../../hooks/useNotificationNavigation';
+import { findNotificationForRetry } from '../../navigation/selectNotification';
 import NotificationList from '../common/NotificationList';
 
 import './Notifications.css';
@@ -85,15 +86,13 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
         await notificationNavigation.open(notification);
     };
 
+    const isSelecting = notificationNavigation.pendingNotificationId !== null;
     const navigationError = notificationNavigation.feedback?.message;
-    const visibleError = navigationError
-        ?? (notificationNavigation.feedback?.pending ? null : errorMessage);
-    const retryNotification = navigationError && lastSelectedNotificationId !== null
-        ? notifications.find(notification => (
-            notification.notificationId === lastSelectedNotificationId
-            && !notification.read
-        ))
-        : undefined;
+    const visibleError = isSelecting ? null : navigationError ?? errorMessage;
+    const retryNotification = findNotificationForRetry(
+        notifications,
+        notificationNavigation.feedback?.retryNotificationId
+    );
 
     return (
         <div
@@ -102,7 +101,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
             tabIndex={-1}
             aria-label="현재 제작팀 알림 피드"
         >
-            {notificationNavigation.feedback?.pending && (
+            {isSelecting && (
                 <p className="dashboard-notification-feed__feedback" role="status">
                     알림 대상을 확인하는 중입니다.
                 </p>
