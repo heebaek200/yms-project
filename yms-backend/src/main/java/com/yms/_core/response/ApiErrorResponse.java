@@ -1,0 +1,18 @@
+package com.yms._core.response;
+
+import java.util.List;
+
+import com.yms._core.error.ApiErrorCode;
+
+/** REST 오류 코드와 필요한 경우 입력 필드별 실패 설명을 담는다. */
+public record ApiErrorResponse(boolean success, String errorCode, String message, List<FieldViolation> errors) {
+
+    /** 필드 관련 정보가 없는 오류 응답을 만든다. */
+    public static ApiErrorResponse of(ApiErrorCode code) {
+        return new ApiErrorResponse(false, code.name(), code.message(), null);
+    }
+
+    /** 허용된 입력값 정보와 실패 원인을 담는다. */
+    public record FieldViolation(String field, Object value, String reason) {
+    }
+}

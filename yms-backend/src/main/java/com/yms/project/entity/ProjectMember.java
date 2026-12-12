@@ -1,0 +1,105 @@
+package com.yms.project.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+
+/** 프로젝트의 참여자와 편집 권한입니다. */
+@Entity
+@Table(name = "project_members")
+public class ProjectMember {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "project_member_id", nullable = false)
+    private Long projectMemberId;
+
+    @Column(name = "project_id", nullable = false)
+    private Long projectId;
+
+    @Column(name = "workspace_member_id", nullable = false)
+    private Long workspaceMemberId;
+
+    @Column(name = "permission_level", nullable = false, length = 10)
+    private String permissionLevel;
+
+    @Column(name = "is_active", nullable = false)
+    private boolean isActive;
+
+    @Column(name = "joined_at", nullable = false, columnDefinition = "DATETIME")
+    private Instant joinedAt;
+
+    @Column(name = "left_at", columnDefinition = "DATETIME")
+    private Instant leftAt;
+
+    /** JPA가 저장된 상태를 복원할 때 사용합니다. */
+    protected ProjectMember() {
+    }
+
+    /**
+     * Project 참여자 ID 값을 반환합니다.
+     *
+     * @return Project 참여자 ID
+     */
+    public Long getProjectMemberId() {
+        return projectMemberId;
+    }
+
+    /**
+     * Project 값을 반환합니다.
+     *
+     * @return Project
+     */
+    public Long getProjectId() {
+        return projectId;
+    }
+
+    /**
+     * Workspace 멤버 값을 반환합니다.
+     *
+     * @return Workspace 멤버
+     */
+    public Long getWorkspaceMemberId() {
+        return workspaceMemberId;
+    }
+
+    /**
+     * EDIT / VIEW 값을 반환합니다.
+     *
+     * @return EDIT / VIEW
+     */
+    public String getPermissionLevel() {
+        return permissionLevel;
+    }
+
+    /**
+     * 현재 Project 참여 여부 값을 반환합니다.
+     *
+     * @return 현재 Project 참여 여부
+     */
+    public boolean isActive() {
+        return isActive;
+    }
+
+    /**
+     * Project 참여 시각 값을 반환합니다.
+     *
+     * @return Project 참여 시각
+     */
+    public Instant getJoinedAt() {
+        return joinedAt;
+    }
+
+    /**
+     * Project 제외 시각 값을 반환합니다.
+     *
+     * @return Project 제외 시각
+     */
+    public Instant getLeftAt() {
+        return leftAt;
+    }
+}

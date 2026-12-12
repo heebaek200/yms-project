@@ -1,0 +1,141 @@
+package com.yms.video.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+
+/** 영상 결과물의 대표 프로젝트 변경 이력입니다. */
+@Entity
+@Table(name = "video_content_primary_project_histories")
+public class VideoContentPrimaryProjectHistory {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "primary_project_history_id", nullable = false)
+    private Long primaryProjectHistoryId;
+
+    @Column(name = "video_content_id", nullable = false)
+    private Long videoContentId;
+
+    @Column(name = "from_project_id")
+    private Long fromProjectId;
+
+    @Column(name = "to_project_id", nullable = false)
+    private Long toProjectId;
+
+    @Column(name = "from_project_group_id")
+    private Long fromProjectGroupId;
+
+    @Column(name = "to_project_group_id")
+    private Long toProjectGroupId;
+
+    @Column(name = "change_reason_type", length = 40)
+    private String changeReasonType;
+
+    @Column(name = "change_reason", length = 255)
+    private String changeReason;
+
+    @Column(name = "changed_by_member_id", nullable = false)
+    private Long changedByMemberId;
+
+    @Column(name = "changed_at", nullable = false, columnDefinition = "DATETIME")
+    private Instant changedAt;
+
+    /** JPA가 저장된 상태를 복원할 때 사용합니다. */
+    protected VideoContentPrimaryProjectHistory() {
+    }
+
+    /**
+     * 대표 Project 변경 이력 ID 값을 반환합니다.
+     *
+     * @return 대표 Project 변경 이력 ID
+     */
+    public Long getPrimaryProjectHistoryId() {
+        return primaryProjectHistoryId;
+    }
+
+    /**
+     * 대상 영상 결과물 값을 반환합니다.
+     *
+     * @return 대상 영상 결과물
+     */
+    public Long getVideoContentId() {
+        return videoContentId;
+    }
+
+    /**
+     * 이전 대표 Project 값을 반환합니다.
+     *
+     * @return 이전 대표 Project
+     */
+    public Long getFromProjectId() {
+        return fromProjectId;
+    }
+
+    /**
+     * 새 대표 Project 값을 반환합니다.
+     *
+     * @return 새 대표 Project
+     */
+    public Long getToProjectId() {
+        return toProjectId;
+    }
+
+    /**
+     * 변경 당시 이전 ProjectGroup ID 스냅샷 값을 반환합니다.
+     *
+     * @return 변경 당시 이전 ProjectGroup ID 스냅샷
+     */
+    public Long getFromProjectGroupId() {
+        return fromProjectGroupId;
+    }
+
+    /**
+     * 변경 당시 새 ProjectGroup ID 스냅샷 값을 반환합니다.
+     *
+     * @return 변경 당시 새 ProjectGroup ID 스냅샷
+     */
+    public Long getToProjectGroupId() {
+        return toProjectGroupId;
+    }
+
+    /**
+     * 사용자 대표 변경 사유 값을 반환합니다.
+     *
+     * @return 사용자 대표 변경 사유
+     */
+    public String getChangeReasonType() {
+        return changeReasonType;
+    }
+
+    /**
+     * 변경 사유 값을 반환합니다.
+     *
+     * @return 변경 사유
+     */
+    public String getChangeReason() {
+        return changeReason;
+    }
+
+    /**
+     * 변경 사용자 값을 반환합니다.
+     *
+     * @return 변경 사용자
+     */
+    public Long getChangedByMemberId() {
+        return changedByMemberId;
+    }
+
+    /**
+     * 변경 시각 값을 반환합니다.
+     *
+     * @return 변경 시각
+     */
+    public Instant getChangedAt() {
+        return changedAt;
+    }
+}

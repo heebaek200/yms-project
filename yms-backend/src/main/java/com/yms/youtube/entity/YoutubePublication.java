@@ -1,0 +1,167 @@
+package com.yms.youtube.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import jakarta.persistence.Version;
+import java.time.Instant;
+
+/** 영상 결과물의 개별 YouTube 게시물입니다. */
+@Entity
+@Table(name = "youtube_publications")
+public class YoutubePublication {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "publication_id", nullable = false)
+    private Long publicationId;
+
+    @Column(name = "workspace_id", nullable = false)
+    private Long workspaceId;
+
+    @Column(name = "video_content_id", nullable = false)
+    private Long videoContentId;
+
+    @Column(name = "channel_id", nullable = false)
+    private Long channelId;
+
+    @Column(name = "youtube_video_id", nullable = false, length = 11)
+    private String youtubeVideoId;
+
+    @Column(name = "lifecycle_status", nullable = false, length = 20)
+    private String lifecycleStatus;
+
+    @Column(name = "current_channel_id", insertable = false, updatable = false)
+    private Long currentChannelId;
+
+    @Column(name = "removal_reason", length = 20)
+    private String removalReason;
+
+    @Column(name = "superseded_by_publication_id")
+    private Long supersededByPublicationId;
+
+    @Column(name = "published_at", columnDefinition = "DATETIME")
+    private Instant publishedAt;
+
+    @Version
+    @Column(name = "version", nullable = false)
+    private Long version;
+
+    @Column(name = "created_at", nullable = false, columnDefinition = "DATETIME")
+    private Instant createdAt;
+
+    /** JPA가 저장된 상태를 복원할 때 사용합니다. */
+    protected YoutubePublication() {
+    }
+
+    /**
+     * YouTube 게시물 ID 값을 반환합니다.
+     *
+     * @return YouTube 게시물 ID
+     */
+    public Long getPublicationId() {
+        return publicationId;
+    }
+
+    /**
+     * 소속 Workspace 값을 반환합니다.
+     *
+     * @return 소속 Workspace
+     */
+    public Long getWorkspaceId() {
+        return workspaceId;
+    }
+
+    /**
+     * 게시된 영상 결과물 값을 반환합니다.
+     *
+     * @return 게시된 영상 결과물
+     */
+    public Long getVideoContentId() {
+        return videoContentId;
+    }
+
+    /**
+     * 실제 게시 Channel 값을 반환합니다.
+     *
+     * @return 실제 게시 Channel
+     */
+    public Long getChannelId() {
+        return channelId;
+    }
+
+    /**
+     * 대소문자를 보존하는 YouTube Video ID 값을 반환합니다.
+     *
+     * @return 대소문자를 보존하는 YouTube Video ID
+     */
+    public String getYoutubeVideoId() {
+        return youtubeVideoId;
+    }
+
+    /**
+     * CURRENT / SUPERSEDED / REMOVED 값을 반환합니다.
+     *
+     * @return CURRENT / SUPERSEDED / REMOVED
+     */
+    public String getLifecycleStatus() {
+        return lifecycleStatus;
+    }
+
+    /**
+     * CASE WHEN lifecycle_status = 'CURRENT' THEN channel_id ELSE NULL END 값을 반환합니다.
+     *
+     * @return CASE WHEN lifecycle_status = 'CURRENT' THEN channel_id ELSE NULL END
+     */
+    public Long getCurrentChannelId() {
+        return currentChannelId;
+    }
+
+    /**
+     * REMOVED 사유 값을 반환합니다.
+     *
+     * @return REMOVED 사유
+     */
+    public String getRemovalReason() {
+        return removalReason;
+    }
+
+    /**
+     * 이 게시물을 대체한 새 게시물 값을 반환합니다.
+     *
+     * @return 이 게시물을 대체한 새 게시물
+     */
+    public Long getSupersededByPublicationId() {
+        return supersededByPublicationId;
+    }
+
+    /**
+     * 실제 게시 일시 값을 반환합니다.
+     *
+     * @return 실제 게시 일시
+     */
+    public Instant getPublishedAt() {
+        return publishedAt;
+    }
+
+    /**
+     * 낙관적 잠금 버전 값을 반환합니다.
+     *
+     * @return 낙관적 잠금 버전
+     */
+    public Long getVersion() {
+        return version;
+    }
+
+    /**
+     * 등록 시각 값을 반환합니다.
+     *
+     * @return 등록 시각
+     */
+    public Instant getCreatedAt() {
+        return createdAt;
+    }
+}

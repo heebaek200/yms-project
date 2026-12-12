@@ -1,0 +1,384 @@
+package com.yms;
+
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.WebSocket;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.CompletionStage;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+import com.yms._core.error.ApiErrorCode;
+import com.yms._core.error.ApiException;
+import com.yms._core.security.ResourceAccessGuard;
+import com.yms.auth.service.AuthRateLimitService;
+import com.yms.auth.service.AuthRateLimitService.AuthAttemptResult;
+import com.yms.auth.service.SessionGrant;
+import com.yms.auth.service.SessionIssuanceService;
+import com.yms.auth.service.SessionService;
+import com.yms.auth.service.SignupTokenService;
+import jakarta.persistence.EntityManagerFactory;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.init.ResourceDatabasePopulator;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.testcontainers.mysql.MySQLContainer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+
+@ActiveProfiles("test")
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(MysqlFoundationTest.Database.class)
+@Sql(scripts = "/db/fixtures/foundation.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
+@ExtendWith(OutputCaptureExtension.class)
+class MysqlFoundationTest {
+
+    @Autowired
+    private Flyway flyway;
+
+    @Autowired
+    private JdbcTemplate jdbc;
+
+    @Autowired
+    private EntityManagerFactory entityManagerFactory;
+
+    @Autowired
+    private SessionService sessions;
+
+    @Autowired
+    private SessionIssuanceService issuances;
+
+    @Autowired
+    private ResourceAccessGuard access;
+
+    @Autowired
+    private SignupTokenService signup;
+
+    @Autowired
+    private AuthRateLimitService limits;
+
+    @Autowired
+    private PlatformTransactionManager transactions;
+
+    @LocalServerPort
+    private int port;
+
+    @Test
+    void migrationCoversEntityMappingsAndCanRunAgain() {
+        assertThat(flyway.info().applied()).isNotEmpty();
+        assertThat(flyway.migrate().migrationsExecuted).isZero();
+        Integer tableCount = jdbc.queryForObject("""
+                SELECT COUNT(*)
+                  FROM information_schema.tables
+                 WHERE table_schema = DATABASE()
+                   AND table_type = 'BASE TABLE'
+                   AND table_name <> 'flyway_schema_history'
+                """, Integer.class);
+        assertThat(entityManagerFactory.getMetamodel().getEntities()).hasSize(tableCount);
+    }
+
+    @Test
+    void fixturesAreIsolatedFromMigrations() {
+        Integer members = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM workspace_members WHERE workspace_id = 201", Integer.class);
+        assertThat(members).isEqualTo(2);
+    }
+
+    @Test
+    void restrictsWorkspaceAndProjectAccessToTheirActiveMembers() {
+        assertThat(access.requireWorkspaceMembership(101L, 201L)).isEqualTo("OWNER");
+        assertThat(access.requireWorkspaceMembership(102L, 201L)).isEqualTo("MEMBER");
+        access.requireProjectRead(102L, 501L);
+        assertThat(access.requireChatParticipation(102L, 501L)).isEqualTo(201L);
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> access.requireWorkspaceMembership(103L, 201L))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.FORBIDDEN_WORKSPACE_ACCESS));
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> access.requireProjectRead(103L, 501L))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.PROJECT_NOT_FOUND));
+    }
+
+    @Test
+    void reissuedSignupLinksRemainUsableUntilConsumptionButExpiredLinksFail() {
+        String email = "signup-reissue@example.test";
+        String first = signup.issueEmail(email);
+        String reissued = signup.issueEmail(email);
+        assertThat(first).isNotEqualTo(reissued);
+        assertThat(signup.require(first, null).normalizedEmail()).isEqualTo(email);
+        assertThat(signup.require(reissued, null).normalizedEmail()).isEqualTo(email);
+
+        new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            assertThat(signup.lock(reissued, null).normalizedEmail()).isEqualTo(email);
+            signup.consumeAddress(email);
+        });
+        assertInvalidSignupLink(first);
+        assertInvalidSignupLink(reissued);
+
+        String expiredEmail = "signup-expired@example.test";
+        String expired = signup.issueEmail(expiredEmail);
+        jdbc.update("""
+                UPDATE signup_tokens
+                   SET created_at = TIMESTAMPADD(SECOND, -1801, CURRENT_TIMESTAMP)
+                     , expires_at = TIMESTAMPADD(SECOND, -1, CURRENT_TIMESTAMP)
+                 WHERE email = ?
+                """, expiredEmail);
+        assertInvalidSignupLink(expired);
+    }
+
+    @Test
+    void limitsResendsAndPersistsCredentialFailuresEvenAfterASuccess() {
+        InetAddress source = InetAddress.getLoopbackAddress();
+        TransactionTemplate transaction = new TransactionTemplate(transactions);
+        String email = "signup-limit@example.test";
+        transaction.executeWithoutResult(status -> limits.reserveSignupMail(email, source));
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> transaction.executeWithoutResult(status -> limits.reserveSignupMail(email, source)))
+                .satisfies(error -> {
+                    assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_RATE_LIMITED);
+                    assertThat(error.retryAfterSeconds()).isBetween(1L, 60L);
+                });
+
+        for (int failure = 0; failure < 4; failure++) {
+            assertInvalidCredential(email, source);
+        }
+        assertThat(limits.evaluateLogin(email, source, () -> AuthAttemptResult.accepted("ok"))).isEqualTo("ok");
+        assertInvalidCredential(email, source);
+        AtomicBoolean evaluated = new AtomicBoolean(false);
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> limits.evaluateLogin(email, source, () -> {
+                    evaluated.set(true);
+                    return AuthAttemptResult.accepted("unreachable");
+                }))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_RATE_LIMITED));
+        assertThat(evaluated).isFalse();
+    }
+
+    private void assertInvalidSignupLink(String link) {
+        assertThatExceptionOfType(ApiException.class).isThrownBy(() -> signup.require(link, null))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.INVALID_SIGNUP_TOKEN));
+    }
+
+    private void assertInvalidCredential(String email, InetAddress source) {
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> limits.evaluateLogin(email, source, AuthAttemptResult::rejected))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.INVALID_CREDENTIALS));
+    }
+
+    @Test
+    void localSeedCanRunTwiceWithoutDuplicatingRows() {
+        ResourceDatabasePopulator localSeed = new ResourceDatabasePopulator(
+                new ClassPathResource("db/seed/local.sql"));
+        localSeed.setSqlScriptEncoding("UTF-8");
+        localSeed.execute(jdbc.getDataSource());
+        Long firstCount = jdbc.queryForObject("SELECT COUNT(*) FROM users", Long.class);
+        localSeed.execute(jdbc.getDataSource());
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM users", Long.class)).isEqualTo(firstCount);
+    }
+
+    @Test
+    void readinessIncludesDatabaseAndSecurityProtectsApi() throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<String> readiness = get(client, "/actuator/health/readiness");
+            assertThat(readiness.statusCode()).isEqualTo(200);
+            assertThat(readiness.body()).contains("\"status\":\"UP\"");
+
+            HttpResponse<String> anonymous = get(client, "/api/workspaces");
+            assertThat(anonymous.statusCode()).isEqualTo(401);
+            assertThat(anonymous.body()).contains("\"errorCode\":\"UNAUTHORIZED_SESSION\"");
+        }
+    }
+
+    @Test
+    void sessionResolutionHandlesBothCommitOrdersAndPreservesOtherSessions() {
+        String cancelled = issuances.prepare(InetAddress.getLoopbackAddress());
+        issuances.resolve(cancelled, null);
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> sessions.issue(cancelled, null, 101L, "EMAIL_PASSWORD"))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_SESSION_CHANGED));
+
+        String first = issuances.prepare(InetAddress.getLoopbackAddress());
+        SessionGrant older = sessions.issue(first, null, 101L, "EMAIL_PASSWORD");
+        SessionGrant current = issueFor(102L);
+        issuances.resolve(first, current.browserCookie());
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> sessions.restore(older.browserCookie(), older.sessionContext()))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.UNAUTHORIZED_SESSION));
+        assertThat(sessions.restore(current.browserCookie(), current.sessionContext()).userId()).isEqualTo(102L);
+    }
+
+    @Test
+    void staleLogoutCannotAffectTheNewSessionAndItsRevokedCookieAllowsLogin() {
+        SessionGrant stale = issueFor(101L);
+        SessionGrant current = issueFor(102L);
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> sessions.logout(current.browserCookie(), stale.sessionContext()))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_SESSION_CHANGED));
+        assertThat(sessions.restore(current.browserCookie(), current.sessionContext()).userId()).isEqualTo(102L);
+
+        sessions.logout(current.browserCookie(), current.sessionContext());
+        sessions.logout(current.browserCookie(), current.sessionContext());
+        SessionGrant replacement = sessions.issue(
+                issuances.prepare(InetAddress.getLoopbackAddress()), current.browserCookie(),
+                101L, "EMAIL_PASSWORD");
+        assertThat(replacement.userId()).isEqualTo(101L);
+    }
+
+    @Test
+    void enforcesCurrentPolicyBeforeProtectedRoutesAndReturnsCommonNotFound() throws Exception {
+        SessionGrant outsider = issueFor(103L);
+        jdbc.update("INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)"
+                + " VALUES (103, 'older-v1', CURRENT_TIMESTAMP(3))");
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<String> required = authenticatedGet(client, "/api/spear-probe", outsider);
+            assertThat(required.statusCode()).isEqualTo(403);
+            assertThat(required.body()).contains("\"errorCode\":\"POLICY_CONSENT_REQUIRED\"");
+
+            jdbc.update("INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)"
+                    + " VALUES (103, 'test-v1', CURRENT_TIMESTAMP(3))");
+            assertThat(authenticatedGet(client, "/api/spear-probe", outsider).statusCode()).isEqualTo(200);
+            HttpResponse<String> missing = authenticatedGet(client, "/api/spear-no-such-route", outsider);
+            assertThat(missing.statusCode()).isEqualTo(404);
+            assertThat(missing.body()).contains("\"errorCode\":\"RESOURCE_NOT_FOUND\"");
+        }
+    }
+
+    @Test
+    void stompRequiresConsentAndConfirmsTheControlSubscription(CapturedOutput output) throws Exception {
+        SessionGrant withoutConsent = issueFor(101L);
+        SessionGrant withConsent = issueFor(102L);
+        jdbc.update("INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)"
+                + " VALUES (102, 'test-v1', CURRENT_TIMESTAMP(3))");
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            StompFrames deniedFrames = new StompFrames();
+            WebSocket denied = webSocket(client, deniedFrames);
+            try {
+                connect(denied, withoutConsent);
+                assertThat(deniedFrames.next()).startsWith("ERROR").contains("POLICY_CONSENT_REQUIRED");
+            } finally {
+                denied.abort();
+            }
+
+            StompFrames acceptedFrames = new StompFrames();
+            WebSocket accepted = webSocket(client, acceptedFrames);
+            try {
+                connect(accepted, withConsent);
+                assertThat(acceptedFrames.next()).startsWith("CONNECTED");
+                String subscriptionId = "739d06bc-46aa-4018-92e5-d071167aadfe";
+                accepted.sendText("SUBSCRIBE\nid:" + subscriptionId + "\ndestination:/user/queue/subscription-status\n\n\0", true)
+                        .get(5, TimeUnit.SECONDS);
+                assertThat(acceptedFrames.next()).startsWith("MESSAGE").contains("READY", subscriptionId);
+            } finally {
+                accepted.abort();
+            }
+        }
+        assertThat(output.getAll()).doesNotContain(withoutConsent.accessToken(), withConsent.accessToken());
+    }
+
+    private SessionGrant issueFor(long userId) {
+        return sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()), null, userId, "EMAIL_PASSWORD");
+    }
+
+    private HttpResponse<String> get(HttpClient client, String path) throws Exception {
+        return client.send(request(path).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> authenticatedGet(HttpClient client, String path, SessionGrant session)
+            throws Exception {
+        HttpRequest request = request(path).header("Authorization", "Bearer " + session.accessToken()).build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpRequest.Builder request(String path) {
+        return HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path)).timeout(Duration.ofSeconds(10));
+    }
+
+    private WebSocket webSocket(HttpClient client, StompFrames listener) throws Exception {
+        return client.newWebSocketBuilder().header("Origin", "http://localhost:5173").subprotocols("v12.stomp")
+                .buildAsync(URI.create("ws://127.0.0.1:" + port + "/ws"), listener).get(5, TimeUnit.SECONDS);
+    }
+
+    private static void connect(WebSocket socket, SessionGrant grant) throws Exception {
+        socket.sendText("CONNECT\naccept-version:1.2\nhost:localhost\nheart-beat:0,0\nAuthorization:Bearer "
+                + grant.accessToken() + "\n\n\0", true).get(5, TimeUnit.SECONDS);
+    }
+
+    private static final class StompFrames implements WebSocket.Listener {
+        private final BlockingQueue<String> received = new LinkedBlockingQueue<>();
+        private final StringBuilder pending = new StringBuilder();
+
+        @Override
+        public CompletionStage<?> onText(WebSocket socket, CharSequence data, boolean last) {
+            accept(data);
+            socket.request(1);
+            return null;
+        }
+
+        @Override
+        public CompletionStage<?> onBinary(WebSocket socket, ByteBuffer data, boolean last) {
+            accept(StandardCharsets.UTF_8.decode(data));
+            socket.request(1);
+            return null;
+        }
+
+        private void accept(CharSequence data) {
+            pending.append(data);
+            for (int delimiter = pending.indexOf("\0"); delimiter >= 0; delimiter = pending.indexOf("\0")) {
+                received.add(pending.substring(0, delimiter).stripLeading());
+                pending.delete(0, delimiter + 1);
+            }
+        }
+
+        String next() throws InterruptedException {
+            return received.poll(10, TimeUnit.SECONDS);
+        }
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class Database {
+
+        @Bean
+        @ServiceConnection
+        MySQLContainer mysql() {
+            return new MySQLContainer("mysql:8.4").withDatabaseName("yms_test");
+        }
+
+        @Bean
+        ProbeController spearProbe() {
+            return new ProbeController();
+        }
+    }
+
+    @RestController
+    static class ProbeController {
+
+        @GetMapping("/api/spear-probe")
+        String probe() {
+            return "working";
+        }
+    }
+}

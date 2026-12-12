@@ -1,0 +1,141 @@
+package com.yms.youtube.entity;
+
+import jakarta.persistence.Column;
+import jakarta.persistence.Entity;
+import jakarta.persistence.GeneratedValue;
+import jakarta.persistence.GenerationType;
+import jakarta.persistence.Id;
+import jakarta.persistence.Table;
+import java.time.Instant;
+
+/** YouTube 게시물의 생명주기 변경 이력입니다. */
+@Entity
+@Table(name = "youtube_publication_status_histories")
+public class YoutubePublicationStatusHistory {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @Column(name = "publication_status_history_id", nullable = false)
+    private Long publicationStatusHistoryId;
+
+    @Column(name = "publication_id", nullable = false)
+    private Long publicationId;
+
+    @Column(name = "from_status", length = 20)
+    private String fromStatus;
+
+    @Column(name = "to_status", nullable = false, length = 20)
+    private String toStatus;
+
+    @Column(name = "from_removal_reason", length = 20)
+    private String fromRemovalReason;
+
+    @Column(name = "to_removal_reason", length = 20)
+    private String toRemovalReason;
+
+    @Column(name = "related_publication_id")
+    private Long relatedPublicationId;
+
+    @Column(name = "change_reason", length = 255)
+    private String changeReason;
+
+    @Column(name = "changed_by_member_id", nullable = false)
+    private Long changedByMemberId;
+
+    @Column(name = "changed_at", nullable = false, columnDefinition = "DATETIME")
+    private Instant changedAt;
+
+    /** JPA가 저장된 상태를 복원할 때 사용합니다. */
+    protected YoutubePublicationStatusHistory() {
+    }
+
+    /**
+     * 게시물 상태 변경 이력 ID 값을 반환합니다.
+     *
+     * @return 게시물 상태 변경 이력 ID
+     */
+    public Long getPublicationStatusHistoryId() {
+        return publicationStatusHistoryId;
+    }
+
+    /**
+     * 대상 게시물 값을 반환합니다.
+     *
+     * @return 대상 게시물
+     */
+    public Long getPublicationId() {
+        return publicationId;
+    }
+
+    /**
+     * 이전 상태 값을 반환합니다.
+     *
+     * @return 이전 상태
+     */
+    public String getFromStatus() {
+        return fromStatus;
+    }
+
+    /**
+     * 변경 상태 값을 반환합니다.
+     *
+     * @return 변경 상태
+     */
+    public String getToStatus() {
+        return toStatus;
+    }
+
+    /**
+     * 변경 전 REMOVED 사유 값을 반환합니다.
+     *
+     * @return 변경 전 REMOVED 사유
+     */
+    public String getFromRemovalReason() {
+        return fromRemovalReason;
+    }
+
+    /**
+     * 변경 후 REMOVED 사유 값을 반환합니다.
+     *
+     * @return 변경 후 REMOVED 사유
+     */
+    public String getToRemovalReason() {
+        return toRemovalReason;
+    }
+
+    /**
+     * 대체 또는 복원에 관련된 게시물 값을 반환합니다.
+     *
+     * @return 대체 또는 복원에 관련된 게시물
+     */
+    public Long getRelatedPublicationId() {
+        return relatedPublicationId;
+    }
+
+    /**
+     * 사용자 입력 또는 시스템 기록 사유 값을 반환합니다.
+     *
+     * @return 사용자 입력 또는 시스템 기록 사유
+     */
+    public String getChangeReason() {
+        return changeReason;
+    }
+
+    /**
+     * 변경 사용자 값을 반환합니다.
+     *
+     * @return 변경 사용자
+     */
+    public Long getChangedByMemberId() {
+        return changedByMemberId;
+    }
+
+    /**
+     * 변경 시각 값을 반환합니다.
+     *
+     * @return 변경 시각
+     */
+    public Instant getChangedAt() {
+        return changedAt;
+    }
+}
