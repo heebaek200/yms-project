@@ -133,6 +133,7 @@ errors가 없는 경우 null을 반환합니다.
 | 404 Not Found | 존재하지 않거나 접근 범위에서 찾을 수 없는 리소스 |
 | 409 Conflict | 중복, 현재 상태 충돌, 잘못된 상태 전이 |
 | 429 Too Many Requests | 요청 횟수 제한 초과 |
+| 500 Internal Server Error | 처리되지 않은 API 오류. 공통 오류 응답의 `errorCode`는 `INTERNAL_SERVER_ERROR`, `errors`는 null |
 | 502 Bad Gateway | 외부 API 응답 오류 |
 | 503 Service Unavailable | 외부 API 또는 서비스 일시 장애 |
 

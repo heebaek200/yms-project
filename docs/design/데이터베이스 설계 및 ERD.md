@@ -280,8 +280,9 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | expires_at | DATETIME | NOT NULL | 발급 승인 만료 시각 |
 | finalized_at | DATETIME | NULL | 세션 발급, 세션 없는 종료 또는 정리 시각 |
 | auth_session_id | BIGINT | NULL, UNIQUE, FK → auth_sessions, ON DELETE SET NULL | 발급 결과에 연결된 세션 |
+| session_link_valid | TINYINT | VIRTUAL INVISIBLE 생성 컬럼 | `auth_session_id IS NULL OR finalized_at IS NOT NULL` |
 
-`expires_at`과 `created_at`에 정리용 인덱스를 둡니다. `expires_at`은 준비 시각에서 2분 후이며 새 발급에 적용합니다. 정리 요청은 만료 시각이 지난 시도에도 적용합니다. 세션이 없는 발급 시도는 `expires_at`이 지나면, 세션이 연결된 시도는 `created_at`에서 9시간이 지나면 제거합니다. `auth_session_id`가 있으면 `finalized_at`이 필수입니다(CHECK). 동일 시도의 발급·정리는 이 행에 쓰기 잠금을 획득한 뒤 판정합니다.
+`expires_at`과 `created_at`에 정리용 인덱스를 둡니다. `expires_at`은 준비 시각에서 2분 후이며 새 발급에 적용합니다. 정리 요청은 만료 시각이 지난 시도에도 적용합니다. 세션이 없는 발급 시도는 `expires_at`이 지나면, 세션이 연결된 시도는 `created_at`에서 9시간이 지나면 제거합니다. `auth_session_id`가 있으면 `finalized_at`이 필수입니다. `CHECK (session_link_valid = 1)`로 검증합니다. 동일 시도의 발급·정리는 이 행에 쓰기 잠금을 획득한 뒤 판정합니다.
 
 ## 4.5. auth_access_tokens
 
@@ -690,6 +691,7 @@ Workspace별 확장 가능한 작업 종류입니다.
 | task_type_id | BIGINT | PK | 작업 종류 ID |
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
 | name | VARCHAR(100) | NOT NULL | 가편집, 종합 편집, 자막, 썸네일 등 |
+| name_key | VARCHAR(100) COLLATE utf8mb4_0900_bin | NOT NULL, VIRTUAL INVISIBLE 생성 컬럼 | 이름의 양끝 공백을 제거하고 영문 `A`–`Z`만 소문자로 바꾼 중복 비교 키 |
 | is_active | BOOLEAN | NOT NULL | 신규 작업에서 선택 가능 여부 |
 | created_by | BIGINT | NULL | 등록 사용자 |
 | created_at | DATETIME | NOT NULL | 등록 시각 |
@@ -698,8 +700,7 @@ Workspace별 확장 가능한 작업 종류입니다.
 
 제약:
 
-- `UNIQUE(workspace_id, name)`
-- 애플리케이션에서는 이름의 앞뒤 공백을 제거하고 영문 대소문자를 구분하지 않은 값으로 중복을 검증합니다.
+- `UNIQUE(workspace_id, name_key)`
 - 같은 이름의 비활성 작업 종류가 있으면 새 행을 생성하지 않고 기존 행의 재활성화를 안내합니다.
 - 기본 제공 작업 종류도 사용자 정의 작업 종류와 동일하게 이름 수정, 비활성화와 재활성화가 가능합니다.
 - `project_tasks`에서 참조하지 않는 작업 종류만 물리 삭제할 수 있습니다.
@@ -1089,7 +1090,7 @@ YouTubePublication별 마지막 성공 공개 지표와 마지막 동기화 시�
 - `user_roles(user_id, role_name)`
 - `workspace_members(workspace_id, user_id)`
 - `channels(workspace_id, youtube_channel_id)`
-- `task_types(workspace_id, name)`
+- `task_types(workspace_id, name_key)`
 - `project_video_contents(project_id, video_content_id)`
 - `youtube_publications(workspace_id, youtube_video_id)`
 - `youtube_publications(video_content_id, current_channel_id)`

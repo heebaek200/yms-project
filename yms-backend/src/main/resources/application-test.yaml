@@ -1,0 +1,4 @@
+yms:
+  web-origin: http://localhost:5173
+  policy-version: test-v1
+AUTH_RATE_LIMIT_HMAC_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=

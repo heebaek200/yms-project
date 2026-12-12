@@ -1,0 +1,12 @@
+server:
+  address: 127.0.0.1
+  port: 8081
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/yms_local}
+    username: ${SPRING_DATASOURCE_USERNAME:yms_local}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+yms:
+  web-origin: ${YMS_WEB_ORIGIN:http://localhost:5173}
+  policy-version: ${YMS_POLICY_VERSION:local-v1}
+  local-seed-enabled: ${YMS_LOCAL_SEED_ENABLED:false}

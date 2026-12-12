@@ -1,0 +1,52 @@
+package com.yms._core.error;
+
+import org.springframework.http.HttpStatus;
+
+/** REST와 STOMP가 사용하는 공통 오류의 상태와 사용자 안내 문구를 정의한다. */
+public enum ApiErrorCode {
+    INVALID_INPUT_VALUE(HttpStatus.BAD_REQUEST, "입력값 검증에 실패했습니다."),
+    INVALID_GOOGLE_RESULT(HttpStatus.BAD_REQUEST, "Google 인증을 다시 시작해 주세요."),
+    INVALID_SIGNUP_TOKEN(HttpStatus.BAD_REQUEST, "유효한 가입 확인 링크가 아닙니다."),
+    INVALID_CREDENTIALS(HttpStatus.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다."),
+    UNAUTHORIZED_SESSION(HttpStatus.UNAUTHORIZED, "다시 로그인해 주세요."),
+    INVALID_AUTH_ORIGIN(HttpStatus.FORBIDDEN, "허용되지 않은 인증 요청 출처입니다."),
+    POLICY_CONSENT_REQUIRED(HttpStatus.FORBIDDEN, "현재 이용약관과 개인정보 처리방침에 동의해 주세요."),
+    FORBIDDEN_WORKSPACE_ACCESS(HttpStatus.FORBIDDEN, "제작팀에 접근할 수 없습니다."),
+    FORBIDDEN_WORKSPACE_ADMIN(HttpStatus.FORBIDDEN, "제작팀을 관리할 권한이 없습니다."),
+    FORBIDDEN_PROJECT_ACCESS(HttpStatus.FORBIDDEN, "프로젝트에 접근할 수 없습니다."),
+    INSUFFICIENT_PROJECT_PERMISSIONS(HttpStatus.FORBIDDEN, "프로젝트를 수정할 권한이 없습니다."),
+    FORBIDDEN_CHAT_ACCESS(HttpStatus.FORBIDDEN, "채팅방에 접근할 수 없습니다."),
+    RESOURCE_NOT_FOUND(HttpStatus.NOT_FOUND, "요청한 리소스를 찾을 수 없습니다."),
+    PROJECT_NOT_FOUND(HttpStatus.NOT_FOUND, "프로젝트를 찾을 수 없습니다."),
+    METHOD_NOT_ALLOWED(HttpStatus.METHOD_NOT_ALLOWED, "지원하지 않는 요청 방법입니다."),
+    UNSUPPORTED_MEDIA_TYPE(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "지원하지 않는 요청 형식입니다."),
+    AUTH_SESSION_CHANGED(HttpStatus.CONFLICT, "인증 상태가 바뀌었습니다. 다시 시도해 주세요."),
+    POLICY_VERSION_CHANGED(HttpStatus.CONFLICT, "이용약관 또는 개인정보 처리방침의 최신 버전을 확인해 주세요."),
+    GOOGLE_LINK_REQUIRED(HttpStatus.CONFLICT, "기존 계정으로 로그인한 뒤 Google 계정을 연결해 주세요."),
+    GOOGLE_SIGNUP_CONFLICT(HttpStatus.CONFLICT, "Google 가입을 다시 시작해 주세요."),
+    AUTH_RATE_LIMITED(HttpStatus.TOO_MANY_REQUESTS, "잠시 후 다시 시도해 주세요."),
+    SERVICE_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "현재 요청을 처리할 수 없습니다."),
+    YOUTUBE_VIDEO_NOT_FOUND(HttpStatus.NOT_FOUND, "공개 YouTube 영상을 찾을 수 없습니다."),
+    YOUTUBE_API_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "현재 YouTube API에 연결할 수 없습니다."),
+    YOUTUBE_QUOTA_EXCEEDED(HttpStatus.SERVICE_UNAVAILABLE, "YouTube API 요청 할당량을 초과했습니다."),
+    YOUTUBE_UPSTREAM_ERROR(HttpStatus.BAD_GATEWAY, "YouTube API 응답을 확인할 수 없습니다."),
+    INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "요청을 처리할 수 없습니다.");
+
+    private final HttpStatus status;
+    private final String message;
+
+    ApiErrorCode(HttpStatus status, String message) {
+        this.status = status;
+        this.message = message;
+    }
+
+    /** 이 오류를 사용하는 HTTP 응답의 상태 코드를 반환한다. */
+    public HttpStatus status() {
+        return status;
+    }
+
+    /** 외부 응답에 사용할 수 있는 사용자 안내를 반환한다. */
+    public String message() {
+        return message;
+    }
+}
