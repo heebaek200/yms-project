@@ -6,10 +6,12 @@ import com.yms.auth.service.OpaqueTokens;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest;
 import org.springframework.stereotype.Service;
@@ -21,16 +23,27 @@ import org.springframework.transaction.annotation.Transactional;
 public class GoogleOAuthAttemptService {
 
     private static final Duration LIFETIME = Duration.ofMinutes(10);
+    private static final int MAX_ACTIVE_ATTEMPTS = 1_024;
 
     // The deployment runs one backend instance. Restarting it expires in-flight OAuth attempts.
-    private final Map<String, Attempt> attempts = new ConcurrentHashMap<>();
+    private final Map<String, Attempt> attempts = new HashMap<>();
     private final GoogleOidcClient oidc;
     private final Clock clock;
+    private final int maxActiveAttempts;
 
     /** Creates the browser-bound attempt store and receives the provider adapter. */
+    @Autowired
     public GoogleOAuthAttemptService(GoogleOidcClient oidc, Clock clock) {
+        this(oidc, clock, MAX_ACTIVE_ATTEMPTS);
+    }
+
+    GoogleOAuthAttemptService(GoogleOidcClient oidc, Clock clock, int maxActiveAttempts) {
+        if (maxActiveAttempts < 1) {
+            throw new IllegalArgumentException("OAuth attempt capacity must be positive");
+        }
         this.oidc = oidc;
         this.clock = clock;
+        this.maxActiveAttempts = maxActiveAttempts;
     }
 
     /** Prepares an anonymous login attempt for the authentication revision observed by the browser. */
@@ -44,8 +57,18 @@ public class GoogleOAuthAttemptService {
         return start(null, userId, Objects.requireNonNull(sessionContext));
     }
 
-    /** Consumes the callback state once, returning a link result or staging the verified identity for login. */
-    public CallbackResult acceptCallback(String browserCookie, String state, String code, String error) {
+    /**
+     * Consumes one callback state and stages the login identity only when the account can proceed.
+     *
+     * @param browserCookie private OAuth attempt cookie
+     * @param state provider redirect state
+     * @param code authorization code on success
+     * @param error provider error on failure
+     * @param classifyLogin account disposition for a verified anonymous login result
+     * @return the link, login or failure outcome for a browser redirect
+     */
+    public CallbackResult acceptCallback(String browserCookie, String state, String code, String error,
+            Function<GoogleIdentity, LoginDisposition> classifyLogin) {
         Attempt attempt = find(browserCookie);
         if (state == null || state.isBlank() || (code == null) == (error == null)
                 || (code != null && code.isBlank()) || (error != null && error.isBlank())) {
@@ -58,17 +81,45 @@ public class GoogleOAuthAttemptService {
             }
             attempt.callbackUsed = true;
         }
+
+        boolean keepForCompletion = false;
+        try {
+            CallbackResult result = resolveCallback(attempt, state, code, error, classifyLogin);
+            keepForCompletion = result instanceof LoginReady;
+            return result;
+        } finally {
+            if (!keepForCompletion) {
+                remove(attempt);
+            }
+        }
+    }
+
+    private CallbackResult resolveCallback(Attempt attempt, String state, String code, String error,
+            Function<GoogleIdentity, LoginDisposition> classifyLogin) {
         if (error != null) {
             return new Cancelled(attempt.linkedUserId != null, "access_denied".equals(error));
         }
-        GoogleIdentity identity = oidc.authenticate(attempt.request, code, state);
+        GoogleIdentity identity;
+        try {
+            identity = oidc.authenticate(attempt.request, code, state);
+        } catch (ApiException failure) {
+            return new Cancelled(attempt.linkedUserId != null, false);
+        }
         synchronized (attempt) {
-            requireLive(attempt);
+            if (!attempt.expiresAt.isAfter(clock.instant())) {
+                return new Cancelled(attempt.linkedUserId != null, false);
+            }
             if (attempt.linkedUserId != null) {
                 return new LinkReady(attempt.linkedUserId, attempt.linkSessionContext, identity);
             }
-            attempt.identity = identity;
-            return new LoginReady();
+            return switch (classifyLogin.apply(identity)) {
+                case COMPLETE -> {
+                    attempt.identity = identity;
+                    yield new LoginReady();
+                }
+                case LINK_REQUIRED -> new LinkRequired();
+                case INVALID -> new Cancelled(false, false);
+            };
         }
     }
 
@@ -94,6 +145,7 @@ public class GoogleOAuthAttemptService {
             }
             T result = operation.apply(attempt.identity);
             attempt.identity = null;
+            remove(attempt);
             return result;
         }
     }
@@ -101,18 +153,42 @@ public class GoogleOAuthAttemptService {
     /** Removes expired OAuth attempts and their identity results. */
     @Scheduled(initialDelay = 60_000, fixedDelay = 60_000)
     public void expireAttempts() {
-        Instant now = clock.instant();
-        attempts.entrySet().removeIf(entry -> !entry.getValue().expiresAt.isAfter(now));
+        synchronized (attempts) {
+            removeExpired(clock.instant());
+        }
     }
 
     private StartedAttempt start(String revision, Long linkedUserId, String linkSessionContext) {
-        String id = OpaqueTokens.encode(OpaqueTokens.randomBytes(16));
-        byte[] browserCookie = OpaqueTokens.randomBytes(32);
-        OAuth2AuthorizationRequest request = oidc.createRequest(OpaqueTokens.encode(OpaqueTokens.randomBytes(32)));
-        Instant expiration = clock.instant().plus(LIFETIME);
-        attempts.put(OpaqueTokens.encode(OpaqueTokens.hash(browserCookie)),
-                new Attempt(id, request, expiration, revision, linkedUserId, linkSessionContext));
-        return new StartedAttempt(id, OpaqueTokens.encode(browserCookie), request.getAuthorizationRequestUri(), expiration);
+        // Admission and insertion share a lock so concurrent starts cannot exceed the store cap.
+        synchronized (attempts) {
+            Instant now = clock.instant();
+            if (attempts.size() == maxActiveAttempts) {
+                removeExpired(now);
+                if (attempts.size() == maxActiveAttempts) {
+                    Instant earliestExpiration = attempts.values().stream().map(attempt -> attempt.expiresAt)
+                            .min(Comparator.naturalOrder()).orElseThrow();
+                    throw new ApiException(ApiErrorCode.AUTH_RATE_LIMITED, Duration.between(now, earliestExpiration));
+                }
+            }
+            String id = OpaqueTokens.encode(OpaqueTokens.randomBytes(16));
+            byte[] browserCookie = OpaqueTokens.randomBytes(32);
+            String key = OpaqueTokens.encode(OpaqueTokens.hash(browserCookie));
+            OAuth2AuthorizationRequest request = oidc.createRequest(OpaqueTokens.encode(OpaqueTokens.randomBytes(32)));
+            Instant expiration = now.plus(LIFETIME);
+            attempts.put(key, new Attempt(key, id, request, expiration, revision, linkedUserId, linkSessionContext));
+            return new StartedAttempt(id, OpaqueTokens.encode(browserCookie), request.getAuthorizationRequestUri(),
+                    expiration);
+        }
+    }
+
+    private void removeExpired(Instant now) {
+        attempts.values().removeIf(attempt -> !attempt.expiresAt.isAfter(now));
+    }
+
+    private void remove(Attempt attempt) {
+        synchronized (attempts) {
+            attempts.remove(attempt.key, attempt);
+        }
     }
 
     private Attempt find(String browserCookie) {
@@ -120,7 +196,11 @@ public class GoogleOAuthAttemptService {
         if (decoded == null) {
             throw new ApiException(ApiErrorCode.INVALID_GOOGLE_RESULT);
         }
-        Attempt attempt = attempts.get(OpaqueTokens.encode(OpaqueTokens.hash(decoded)));
+        String key = OpaqueTokens.encode(OpaqueTokens.hash(decoded));
+        Attempt attempt;
+        synchronized (attempts) {
+            attempt = attempts.get(key);
+        }
         if (attempt == null) {
             throw new ApiException(ApiErrorCode.INVALID_GOOGLE_RESULT);
         }
@@ -149,11 +229,22 @@ public class GoogleOAuthAttemptService {
     }
 
     /** Outcome of the provider redirect without issuing an application session cookie. */
-    public sealed interface CallbackResult permits LoginReady, LinkReady, Cancelled {
+    public sealed interface CallbackResult permits LoginReady, LinkRequired, LinkReady, Cancelled {
+    }
+
+    /** Determines whether a verified anonymous callback can proceed to completion. */
+    public enum LoginDisposition {
+        COMPLETE,
+        LINK_REQUIRED,
+        INVALID
     }
 
     /** Indicates the browser can request completion in the current tab. */
     public record LoginReady() implements CallbackResult {
+    }
+
+    /** Directs a user who owns an existing account to authenticate and link it instead. */
+    public record LinkRequired() implements CallbackResult {
     }
 
     /** Carries the original linking context to be revalidated in the domain write transaction. */
@@ -170,6 +261,7 @@ public class GoogleOAuthAttemptService {
     }
 
     private static final class Attempt {
+        private final String key;
         private final String id;
         private final OAuth2AuthorizationRequest request;
         private final Instant expiresAt;
@@ -179,8 +271,9 @@ public class GoogleOAuthAttemptService {
         private boolean callbackUsed;
         private GoogleIdentity identity;
 
-        private Attempt(String id, OAuth2AuthorizationRequest request, Instant expiresAt, String revision,
+        private Attempt(String key, String id, OAuth2AuthorizationRequest request, Instant expiresAt, String revision,
                         Long linkedUserId, String linkSessionContext) {
+            this.key = key;
             this.id = id;
             this.request = request;
             this.expiresAt = expiresAt;

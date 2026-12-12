@@ -56,6 +56,24 @@ public class UserRole {
     protected UserRole() {
     }
 
+    /** 사용자가 새로 선택한 전문 역할을 활성 상태로 등록합니다. */
+    public UserRole(long userId, UserRoleName roleName, Instant now) {
+        this.userId = userId;
+        this.roleName = roleName;
+        isActive = true;
+        createdBy = userId;
+        createdAt = now;
+    }
+
+    /** 기존 전문 역할의 활성 여부가 달라진 경우에만 감사 정보를 갱신합니다. */
+    public void updateSelection(boolean selected, Instant now) {
+        if (isActive != selected) {
+            isActive = selected;
+            updatedBy = userId;
+            updatedAt = now;
+        }
+    }
+
     /**
      * 역할 매핑 ID 값을 반환합니다.
      *

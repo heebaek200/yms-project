@@ -606,7 +606,7 @@ Project에 참여하는 Workspace Member와 프로젝트 권한을 관리합니�
 | project_member_id | BIGINT | PK | Project 참여자 ID |
 | project_id | BIGINT | FK → video_projects | Project |
 | workspace_member_id | BIGINT | FK → workspace_members | Workspace 멤버 |
-| permission_level | VARCHAR(10) | NOT NULL | EDIT / VIEW |
+| permission_level | VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin | NOT NULL | EDIT / VIEW |
 | is_active | BOOLEAN | NOT NULL | 현재 Project 참여 여부 |
 | joined_at | DATETIME | NOT NULL | Project 참여 시각 |
 | left_at | DATETIME | NULL | Project 제외 시각 |

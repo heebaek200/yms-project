@@ -16,11 +16,14 @@ import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Objects;
+import java.util.Set;
 
 /** 영상 제작과 협업을 관리하는 프로젝트입니다. */
 @Entity
 @Table(name = "video_projects")
 public class VideoProject {
+    private static final Set<String> ARCHIVABLE = Set.of("UPLOADED", "CANCELLED");
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -112,6 +115,78 @@ public class VideoProject {
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected VideoProject() {
+    }
+
+    /** 생성자의 소유권과 최초 설정을 가진 프로젝트를 초기화합니다. */
+    public VideoProject(long workspaceId, long ownerMemberId, Details details, Instant now) {
+        this.workspaceId = workspaceId;
+        this.ownerMemberId = ownerMemberId;
+        this.createdByMemberId = ownerMemberId;
+        this.createdAt = now;
+        updateDetails(details, now);
+    }
+
+    /** 실제 변경된 프로젝트 정보만 저장하고 제작 재개 시 기존 보관 상태를 취소합니다. */
+    public void updateDetails(Details change, Instant now) {
+        if (Objects.equals(new Details(title, content, channelId, projectGroupId, defaultVideoType, status, dueDate,
+                plannedUploadDate), change)) {
+            return;
+        }
+        this.title = change.title();
+        this.content = change.content();
+        this.channelId = change.channelId();
+        this.projectGroupId = change.projectGroupId();
+        this.defaultVideoType = change.videoType();
+        this.status = change.status();
+        this.dueDate = change.dueDate();
+        this.plannedUploadDate = change.plannedUploadDate();
+        if (!ARCHIVABLE.contains(status)) {
+            this.archivedAt = null;
+            this.archivedByMemberId = null;
+        }
+        this.updatedAt = now;
+    }
+
+    /** 이미 적용된 보관 상태는 유지하고 실제 변경에만 감사 값을 기록합니다. */
+    public void setArchived(boolean archive, long actorMemberId, Instant now) {
+        if (archive != (archivedAt != null)) {
+            this.archivedAt = archive ? now : null;
+            this.archivedByMemberId = archive ? actorMemberId : null;
+            this.updatedAt = now;
+        }
+    }
+
+    /** 이력 관계를 남긴 상태로 프로젝트의 논리 삭제를 기록합니다. */
+    public void markDeleted(long actorMemberId, Instant now) {
+        this.deletedAt = now;
+        this.deletedByMemberId = actorMemberId;
+        this.updatedAt = now;
+    }
+
+    /** 검증된 새 그룹을 적용하거나 기존 연결을 해제합니다. */
+    public void changeGroup(Long groupId, Instant now) {
+        if (!Objects.equals(projectGroupId, groupId)) {
+            this.projectGroupId = groupId;
+            this.updatedAt = now;
+        }
+    }
+
+    /** 검증된 활성 참여자에게 프로젝트 소유권을 넘깁니다. */
+    public void transferOwner(long memberId, Instant now) {
+        if (ownerMemberId != memberId) {
+            this.ownerMemberId = memberId;
+            this.updatedAt = now;
+        }
+    }
+
+    /** 현재 프로젝트의 편집 가능한 기본 속성을 반환합니다. */
+    public Details details() {
+        return new Details(title, content, channelId, projectGroupId, defaultVideoType, status, dueDate, plannedUploadDate);
+    }
+
+    /** 프로젝트 저장에 사용하는 기본 정보와 일정 값입니다. */
+    public record Details(String title, String content, Long channelId, Long projectGroupId, String videoType,
+                          String status, LocalDate dueDate, LocalDate plannedUploadDate) {
     }
 
     /**

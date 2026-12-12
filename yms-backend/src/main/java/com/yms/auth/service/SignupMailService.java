@@ -17,10 +17,13 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.core.task.TaskExecutor;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /** Reserves signup mail before checking account existence; dispatches at most one message after commit. */
 @Service
@@ -37,13 +40,14 @@ public class SignupMailService {
     private final TaskExecutor tasks;
     private final String origin;
     private final Clock clock;
+    private final TransactionTemplate tokenWrites;
 
     /** Receives the transaction, mail and account boundaries without exposing SMTP details to the caller. */
     public SignupMailService(AuthRateLimitService limits, SignupTokenService tokens, GoogleSignupCookie googleCookies,
                              SessionService sessions, UserLookupService users, MailGateway mail,
                              ApplicationEventPublisher events, @Qualifier("verificationMailExecutor") TaskExecutor tasks,
                              @Value("${yms.web-origin:${YMS_WEB_ORIGIN:http://localhost:5173}}") String origin,
-                             Clock clock) {
+                             Clock clock, PlatformTransactionManager transactions) {
         this.limits = limits;
         this.tokens = tokens;
         this.googleCookies = googleCookies;
@@ -54,6 +58,9 @@ public class SignupMailService {
         this.tasks = tasks;
         this.origin = origin;
         this.clock = clock;
+        this.tokenWrites = new TransactionTemplate(transactions);
+        tokenWrites.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        tokenWrites.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     /** Accepts a regular signup request without revealing whether its address is registered. */
@@ -92,13 +99,19 @@ public class SignupMailService {
 
     private void dispatch(ReservedMail request) {
         try {
-            if (users.existsByEmail(request.email())) {
+            boolean google = request.google() != null;
+            String token = tokenWrites.execute(status -> {
+                // 가입 완료와 같은 주소 잠금으로 계정 확인과 새 링크 저장을 직렬화합니다.
+                limits.lockSignupAddress(request.email());
+                if (users.existsByEmail(request.email())) {
+                    return null;
+                }
+                return google ? tokens.issueGoogle(request.google(), request.cookie(), request.revision(),
+                        request.reservedAt()) : tokens.issueEmail(request.email());
+            });
+            if (token == null) {
                 return;
             }
-            boolean google = request.google() != null;
-            String token = google ? tokens.issueGoogle(request.google(), request.cookie(), request.revision(),
-                    request.reservedAt())
-                    : tokens.issueEmail(request.email());
             String path = google ? "/signup/google/confirm" : "/signup/confirm";
             mail.deliver(request.email(), "YMS 가입 이메일 확인",
                     "아래 링크에서 30분 이내에 가입을 완료해 주세요.\n\n" + origin + path + "#token=" + token);

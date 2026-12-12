@@ -76,6 +76,13 @@ public class AuthRateLimitService {
                 key(AuthLimitScope.SIGNUP_MAIL_DAILY), key(AuthLimitScope.SMTP_MAIL_DAILY)));
     }
 
+    /** 가입 주소의 동시 계정 생성과 토큰 소비를 직렬화하고 메일 한도는 차감하지 않습니다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void lockSignupAddress(String normalizedEmail) {
+        AuthRequestLimitId id = key(AuthLimitScope.SIGNUP_EMAIL, text(normalizedEmail));
+        repository.lockOrCreate(id.scope().name(), id.keyHash());
+    }
+
     /** Reserves one SMTP slot with the invitation in its already active transaction. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void reserveWorkspaceInvitation() {

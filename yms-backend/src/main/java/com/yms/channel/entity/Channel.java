@@ -63,6 +63,34 @@ public class Channel {
     protected Channel() {
     }
 
+    /** YouTube 연결 없이 제작팀에서 사용할 활성 채널을 등록한다. */
+    public static Channel register(long workspaceId, String name, String youtubeChannelId, String youtubeChannelUrl,
+            String description, long userId, Instant now) {
+        Channel channel = new Channel();
+        channel.workspaceId = workspaceId;
+        channel.name = name;
+        channel.youtubeChannelId = youtubeChannelId;
+        channel.youtubeChannelUrl = youtubeChannelUrl;
+        channel.description = description;
+        channel.integrationStatus = "MANUAL";
+        channel.isActive = true;
+        channel.createdBy = userId;
+        channel.createdAt = now;
+        return channel;
+    }
+
+    /** 채널 표시 정보와 활성 상태를 변경하고 연결 검증 상태를 보존한다. */
+    public void changeDetails(String name, String youtubeChannelId, String youtubeChannelUrl, String description,
+            boolean active, long userId, Instant now) {
+        this.name = name;
+        this.youtubeChannelId = youtubeChannelId;
+        this.youtubeChannelUrl = youtubeChannelUrl;
+        this.description = description;
+        isActive = active;
+        updatedBy = userId;
+        updatedAt = now;
+    }
+
     /**
      * Channel ID 값을 반환합니다.
      *

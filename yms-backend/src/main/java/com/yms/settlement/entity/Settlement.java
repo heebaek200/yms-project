@@ -90,6 +90,40 @@ public class Settlement {
     protected Settlement() {
     }
 
+    /** 검증된 지급 후보 합계로 작업자의 초안을 연다. */
+    public static Settlement draft(long workspaceId, long workerMemberId, LocalDate periodStart, LocalDate periodEnd,
+            BigDecimal total, long actorMemberId, Instant now) {
+        Settlement settlement = new Settlement();
+        settlement.workspaceId = workspaceId;
+        settlement.workerMemberId = workerMemberId;
+        settlement.periodStart = periodStart;
+        settlement.periodEnd = periodEnd;
+        settlement.status = "DRAFT";
+        settlement.totalAmount = total;
+        settlement.createdByMemberId = actorMemberId;
+        settlement.createdAt = now;
+        return settlement;
+    }
+
+    /** 초안 후보 다시 집계 후 확인된 합계를 반영한다. */
+    public void recalculate(BigDecimal total) {
+        totalAmount = total;
+    }
+
+    /** 확정 주체와 시각을 기록하고 정산을 확정 상태로 옮긴다. */
+    public void confirm(long actorMemberId, Instant now) {
+        status = "CONFIRMED";
+        confirmedByMemberId = actorMemberId;
+        confirmedAt = now;
+    }
+
+    /** 실제 이체와 별개로 지급을 완료한 주체와 시각을 기록한다. */
+    public void markPaid(long actorMemberId, Instant now) {
+        status = "PAID";
+        paidByMemberId = actorMemberId;
+        paidAt = now;
+    }
+
     /**
      * Settlement ID 값을 반환합니다.
      *

@@ -48,10 +48,17 @@ public class StompReplies {
         headers.setDestination(target);
         // UserDestinationMessageHandler는 세션과 대상 이름이 같을 때 해당 연결만 선택한다.
         headers.setSessionId(sessionId);
-        headers.setContentType(MimeTypeUtils.APPLICATION_JSON);
-        headers.setLeaveMutable(true);
-        template.getObject().send(target, MessageBuilder.createMessage(mapper.writeValueAsBytes(body),
-                headers.getMessageHeaders()));
+        sendJson(target, body, headers);
+    }
+
+    /** 구독자별 접근 검사를 적용하는 토픽 채널에 업무 메시지를 전달합니다. */
+    public void sendToTopic(String destination, Object body) {
+        if (!destination.startsWith("/topic/")) {
+            throw new IllegalArgumentException("A STOMP topic is required");
+        }
+        SimpMessageHeaderAccessor headers = SimpMessageHeaderAccessor.create(SimpMessageType.MESSAGE);
+        headers.setDestination(destination);
+        sendJson(destination, body, headers);
     }
 
     /**
@@ -78,7 +85,8 @@ public class StompReplies {
                 : new SubscriptionStatus(subscriptionId, destination, "REJECTED", error.name(), error.message()));
     }
 
-    void rejectChatSend(String sessionId, long projectId, String clientMessageId, ApiErrorCode error) {
+    /** 업무 전송 실패를 이미 연결된 발신 세션에만 반환합니다. */
+    public void rejectChatSend(String sessionId, long projectId, String clientMessageId, ApiErrorCode error) {
         sendToSession(sessionId, CHAT_RESULTS,
                 new ChatFailure(projectId, clientMessageId, false, error.name(), error.message()));
     }
@@ -87,6 +95,13 @@ public class StompReplies {
         if (sessionId != null) {
             clientOutbound.getObject().send(errors.errorFrame(sessionId, code));
         }
+    }
+
+    private void sendJson(String destination, Object body, SimpMessageHeaderAccessor headers) {
+        headers.setContentType(MimeTypeUtils.APPLICATION_JSON);
+        headers.setLeaveMutable(true);
+        template.getObject().send(destination, MessageBuilder.createMessage(mapper.writeValueAsBytes(body),
+                headers.getMessageHeaders()));
     }
 
     private record SubscriptionStatus(String subscriptionId, String destination, String status, String errorCode,

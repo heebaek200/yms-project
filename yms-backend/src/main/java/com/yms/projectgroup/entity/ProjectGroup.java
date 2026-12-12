@@ -60,6 +60,28 @@ public class ProjectGroup {
     protected ProjectGroup() {
     }
 
+    /** 제작팀의 새 그룹을 준비 상태로 등록합니다. */
+    public ProjectGroup(long workspaceId, String name, String description, LocalDate startDate, LocalDate endDate,
+            long createdByMemberId, Instant createdAt) {
+        this.workspaceId = workspaceId;
+        this.name = name;
+        this.description = description;
+        this.startDate = startDate;
+        this.endDate = endDate;
+        this.status = "PLANNING";
+        this.createdByMemberId = createdByMemberId;
+        this.createdAt = createdAt;
+    }
+
+    /** 기존값과 입력을 합쳐 검증한 그룹 설정을 반영합니다. */
+    public void edit(String name, String description, LocalDate startDate, LocalDate endDate, String status) {
+        this.name = name;
+        this.description = description;
+        this.startDate = startDate;
+        this.endDate = endDate;
+        this.status = status;
+    }
+
     /**
      * ProjectGroup ID 값을 반환합니다.
      *

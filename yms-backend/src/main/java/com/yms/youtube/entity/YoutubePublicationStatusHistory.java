@@ -65,6 +65,20 @@ public class YoutubePublicationStatusHistory {
     protected YoutubePublicationStatusHistory() {
     }
 
+    /** 게시 상태와 종료 사유, 관련 게시물, 변경자를 업무 이력으로 남깁니다. */
+    public YoutubePublicationStatusHistory(YoutubePublication publication, String previousStatus,
+            String previousRemovalReason, Long relatedPublicationId, String reason, long actorMemberId, Instant now) {
+        this.publicationId = publication.getPublicationId();
+        this.fromStatus = previousStatus;
+        this.toStatus = publication.getLifecycleStatus();
+        this.fromRemovalReason = previousRemovalReason;
+        this.toRemovalReason = publication.getRemovalReason();
+        this.relatedPublicationId = relatedPublicationId;
+        this.changeReason = reason;
+        this.changedByMemberId = actorMemberId;
+        this.changedAt = now;
+    }
+
     /**
      * 게시물 상태 변경 이력 ID 값을 반환합니다.
      *

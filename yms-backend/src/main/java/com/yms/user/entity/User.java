@@ -62,6 +62,24 @@ public class User {
     }
 
     /**
+     * 사용자가 제출한 프로필 변경을 적용하고 최초 역할 등록 시각을 보존합니다.
+     *
+     * @param nextName 제출한 이름. 생략하면 현재 이름을 유지합니다.
+     * @param rolesProvided 전문 역할이 요청에 포함됐는지 여부
+     * @param now 변경 시각
+     */
+    public void updateProfile(String nextName, boolean rolesProvided, Instant now) {
+        if (nextName != null) {
+            name = nextName;
+        }
+        if (rolesProvided && profileSetupCompletedAt == null) {
+            profileSetupCompletedAt = now;
+        }
+        updatedBy = userId;
+        updatedAt = now;
+    }
+
+    /**
      * 사용자 ID 값을 반환합니다.
      *
      * @return 사용자 ID

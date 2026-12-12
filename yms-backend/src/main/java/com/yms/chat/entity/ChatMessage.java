@@ -50,6 +50,16 @@ public class ChatMessage {
     protected ChatMessage() {
     }
 
+    /** 검증된 방, 발신 참여자, 전송 식별자와 본문을 최초 전송 시각에 고정합니다. */
+    public ChatMessage(long projectId, long senderProjectMemberId, String clientMessageId, String message,
+            Instant sentAt) {
+        this.projectId = projectId;
+        this.senderProjectMemberId = senderProjectMemberId;
+        this.clientMessageId = clientMessageId;
+        this.message = message;
+        this.sentAt = sentAt;
+    }
+
     /**
      * 메시지 ID 값을 반환합니다.
      *

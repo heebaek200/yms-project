@@ -57,6 +57,16 @@ public class ProjectOwnerHistory {
     protected ProjectOwnerHistory() {
     }
 
+    /** 프로젝트 소유권의 이전 참여자와 새 참여자 및 행위자를 기록합니다. */
+    public ProjectOwnerHistory(long projectId, long previousMemberId, long nextMemberId, long actorMemberId,
+            Instant now) {
+        this.projectId = projectId;
+        fromProjectMemberId = previousMemberId;
+        toProjectMemberId = nextMemberId;
+        changedByMemberId = actorMemberId;
+        changedAt = now;
+    }
+
     /**
      * Project 소유권 이력 ID 값을 반환합니다.
      *

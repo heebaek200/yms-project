@@ -106,6 +106,7 @@ public class ResourceAccessGuard {
                 and p.workspaceId = w.workspaceId and w.isDeleted = false
                 and m.workspaceId = w.workspaceId and m.userId = :userId and m.status = 'ACTIVE'
                 and pm.projectId = p.projectId and pm.workspaceMemberId = m.workspaceMemberId and pm.isActive = true
+                and pm.permissionLevel in ('EDIT', 'VIEW')
                 """, Long.class).setParameter("projectId", projectId).setParameter("userId", userId)
                 .getResultList().stream().findFirst().orElse(null);
     }

@@ -54,6 +54,25 @@ public class TaskType {
     protected TaskType() {
     }
 
+    /** 제작팀에서 신규 작업에 사용할 수 있는 활성 작업 종류를 등록한다. */
+    public static TaskType register(long workspaceId, String name, long userId, Instant now) {
+        TaskType taskType = new TaskType();
+        taskType.workspaceId = workspaceId;
+        taskType.name = name;
+        taskType.isActive = true;
+        taskType.createdBy = userId;
+        taskType.createdAt = now;
+        return taskType;
+    }
+
+    /** 종류명을 변경하거나 작업 선택 가능 상태를 변경한다. */
+    public void changeDetails(String name, boolean active, long userId, Instant now) {
+        this.name = name;
+        isActive = active;
+        updatedBy = userId;
+        updatedAt = now;
+    }
+
     /**
      * 작업 종류 ID 값을 반환합니다.
      *

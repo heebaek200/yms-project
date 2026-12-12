@@ -53,6 +53,35 @@ public class VideoPerformance {
     protected VideoPerformance() {
     }
 
+    /** 첫 번째 동기화 결과를 저장할 게시물의 지표 행을 준비합니다. */
+    public VideoPerformance(long publicationId) {
+        this.publicationId = publicationId;
+    }
+
+    /** 외부 조회가 제공한 공개 지표와 최초 시도·성공 시각을 기록합니다. */
+    public void recordSuccess(Long views, Long likes, Long comments, Instant attemptedAt, Instant now) {
+        this.viewCount = views;
+        this.likeCount = likes;
+        this.commentCount = comments;
+        this.syncStatus = "SUCCESS";
+        this.lastAttemptedAt = attemptedAt;
+        this.lastSuccessAt = now;
+        this.lastErrorMessage = null;
+    }
+
+    /** 마지막 조회의 공개 오류를 기록하며 보관 기간 내의 성공값을 유지합니다. */
+    public void recordError(Instant attemptedAt, String message, Instant cutoff) {
+        this.syncStatus = "ERROR";
+        this.lastAttemptedAt = attemptedAt;
+        this.lastErrorMessage = message;
+        if (this.lastSuccessAt != null && !this.lastSuccessAt.isAfter(cutoff)) {
+            this.viewCount = null;
+            this.likeCount = null;
+            this.commentCount = null;
+            this.lastSuccessAt = null;
+        }
+    }
+
     /**
      * 성과 ID 값을 반환합니다.
      *

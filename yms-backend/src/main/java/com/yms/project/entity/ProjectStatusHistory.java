@@ -49,6 +49,15 @@ public class ProjectStatusHistory {
     protected ProjectStatusHistory() {
     }
 
+    /** 프로젝트 생성 또는 제작 상태 전이를 변경자와 함께 기록합니다. */
+    public ProjectStatusHistory(long projectId, String fromStatus, String toStatus, long actorMemberId, Instant now) {
+        this.projectId = projectId;
+        this.fromStatus = fromStatus;
+        this.toStatus = toStatus;
+        this.changedByMemberId = actorMemberId;
+        this.changedAt = now;
+    }
+
     /**
      * 상태 변경 이력 ID 값을 반환합니다.
      *

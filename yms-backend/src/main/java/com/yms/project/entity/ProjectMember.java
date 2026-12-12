@@ -52,6 +52,32 @@ public class ProjectMember {
     protected ProjectMember() {
     }
 
+    /** 제작팀의 활성 멤버를 프로젝트 참여자로 등록합니다. */
+    public ProjectMember(long projectId, long workspaceMemberId, String permission, Instant now) {
+        this.projectId = projectId;
+        this.workspaceMemberId = workspaceMemberId;
+        rejoin(permission, now);
+    }
+
+    /** 종료된 기존 참여 행을 새 참여 시각과 지정 권한으로 되살립니다. */
+    public void rejoin(String permission, Instant now) {
+        permissionLevel = permission;
+        isActive = true;
+        joinedAt = now;
+        leftAt = null;
+    }
+
+    /** 활성 참여자의 프로젝트 권한을 지정합니다. */
+    public void changePermission(String permission) {
+        permissionLevel = permission;
+    }
+
+    /** 기존 담당자 및 참여 이력의 참조를 유지하고 참여 자격만 종료합니다. */
+    public void endParticipation(Instant now) {
+        isActive = false;
+        leftAt = now;
+    }
+
     /**
      * Project 참여자 ID 값을 반환합니다.
      *

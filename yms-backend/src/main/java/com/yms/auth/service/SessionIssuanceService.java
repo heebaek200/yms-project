@@ -51,7 +51,7 @@ public class SessionIssuanceService {
     /** 수신하지 못한 시도는 취소하고, 그 시도로 발급된 미수신 세션만 폐기한다. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public void resolve(String issuanceToken, String currentSessionCookie) {
-        AuthSessionIssuance issuance = findAndLock(issuanceToken);
+        AuthSessionIssuance issuance = find(issuanceToken, LockModeType.PESSIMISTIC_WRITE);
         if (issuance == null) {
             return;
         }
@@ -76,15 +76,24 @@ public class SessionIssuanceService {
         }
     }
 
+    /** 자격 확인 전에 발급 시도의 유효성을 읽고, 실제 쓰기에서는 같은 조건을 잠금 후 다시 검사합니다. */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public void verifyOpen(String issuanceToken) {
+        requireOpen(find(issuanceToken, LockModeType.NONE));
+    }
+
     AuthSessionIssuance lockOpen(String token) {
-        AuthSessionIssuance issuance = findAndLock(token);
+        return requireOpen(find(token, LockModeType.PESSIMISTIC_WRITE));
+    }
+
+    private AuthSessionIssuance requireOpen(AuthSessionIssuance issuance) {
         if (issuance == null || issuance.getFinalizedAt() != null || !clock.instant().isBefore(issuance.getExpiresAt())) {
             throw new ApiException(ApiErrorCode.AUTH_SESSION_CHANGED);
         }
         return issuance;
     }
 
-    private AuthSessionIssuance findAndLock(String token) {
+    private AuthSessionIssuance find(String token, LockModeType lock) {
         byte[] bytes = OpaqueTokens.decodeOrNull(token, TOKEN_BYTES);
         if (bytes == null) {
             throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
@@ -92,7 +101,7 @@ public class SessionIssuanceService {
         return entityManager.createQuery("select i from AuthSessionIssuance i where i.tokenHash = :hash",
                         AuthSessionIssuance.class)
                 .setParameter("hash", OpaqueTokens.hash(bytes))
-                .setLockMode(LockModeType.PESSIMISTIC_WRITE)
+                .setLockMode(lock)
                 .getResultList().stream().findFirst().orElse(null);
     }
 }
