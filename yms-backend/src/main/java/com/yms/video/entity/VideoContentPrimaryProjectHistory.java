@@ -70,6 +70,20 @@ public class VideoContentPrimaryProjectHistory {
     protected VideoContentPrimaryProjectHistory() {
     }
 
+    /** 대표 프로젝트와 당시 그룹을 기록합니다. 사용자가 입력하지 않은 시스템 사유는 null입니다. */
+    public VideoContentPrimaryProjectHistory(long contentId, Long fromProjectId, long toProjectId,
+            Long fromGroupId, Long toGroupId, String reasonType, String reason, long actorMemberId, Instant now) {
+        this.videoContentId = contentId;
+        this.fromProjectId = fromProjectId;
+        this.toProjectId = toProjectId;
+        this.fromProjectGroupId = fromGroupId;
+        this.toProjectGroupId = toGroupId;
+        this.changeReasonType = reasonType;
+        this.changeReason = reason;
+        this.changedByMemberId = actorMemberId;
+        this.changedAt = now;
+    }
+
     /**
      * 대표 Project 변경 이력 ID 값을 반환합니다.
      *

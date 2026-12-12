@@ -113,6 +113,13 @@ public class Notification {
                 invitationId, message, now);
     }
 
+    /** Task 작업 변경이나 배정 상태를 알려 줄 알림을 만든다. */
+    public static Notification taskUpdate(long userId, long workspaceId, long projectId, long taskId,
+            long actorUserId, String message, Instant now) {
+        return new Notification(userId, workspaceId, "TASK_UPDATE", actorUserId, projectId, taskId, null, null,
+                message, now);
+    }
+
     /**
      * 알림 ID 값을 반환합니다.
      *

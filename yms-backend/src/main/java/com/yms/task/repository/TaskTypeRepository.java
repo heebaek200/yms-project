@@ -30,6 +30,14 @@ public interface TaskTypeRepository extends JpaRepository<TaskType, Long> {
             """)
     Optional<TaskType> findForWrite(@Param("workspaceId") long workspaceId, @Param("taskTypeId") long taskTypeId);
 
+    /** 작업을 배정하는 트랜잭션에서 작업 종류의 현재 활성 여부를 보호한다. */
+    @Lock(LockModeType.PESSIMISTIC_READ)
+    @Query("""
+            SELECT taskType FROM TaskType taskType
+            WHERE taskType.workspaceId = :workspaceId AND taskType.taskTypeId = :taskTypeId
+            """)
+    Optional<TaskType> findForAssignment(@Param("workspaceId") long workspaceId, @Param("taskTypeId") long taskTypeId);
+
     /** DB 고유 제약과 같은 정규화된 키로 활성·비활성 종류를 모두 찾는다. */
     Optional<TaskType> findByWorkspaceIdAndNameKey(long workspaceId, String nameKey);
 

@@ -72,6 +72,12 @@ SELECT 910001, 910001, 910001, 'EDIT', TRUE, '2026-01-01 00:00:00'
 SELECT 910002, 910001, 910002, 'EDIT', TRUE, '2026-01-01 00:00:00'
  WHERE @yms_local_seed_allowed;
 
+INSERT INTO project_member_histories (project_member_id, event_type, to_permission_level, to_is_active, change_source, changed_at)
+SELECT project_member_id, 'BASELINE', permission_level, is_active, 'SYSTEM', joined_at
+  FROM project_members
+ WHERE @yms_local_seed_allowed
+   AND project_member_id IN (910001, 910002);
+
 INSERT INTO task_types (task_type_id, workspace_id, name, is_active, created_at)
 SELECT 910001, 910001, '편집', TRUE, '2026-01-01 00:00:00'
  WHERE @yms_local_seed_allowed

@@ -44,6 +44,13 @@ public class ChatRoomRead {
     protected ChatRoomRead() {
     }
 
+    /** 최초 참여 시점에 이미 저장된 마지막 메시지를 초기 읽음 기준으로 기록합니다. */
+    public ChatRoomRead(long projectMemberId, Long latestMessageId, Instant now) {
+        this.projectMemberId = projectMemberId;
+        this.lastReadMessageId = latestMessageId;
+        this.lastReadAt = latestMessageId == null ? null : now;
+    }
+
     /**
      * 읽음 상태 ID 값을 반환합니다.
      *

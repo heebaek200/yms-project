@@ -58,6 +58,11 @@ public class VideoContent {
     protected VideoContent() {
     }
 
+    /** 검증된 연결 프로젝트를 새 대표로 지정합니다. */
+    public void changePrimaryProject(long projectId) {
+        this.primaryProjectId = projectId;
+    }
+
     /**
      * 영상 결과물 ID 값을 반환합니다.
      *

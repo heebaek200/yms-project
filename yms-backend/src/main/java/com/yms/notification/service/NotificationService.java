@@ -46,6 +46,17 @@ public class NotificationService {
         store(notification, null, senderName);
     }
 
+    /** 변경자 자신을 제외하고 Task 변경과 함께 수신자 알림을 저장한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void taskUpdate(long recipientUserId, long actorUserId, long workspaceId, long projectId, long taskId,
+            String projectTitle, String senderName, String message) {
+        if (recipientUserId != actorUserId) {
+            Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+            store(Notification.taskUpdate(recipientUserId, workspaceId, projectId, taskId, actorUserId, message, now),
+                    projectTitle, senderName);
+        }
+    }
+
     private void store(Notification notification, String projectTitle, String senderName) {
         Notification saved = notifications.save(notification);
         NotificationEvent body = new NotificationEvent(true, saved.getNotificationId(), saved.getNotificationType(),

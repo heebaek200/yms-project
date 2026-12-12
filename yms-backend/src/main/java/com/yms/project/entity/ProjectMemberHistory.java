@@ -76,6 +76,22 @@ public class ProjectMemberHistory {
         return history;
     }
 
+    /** 프로젝트 참여 또는 권한 변경의 변경 전후 값을 기록합니다. */
+    public static ProjectMemberHistory record(ProjectMember member, String event, String beforePermission,
+            Boolean beforeActive, Long actorMemberId, Instant now) {
+        ProjectMemberHistory history = new ProjectMemberHistory();
+        history.projectMemberId = member.getProjectMemberId();
+        history.eventType = event;
+        history.fromPermissionLevel = beforePermission;
+        history.toPermissionLevel = member.getPermissionLevel();
+        history.fromIsActive = beforeActive;
+        history.toIsActive = member.isActive();
+        history.changeSource = actorMemberId == null ? "SYSTEM" : "PROJECT_MEMBER_MANAGEMENT";
+        history.changedByMemberId = actorMemberId;
+        history.changedAt = now;
+        return history;
+    }
+
     /**
      * Project Member 이력 ID 값을 반환합니다.
      *

@@ -104,6 +104,61 @@ public class ProjectTask {
     protected ProjectTask() {
     }
 
+    /** 새 작업을 대기 상태로 등록한다. */
+    public static ProjectTask create(long projectId, long taskTypeId, long assigneeId, String content,
+            LocalDate startDate, LocalDate endDate, BigDecimal workerAmount, long actorId, Instant now) {
+        ProjectTask task = new ProjectTask();
+        task.projectId = projectId;
+        task.taskTypeId = taskTypeId;
+        task.assigneeProjectMemberId = assigneeId;
+        task.content = content;
+        task.startDate = startDate;
+        task.endDate = endDate;
+        task.workerAmount = workerAmount;
+        task.status = "WAITING";
+        task.createdByMemberId = actorId;
+        task.createdAt = now;
+        return task;
+    }
+
+    /** 유효성이 확인된 배정 정보와 일정, 지급액을 갱신한다. */
+    public void changeDetails(long taskTypeId, long assigneeId, String content, LocalDate startDate,
+            LocalDate endDate, BigDecimal workerAmount, long actorId, Instant now) {
+        this.taskTypeId = taskTypeId;
+        assigneeProjectMemberId = assigneeId;
+        this.content = content;
+        this.startDate = startDate;
+        this.endDate = endDate;
+        this.workerAmount = workerAmount;
+        touch(actorId, now);
+    }
+
+    /** 검증된 상태 전이를 기록하고 완료 시각을 상태와 함께 변경한다. */
+    public void changeStatus(String status, long actorId, Instant now) {
+        this.status = status;
+        completedAt = "COMPLETED".equals(status) ? now : null;
+        touch(actorId, now);
+    }
+
+    /** 작업과 참조 이력을 유지하면서 기본 목록에서 숨긴다. */
+    public void remove(long actorId, Instant now) {
+        deletedByMemberId = actorId;
+        deletedAt = now;
+        touch(actorId, now);
+    }
+
+    /** 배정과 상태를 유지하면서 논리 삭제만 해제한다. */
+    public void restore(long actorId, Instant now) {
+        deletedByMemberId = null;
+        deletedAt = null;
+        touch(actorId, now);
+    }
+
+    private void touch(long actorId, Instant now) {
+        updatedByMemberId = actorId;
+        updatedAt = now;
+    }
+
     /**
      * Task ID 값을 반환합니다.
      *

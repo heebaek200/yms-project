@@ -8,7 +8,6 @@ import java.util.Map;
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
 import com.yms._core.realtime.ChatAccessLost;
-import com.yms._core.realtime.StompReplies;
 import com.yms.project.entity.ProjectMember;
 import com.yms.project.entity.ProjectMemberHistory;
 import com.yms.project.entity.VideoProject;
@@ -18,21 +17,20 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.event.TransactionalEventListener;
 
 /** 제작팀을 나가는 멤버의 프로젝트 영향과 참여 종료를 처리합니다. */
 @Service
 public class ProjectWorkspaceDepartureService {
     private final EntityManager entities;
     private final ApplicationEventPublisher events;
-    private final StompReplies stomp;
+    private final ProjectRoomEvents roomEvents;
 
     /** 프로젝트 저장소와 커밋 이후 실시간 전파를 연결합니다. */
     public ProjectWorkspaceDepartureService(EntityManager entities, ApplicationEventPublisher events,
-            StompReplies stomp) {
+            ProjectRoomEvents roomEvents) {
         this.entities = entities;
         this.events = events;
-        this.stomp = stomp;
+        this.roomEvents = roomEvents;
     }
 
     /** 소유권 이전 대상과 종료될 프로젝트 참여 및 미완료 담당 작업을 조회합니다. */
@@ -91,20 +89,10 @@ public class ProjectWorkspaceDepartureService {
             for (ProjectMember participation : projectMembers) {
                 entities.persist(ProjectMemberHistory.workspaceDeparture(participation, actorMemberId, now));
                 participation.endParticipation(now);
+                roomEvents.removed(userId, workspaceId, participation.getProjectId());
             }
-            events.publishEvent(new RoomsRemoved(userId, workspaceId,
-                    projectMembers.stream().map(ProjectMember::getProjectId).toList()));
         }
         events.publishEvent(ChatAccessLost.workspaceAccess(userId, workspaceId));
-    }
-
-    /** 커밋된 프로젝트 참여 종료를 기존 제작팀 채팅 구독에 전달합니다. */
-    @TransactionalEventListener
-    void deliverRoomRemoval(RoomsRemoved removal) {
-        for (Long projectId : removal.projectIds()) {
-            stomp.sendToUser(removal.userId(), "/user/queue/chat-room-updates",
-                    Map.of("type", "ROOM_REMOVED", "workspaceId", removal.workspaceId(), "projectId", projectId));
-        }
     }
 
     private Map<Long, Long> transferCandidates(List<VideoProject> owned, long memberId) {
@@ -133,6 +121,4 @@ public class ProjectWorkspaceDepartureService {
     public record OwnedProject(long projectId, String title, String status, boolean archived, long candidates) {
     }
 
-    private record RoomsRemoved(long userId, long workspaceId, List<Long> projectIds) {
-    }
 }

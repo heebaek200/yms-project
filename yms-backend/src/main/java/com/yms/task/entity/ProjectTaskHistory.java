@@ -61,6 +61,19 @@ public class ProjectTaskHistory {
     protected ProjectTaskHistory() {
     }
 
+    /** Task의 변경과 같은 트랜잭션에 저장할 업무 이력을 만든다. */
+    public ProjectTaskHistory(long taskId, String eventType, String fromStatus, String toStatus,
+            String rejectionReason, String changedFields, long actorId, Instant now) {
+        projectTaskId = taskId;
+        this.eventType = eventType;
+        this.fromStatus = fromStatus;
+        this.toStatus = toStatus;
+        this.rejectionReason = rejectionReason;
+        this.changedFields = changedFields;
+        processedByMemberId = actorId;
+        processedAt = now;
+    }
+
     /**
      * 작업 이력 ID 값을 반환합니다.
      *
