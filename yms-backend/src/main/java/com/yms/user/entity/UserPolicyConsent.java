@@ -3,6 +3,9 @@ package com.yms.user.entity;
 import jakarta.persistence.Column;
 import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -16,6 +19,10 @@ public class UserPolicyConsent {
 
     @Column(name = "accepted_at", nullable = false, columnDefinition = "DATETIME(3)")
     private Instant acceptedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "user_id", insertable = false, updatable = false)
+    private User user;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected UserPolicyConsent() {
@@ -48,5 +55,14 @@ public class UserPolicyConsent {
      */
     public Instant getAcceptedAt() {
         return acceptedAt;
+    }
+
+    /**
+     * 인증 사용자 ID 참조를 반환합니다.
+     *
+     * @return 인증 사용자 ID
+     */
+    public User getUser() {
+        return user;
     }
 }

@@ -1,10 +1,14 @@
 package com.yms.task.entity;
 
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import org.hibernate.annotations.JdbcTypeCode;
@@ -44,6 +48,14 @@ public class ProjectTaskHistory {
 
     @Column(name = "processed_at", nullable = false, columnDefinition = "DATETIME")
     private Instant processedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_task_id", insertable = false, updatable = false)
+    private ProjectTask projectTask;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "processed_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember processedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectTaskHistory() {
@@ -128,5 +140,23 @@ public class ProjectTaskHistory {
      */
     public Instant getProcessedAt() {
         return processedAt;
+    }
+
+    /**
+     * 대상 작업 참조를 반환합니다.
+     *
+     * @return 대상 작업
+     */
+    public ProjectTask getProjectTask() {
+        return projectTask;
+    }
+
+    /**
+     * 처리 사용자 참조를 반환합니다.
+     *
+     * @return 처리 사용자
+     */
+    public WorkspaceMember getProcessedByMember() {
+        return processedByMember;
     }
 }

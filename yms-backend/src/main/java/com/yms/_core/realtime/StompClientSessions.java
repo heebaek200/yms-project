@@ -1,8 +1,11 @@
 package com.yms._core.realtime;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiConsumer;
 
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
@@ -14,6 +17,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.socket.CloseStatus;
 import org.springframework.web.socket.WebSocketHandler;
@@ -73,6 +78,12 @@ public class StompClientSessions {
                 .filter(client -> !sessions.isCurrent(client.principal)).forEach(this::close);
     }
 
+    /** 업무 전송 핸들러가 입력·참여 권한을 검증하고 전송을 수용한 트랜잭션에서 활동을 기록한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void recordAcceptedSend(YmsPrincipal principal) {
+        sessions.recordActivity(principal);
+    }
+
     void connect(String id, YmsPrincipal principal) {
         Client client = requireClient(id);
         if (client.principal != null) {
@@ -104,6 +115,10 @@ public class StompClientSessions {
         return client;
     }
 
+    void forEachClient(BiConsumer<String, Client> action) {
+        clients.forEach(action);
+    }
+
     private void close(Client client) {
         if (!clients.remove(client.socket.getId(), client)) {
             return;
@@ -121,13 +136,34 @@ public class StompClientSessions {
         private final WebSocketSession socket;
         private volatile YmsPrincipal principal;
         final Map<String, Subscription> subscriptions = new ConcurrentHashMap<>();
+        final Set<String> usedSubscriptionIds = new HashSet<>();
         volatile String controlId;
 
         private Client(WebSocketSession socket) {
             this.socket = socket;
         }
+
+        YmsPrincipal principal() {
+            return principal;
+        }
     }
 
-    record Subscription(String requestedDestination, Long workspaceId, Long projectId) {
+    record Subscription(String requestedDestination, Long workspaceId, Long projectId, String brokerDestination) {
+        Subscription(String requestedDestination, Long workspaceId, Long projectId) {
+            this(requestedDestination, workspaceId, projectId, null);
+        }
+
+        Subscription registeredAt(String destination) {
+            return new Subscription(requestedDestination, workspaceId, projectId, destination);
+        }
+
+        boolean matchesBrokerFrame(String destination, String originalDestination) {
+            if (brokerDestination == null || !brokerDestination.equals(destination)) {
+                return false;
+            }
+            boolean userDestination = requestedDestination.startsWith("/user/");
+            return userDestination ? requestedDestination.equals(originalDestination)
+                    : originalDestination == null || requestedDestination.equals(originalDestination);
+        }
     }
 }

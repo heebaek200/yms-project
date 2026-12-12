@@ -7,7 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -34,6 +36,7 @@ import org.springframework.web.client.RestClient;
 
 /** Uses Spring Security's OIDC code provider without retaining Google credentials or a servlet login session. */
 @Component
+@Profile("!test")
 public class SpringGoogleOidcClient implements GoogleOidcClient {
 
     static final String ISSUER = "https://accounts.google.com";
@@ -43,12 +46,17 @@ public class SpringGoogleOidcClient implements GoogleOidcClient {
     private final OidcAuthorizationCodeAuthenticationProvider provider;
 
     /** Creates the configured Google client without making provider calls on application startup. */
+    @Autowired
     public SpringGoogleOidcClient(@Value("${GOOGLE_OAUTH_CLIENT_ID:}") String clientId,
                                   @Value("${GOOGLE_OAUTH_CLIENT_SECRET:}") String clientSecret,
                                   @Value("${YMS_WEB_ORIGIN:http://localhost:5173}") String origin) {
-        client = clientId.isBlank() || clientSecret.isBlank() ? null : CommonOAuth2Provider.GOOGLE.getBuilder("google")
+        this(clientId.isBlank() || clientSecret.isBlank() ? null : CommonOAuth2Provider.GOOGLE.getBuilder("google")
                 .clientId(clientId).clientSecret(clientSecret).issuerUri(ISSUER)
-                .scope("openid", "email", "profile").redirectUri(origin + "/api/auth/google/callback").build();
+                .scope("openid", "email", "profile").redirectUri(origin + "/api/auth/google/callback").build());
+    }
+
+    SpringGoogleOidcClient(ClientRegistration client) {
+        this.client = client;
         RestClientAuthorizationCodeTokenResponseClient tokenClient = new RestClientAuthorizationCodeTokenResponseClient();
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
         factory.setConnectTimeout(TIMEOUT);

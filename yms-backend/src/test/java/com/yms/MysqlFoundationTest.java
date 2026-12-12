@@ -9,6 +9,7 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -23,8 +24,13 @@ import com.yms.auth.service.AuthRateLimitService.AuthAttemptResult;
 import com.yms.auth.service.SessionGrant;
 import com.yms.auth.service.SessionIssuanceService;
 import com.yms.auth.service.SessionService;
+import com.yms.auth.service.SessionService.ReplacementContext;
 import com.yms.auth.service.SignupTokenService;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.servlet.DispatcherType;
+import jakarta.servlet.Filter;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletResponse;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -35,6 +41,7 @@ import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
@@ -218,11 +225,12 @@ class MysqlFoundationTest {
         String cancelled = issuances.prepare(InetAddress.getLoopbackAddress());
         issuances.resolve(cancelled, null);
         assertThatExceptionOfType(ApiException.class)
-                .isThrownBy(() -> sessions.issue(cancelled, null, 101L, "EMAIL_PASSWORD"))
+                .isThrownBy(() -> sessions.issue(cancelled, sessions.captureReplacement(null),
+                        101L, "EMAIL_PASSWORD"))
                 .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_SESSION_CHANGED));
 
         String first = issuances.prepare(InetAddress.getLoopbackAddress());
-        SessionGrant older = sessions.issue(first, null, 101L, "EMAIL_PASSWORD");
+        SessionGrant older = sessions.issue(first, sessions.captureReplacement(null), 101L, "EMAIL_PASSWORD");
         SessionGrant current = issueFor(102L);
         issuances.resolve(first, current.browserCookie());
         assertThatExceptionOfType(ApiException.class)
@@ -243,9 +251,41 @@ class MysqlFoundationTest {
         sessions.logout(current.browserCookie(), current.sessionContext());
         sessions.logout(current.browserCookie(), current.sessionContext());
         SessionGrant replacement = sessions.issue(
-                issuances.prepare(InetAddress.getLoopbackAddress()), current.browserCookie(),
+                issuances.prepare(InetAddress.getLoopbackAddress()), sessions.captureReplacement(current.browserCookie()),
                 101L, "EMAIL_PASSWORD");
         assertThat(replacement.userId()).isEqualTo(101L);
+    }
+
+    @Test
+    void replacementRejectsRevocationDuringVerificationButAllowsAnAlreadyRevokedCookie() {
+        SessionGrant previous = issueFor(101L);
+        String issuance = issuances.prepare(InetAddress.getLoopbackAddress());
+        ReplacementContext captured = sessions.captureReplacement(previous.browserCookie());
+        sessions.logout(previous.browserCookie(), previous.sessionContext());
+
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> sessions.issue(issuance, captured, 102L, "EMAIL_PASSWORD"))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_SESSION_CHANGED));
+
+        ReplacementContext fresh = sessions.captureReplacement(previous.browserCookie());
+        assertThat(sessions.issue(issuance, fresh, 102L, "EMAIL_PASSWORD").userId()).isEqualTo(102L);
+    }
+
+    @Test
+    void replacementRejectsExpiryDuringVerification() {
+        SessionGrant previous = issueFor(101L);
+        long sessionId = sessions.authenticateBearer("Bearer " + previous.accessToken()).sessionId();
+        String issuance = issuances.prepare(InetAddress.getLoopbackAddress());
+        ReplacementContext captured = sessions.captureReplacement(previous.browserCookie());
+        jdbc.update("""
+                UPDATE auth_sessions
+                   SET created_at = TIMESTAMPADD(HOUR, -9, CURRENT_TIMESTAMP)
+                     , last_activity_at = TIMESTAMPADD(HOUR, -9, CURRENT_TIMESTAMP)
+                 WHERE auth_session_id = ?
+                """, sessionId);
+        assertThatExceptionOfType(ApiException.class)
+                .isThrownBy(() -> sessions.issue(issuance, captured, 102L, "EMAIL_PASSWORD"))
+                .satisfies(error -> assertThat(error.code()).isEqualTo(ApiErrorCode.AUTH_SESSION_CHANGED));
     }
 
     @Test
@@ -264,6 +304,30 @@ class MysqlFoundationTest {
             HttpResponse<String> missing = authenticatedGet(client, "/api/spear-no-such-route", outsider);
             assertThat(missing.statusCode()).isEqualTo(404);
             assertThat(missing.body()).contains("\"errorCode\":\"RESOURCE_NOT_FOUND\"");
+        }
+    }
+
+    @Test
+    void respondsWithTheCommon500EnvelopeForMvcAndFilterFailures() throws Exception {
+        jdbc.update("INSERT INTO users (user_id, email, name, created_at)"
+                + " VALUES (104, 'error-probe@example.test', 'API probe', CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)"
+                + " VALUES (104, 'test-v1', CURRENT_TIMESTAMP(3))");
+        SessionGrant session = issueFor(104L);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            for (String path : List.of("/api/spear-controller-failure", "/api/spear-filter-failure")) {
+                HttpRequest request = request(path).header("Authorization", "Bearer " + session.accessToken())
+                        .header("Accept", "text/html").build();
+                HttpResponse<String> failure = client.send(request, HttpResponse.BodyHandlers.ofString());
+                assertThat(failure.statusCode()).isEqualTo(500);
+                assertThat(failure.headers().firstValue("Content-Type").orElse("")).startsWith("application/json");
+                assertThat(failure.headers().firstValue("Set-Cookie")).isEmpty();
+                assertThat(failure.headers().firstValue("Content-Encoding")).isEmpty();
+                assertThat(failure.headers().firstValue("X-Content-Type-Options")).hasValue("nosniff");
+                assertThat(failure.body()).contains("\"success\":false", "\"errorCode\":\"INTERNAL_SERVER_ERROR\"",
+                                "\"errors\":null")
+                        .doesNotContain("probe implementation detail");
+            }
         }
     }
 
@@ -289,9 +353,24 @@ class MysqlFoundationTest {
                 connect(accepted, withConsent);
                 assertThat(acceptedFrames.next()).startsWith("CONNECTED");
                 String subscriptionId = "739d06bc-46aa-4018-92e5-d071167aadfe";
-                accepted.sendText("SUBSCRIBE\nid:" + subscriptionId + "\ndestination:/user/queue/subscription-status\n\n\0", true)
-                        .get(5, TimeUnit.SECONDS);
+                subscribe(accepted, subscriptionId, "/user/queue/subscription-status");
                 assertThat(acceptedFrames.next()).startsWith("MESSAGE").contains("READY", subscriptionId);
+
+                StompFrames otherFrames = new StompFrames();
+                WebSocket otherTab = webSocket(client, otherFrames);
+                try {
+                    connect(otherTab, withConsent);
+                    assertThat(otherFrames.next()).startsWith("CONNECTED");
+                    subscribe(otherTab, subscriptionId, "/user/queue/subscription-status");
+                    assertThat(otherFrames.next()).contains("READY", subscriptionId);
+
+                    String notificationId = "739d06bc-46aa-4018-92e5-d071167aadff";
+                    subscribe(accepted, notificationId, "/user/queue/notifications");
+                    assertThat(acceptedFrames.next()).contains("READY", notificationId);
+                    assertThat(otherFrames.received.poll(500, TimeUnit.MILLISECONDS)).isNull();
+                } finally {
+                    otherTab.abort();
+                }
             } finally {
                 accepted.abort();
             }
@@ -300,7 +379,8 @@ class MysqlFoundationTest {
     }
 
     private SessionGrant issueFor(long userId) {
-        return sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()), null, userId, "EMAIL_PASSWORD");
+        return sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()), sessions.captureReplacement(null),
+                userId, "EMAIL_PASSWORD");
     }
 
     private HttpResponse<String> get(HttpClient client, String path) throws Exception {
@@ -325,6 +405,11 @@ class MysqlFoundationTest {
     private static void connect(WebSocket socket, SessionGrant grant) throws Exception {
         socket.sendText("CONNECT\naccept-version:1.2\nhost:localhost\nheart-beat:0,0\nAuthorization:Bearer "
                 + grant.accessToken() + "\n\n\0", true).get(5, TimeUnit.SECONDS);
+    }
+
+    private static void subscribe(WebSocket socket, String id, String destination) throws Exception {
+        socket.sendText("SUBSCRIBE\nid:" + id + "\ndestination:" + destination + "\n\n\0", true)
+                .get(5, TimeUnit.SECONDS);
     }
 
     private static final class StompFrames implements WebSocket.Listener {
@@ -371,6 +456,23 @@ class MysqlFoundationTest {
         ProbeController spearProbe() {
             return new ProbeController();
         }
+
+        @Bean
+        FilterRegistrationBean<Filter> failingProbeFilter() {
+            FilterRegistrationBean<Filter> filter = new FilterRegistrationBean<>((request, response, chain) -> {
+                setProbeHeaders((HttpServletResponse) response);
+                throw new ServletException("probe implementation detail");
+            });
+            filter.setDispatcherTypes(DispatcherType.REQUEST);
+            filter.addUrlPatterns("/api/spear-filter-failure");
+            return filter;
+        }
+    }
+
+    private static void setProbeHeaders(HttpServletResponse response) {
+        response.setHeader("Set-Cookie", "yms_session=uncommitted-probe; Path=/api/auth");
+        response.setHeader("Content-Encoding", "gzip");
+        response.setHeader("X-Content-Type-Options", "nosniff");
     }
 
     @RestController
@@ -379,6 +481,12 @@ class MysqlFoundationTest {
         @GetMapping("/api/spear-probe")
         String probe() {
             return "working";
+        }
+
+        @GetMapping("/api/spear-controller-failure")
+        String failingProbe(HttpServletResponse response) {
+            setProbeHeaders(response);
+            throw new IllegalStateException("probe implementation detail");
         }
     }
 }

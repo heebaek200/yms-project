@@ -1,10 +1,15 @@
 package com.yms.projectgroup.entity;
 
+import com.yms.workspace.entity.Workspace;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -42,6 +47,14 @@ public class ProjectGroup {
 
     @Column(name = "created_at", nullable = false, columnDefinition = "DATETIME")
     private Instant createdAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "created_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember createdByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectGroup() {
@@ -126,5 +139,23 @@ public class ProjectGroup {
      */
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    /**
+     * 소속 Workspace 참조를 반환합니다.
+     *
+     * @return 소속 Workspace
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * 프로젝트 그룹 생성자 참조를 반환합니다.
+     *
+     * @return 프로젝트 그룹 생성자
+     */
+    public WorkspaceMember getCreatedByMember() {
+        return createdByMember;
     }
 }

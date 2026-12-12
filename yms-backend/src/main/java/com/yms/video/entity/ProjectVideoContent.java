@@ -1,8 +1,12 @@
 package com.yms.video.entity;
 
+import com.yms.project.entity.VideoProject;
 import jakarta.persistence.Column;
 import jakarta.persistence.EmbeddedId;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -16,6 +20,14 @@ public class ProjectVideoContent {
 
     @Column(name = "linked_at", nullable = false, columnDefinition = "DATETIME")
     private Instant linkedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "video_content_id", insertable = false, updatable = false)
+    private VideoContent videoContent;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectVideoContent() {
@@ -37,5 +49,23 @@ public class ProjectVideoContent {
      */
     public Instant getLinkedAt() {
         return linkedAt;
+    }
+
+    /**
+     * 연결 Project 참조를 반환합니다.
+     *
+     * @return 연결 Project
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 연결 영상 결과물 참조를 반환합니다.
+     *
+     * @return 연결 영상 결과물
+     */
+    public VideoContent getVideoContent() {
+        return videoContent;
     }
 }

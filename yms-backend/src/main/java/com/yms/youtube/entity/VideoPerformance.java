@@ -2,9 +2,12 @@ package com.yms.youtube.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -41,6 +44,10 @@ public class VideoPerformance {
 
     @Column(name = "last_error_message", length = 500)
     private String lastErrorMessage;
+
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "publication_id", insertable = false, updatable = false)
+    private YoutubePublication publication;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected VideoPerformance() {
@@ -125,5 +132,14 @@ public class VideoPerformance {
      */
     public String getLastErrorMessage() {
         return lastErrorMessage;
+    }
+
+    /**
+     * 연결 YouTube 게시물 참조를 반환합니다.
+     *
+     * @return 연결 YouTube 게시물
+     */
+    public YoutubePublication getPublication() {
+        return publication;
     }
 }

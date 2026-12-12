@@ -1,10 +1,19 @@
 package com.yms.notification.entity;
 
+import com.yms.project.entity.VideoProject;
+import com.yms.settlement.entity.Settlement;
+import com.yms.task.entity.ProjectTask;
+import com.yms.user.entity.User;
+import com.yms.workspace.entity.Workspace;
+import com.yms.workspace.entity.WorkspaceInvitation;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -50,6 +59,34 @@ public class Notification {
 
     @Column(name = "read_at", columnDefinition = "DATETIME")
     private Instant readAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "user_id", insertable = false, updatable = false)
+    private User user;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "actor_user_id", insertable = false, updatable = false)
+    private User actorUser;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_task_id", insertable = false, updatable = false)
+    private ProjectTask projectTask;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "workspace_invitation_id", insertable = false, updatable = false)
+    private WorkspaceInvitation workspaceInvitation;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "settlement_id", insertable = false, updatable = false)
+    private Settlement settlement;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected Notification() {
@@ -161,5 +198,68 @@ public class Notification {
      */
     public Instant getReadAt() {
         return readAt;
+    }
+
+    /**
+     * 수신 사용자 참조를 반환합니다.
+     *
+     * @return 수신 사용자
+     */
+    public User getUser() {
+        return user;
+    }
+
+    /**
+     * 관련 Workspace 참조를 반환합니다.
+     *
+     * @return 관련 Workspace 또는 연결되지 않은 경우 null
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * 알림을 발생시킨 사용자 참조를 반환합니다.
+     *
+     * @return 알림을 발생시킨 사용자 또는 연결되지 않은 경우 null
+     */
+    public User getActorUser() {
+        return actorUser;
+    }
+
+    /**
+     * 관련 Project 참조를 반환합니다.
+     *
+     * @return 관련 Project 또는 연결되지 않은 경우 null
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 관련 Task 참조를 반환합니다.
+     *
+     * @return 관련 Task 또는 연결되지 않은 경우 null
+     */
+    public ProjectTask getProjectTask() {
+        return projectTask;
+    }
+
+    /**
+     * 관련 초대 참조를 반환합니다.
+     *
+     * @return 관련 초대 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceInvitation getWorkspaceInvitation() {
+        return workspaceInvitation;
+    }
+
+    /**
+     * 관련 Settlement 참조를 반환합니다.
+     *
+     * @return 관련 Settlement 또는 연결되지 않은 경우 null
+     */
+    public Settlement getSettlement() {
+        return settlement;
     }
 }

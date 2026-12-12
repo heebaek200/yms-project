@@ -1,10 +1,15 @@
 package com.yms.video.entity;
 
+import com.yms.project.entity.VideoProject;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -44,6 +49,22 @@ public class VideoContentPrimaryProjectHistory {
 
     @Column(name = "changed_at", nullable = false, columnDefinition = "DATETIME")
     private Instant changedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "video_content_id", insertable = false, updatable = false)
+    private VideoContent videoContent;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "from_project_id", insertable = false, updatable = false)
+    private VideoProject fromProject;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "to_project_id", insertable = false, updatable = false)
+    private VideoProject toProject;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "changed_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember changedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected VideoContentPrimaryProjectHistory() {
@@ -137,5 +158,41 @@ public class VideoContentPrimaryProjectHistory {
      */
     public Instant getChangedAt() {
         return changedAt;
+    }
+
+    /**
+     * 대상 영상 결과물 참조를 반환합니다.
+     *
+     * @return 대상 영상 결과물
+     */
+    public VideoContent getVideoContent() {
+        return videoContent;
+    }
+
+    /**
+     * 이전 대표 Project 참조를 반환합니다.
+     *
+     * @return 이전 대표 Project 또는 연결되지 않은 경우 null
+     */
+    public VideoProject getFromProject() {
+        return fromProject;
+    }
+
+    /**
+     * 새 대표 Project 참조를 반환합니다.
+     *
+     * @return 새 대표 Project
+     */
+    public VideoProject getToProject() {
+        return toProject;
+    }
+
+    /**
+     * 변경 사용자 참조를 반환합니다.
+     *
+     * @return 변경 사용자
+     */
+    public WorkspaceMember getChangedByMember() {
+        return changedByMember;
     }
 }

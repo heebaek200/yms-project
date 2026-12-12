@@ -13,6 +13,7 @@ import com.yms.auth.service.SessionService;
 import org.springframework.http.HttpHeaders;
 import org.springframework.messaging.Message;
 import org.springframework.messaging.MessageChannel;
+import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.support.ChannelInterceptor;
@@ -61,6 +62,8 @@ public class StompInboundGuard implements ChannelInterceptor {
         // 자격 증명을 처리 결과, 이벤트, 예외나 다운스트림 채널에 남기지 않는다.
         headers.toNativeHeaderMap().keySet().stream().filter(HttpHeaders.AUTHORIZATION::equalsIgnoreCase)
                 .forEach(headers::removeNativeHeader);
+        // 원본 목적지 표시는 클라이언트 입력이 아닌 사용자 목적지 해석기가 지정한다.
+        headers.removeNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION);
         if (command == null || command == StompCommand.DISCONNECT) {
             return message;
         }
@@ -95,23 +98,29 @@ public class StompInboundGuard implements ChannelInterceptor {
             throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
         }
         boolean control = StompReplies.CONTROL_DESTINATION.equals(destination);
-        if ((control && client.controlId != null) || (!control && client.controlId == null)) {
-            throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
-        }
         try {
-            verifyAck(headers);
-            StompClientSessions.Subscription subscription = authorizeSubscription(headers, destination, principal);
-            if (client.subscriptions.putIfAbsent(subscriptionId, subscription) != null) {
-                throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
+            synchronized (client) {
+                if (!client.usedSubscriptionIds.add(subscriptionId.toLowerCase(Locale.ROOT))
+                        || (control && hasControlSubscription(client)) || (!control && client.controlId == null)) {
+                    throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
+                }
+                verifyAck(headers);
+                StompClientSessions.Subscription subscription = authorizeSubscription(headers, destination, principal);
+                client.subscriptions.put(subscriptionId, subscription);
             }
             return message;
         } catch (ApiException exception) {
-            if (control) {
+            if (control || client.controlId == null) {
                 throw exception;
             }
             replies.sendSubscriptionStatus(sessionId, subscriptionId, destination, exception.code());
             return null;
         }
+    }
+
+    private static boolean hasControlSubscription(StompClientSessions.Client client) {
+        return client.subscriptions.values().stream().anyMatch(subscription ->
+                StompReplies.CONTROL_DESTINATION.equals(subscription.requestedDestination()));
     }
 
     private StompClientSessions.Subscription authorizeSubscription(StompHeaderAccessor headers, String destination,
@@ -139,7 +148,9 @@ public class StompInboundGuard implements ChannelInterceptor {
         if (id.equals(client.controlId)) {
             throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
         }
-        client.subscriptions.remove(id);
+        synchronized (client) {
+            client.subscriptions.remove(id);
+        }
         return message;
     }
 
@@ -155,7 +166,6 @@ public class StompInboundGuard implements ChannelInterceptor {
             replies.rejectChatSend(headers.getSessionId(), projectId, clientMessageId, exception.code());
             return null;
         }
-        sessions.recordActivity(principal);
         return message;
     }
 

@@ -1,10 +1,15 @@
 package com.yms.settlement.entity;
 
+import com.yms.workspace.entity.Workspace;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
@@ -60,6 +65,26 @@ public class Settlement {
 
     @Column(name = "paid_at", columnDefinition = "DATETIME")
     private Instant paidAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "worker_member_id", insertable = false, updatable = false)
+    private WorkspaceMember workerMember;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "created_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember createdByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "confirmed_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember confirmedByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "paid_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember paidByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected Settlement() {
@@ -189,5 +214,50 @@ public class Settlement {
      */
     public Instant getPaidAt() {
         return paidAt;
+    }
+
+    /**
+     * 소속 Workspace 참조를 반환합니다.
+     *
+     * @return 소속 Workspace
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * 정산 대상 작업자 참조를 반환합니다.
+     *
+     * @return 정산 대상 작업자
+     */
+    public WorkspaceMember getWorkerMember() {
+        return workerMember;
+    }
+
+    /**
+     * DRAFT 생성 사용자 참조를 반환합니다.
+     *
+     * @return DRAFT 생성 사용자
+     */
+    public WorkspaceMember getCreatedByMember() {
+        return createdByMember;
+    }
+
+    /**
+     * 확정 사용자 참조를 반환합니다.
+     *
+     * @return 확정 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getConfirmedByMember() {
+        return confirmedByMember;
+    }
+
+    /**
+     * 지급 완료 처리 사용자 참조를 반환합니다.
+     *
+     * @return 지급 완료 처리 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getPaidByMember() {
+        return paidByMember;
     }
 }

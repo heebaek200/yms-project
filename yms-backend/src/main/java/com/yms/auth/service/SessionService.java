@@ -5,6 +5,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.Objects;
 
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
@@ -50,14 +51,34 @@ public class SessionService {
         issuances.lockOpen(issuanceToken);
     }
 
-    /** 자격 검증이 끝난 사용자에게 기존 세션 교체와 새 세션 발급을 하나의 변경으로 적용한다. */
+    /**
+     * 자격 검증 전에 현재 쿠키가 가리키는 활성 세션을 기록한다.
+     *
+     * @param previousCookie 인증 요청에 첨부된 기존 브라우저 쿠키
+     * @return 발급 시 다시 검증할 교체 대상
+     */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public ReplacementContext captureReplacement(String previousCookie) {
+        return new ReplacementContext(observeActiveSessionId(previousCookie));
+    }
+
+    /**
+     * 자격 검증이 끝난 사용자에게 기존 세션 교체와 새 세션 발급을 하나의 변경으로 적용한다.
+     *
+     * @param issuanceToken 준비 단계가 반환한 발급 시도 토큰
+     * @param replacement 자격 검증 전에 기록한 교체 대상
+     * @param userId 자격 검증을 마친 사용자 ID
+     * @param authMethod 검증한 인증 방식
+     * @return 새 세션의 발급 결과
+     * @throws ApiException 발급 시도가 끝났거나 기존 활성 세션을 교체할 수 없을 때
+     */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public SessionGrant issue(String issuanceToken, String previousCookie, long userId, String authMethod) {
+    public SessionGrant issue(String issuanceToken, ReplacementContext replacement, long userId, String authMethod) {
+        Long priorId = Objects.requireNonNull(replacement, "Capture the session before verifying credentials").sessionId;
         if (!"EMAIL_PASSWORD".equals(authMethod) && !"GOOGLE".equals(authMethod)) {
             throw new IllegalArgumentException("Unsupported session authentication method");
         }
         AuthSessionIssuance issuance = issuances.lockOpen(issuanceToken);
-        Long priorId = observeActiveSessionId(previousCookie);
         if (priorId != null) {
             AuthSession prior = lockSession(priorId);
             if (!active(prior, clock.instant())) {
@@ -237,6 +258,15 @@ public class SessionService {
     private static void requireMatchingContext(AuthSession session, byte[] expectedContext) {
         if (expectedContext != null && !MessageDigest.isEqual(session.getSessionContext(), expectedContext)) {
             throw new ApiException(ApiErrorCode.AUTH_SESSION_CHANGED);
+        }
+    }
+
+    /** 자격 검증 전에 조회한 활성 세션의 교체 조건을 보관한다. */
+    public static final class ReplacementContext {
+        private final Long sessionId;
+
+        private ReplacementContext(Long sessionId) {
+            this.sessionId = sessionId;
         }
     }
 }

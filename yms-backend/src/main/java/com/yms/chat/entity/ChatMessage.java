@@ -1,10 +1,15 @@
 package com.yms.chat.entity;
 
+import com.yms.project.entity.ProjectMember;
+import com.yms.project.entity.VideoProject;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -32,6 +37,14 @@ public class ChatMessage {
 
     @Column(name = "sent_at", nullable = false, columnDefinition = "DATETIME")
     private Instant sentAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "sender_project_member_id", insertable = false, updatable = false)
+    private ProjectMember senderProjectMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ChatMessage() {
@@ -89,5 +102,23 @@ public class ChatMessage {
      */
     public Instant getSentAt() {
         return sentAt;
+    }
+
+    /**
+     * 채팅방 역할을 하는 Project 참조를 반환합니다.
+     *
+     * @return 채팅방 역할을 하는 Project
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 발신 Project Member 참조를 반환합니다.
+     *
+     * @return 발신 Project Member
+     */
+    public ProjectMember getSenderProjectMember() {
+        return senderProjectMember;
     }
 }

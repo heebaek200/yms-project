@@ -1,10 +1,14 @@
 package com.yms.auth.entity;
 
+import com.yms.user.entity.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -29,6 +33,10 @@ public class GoogleIdentity {
 
     @Column(name = "created_at", nullable = false, columnDefinition = "DATETIME")
     private Instant createdAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "user_id", insertable = false, updatable = false)
+    private User user;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected GoogleIdentity() {
@@ -92,5 +100,14 @@ public class GoogleIdentity {
      */
     public Instant getCreatedAt() {
         return createdAt;
+    }
+
+    /**
+     * 연결된 YMS 사용자 참조를 반환합니다.
+     *
+     * @return 연결된 YMS 사용자
+     */
+    public User getUser() {
+        return user;
     }
 }

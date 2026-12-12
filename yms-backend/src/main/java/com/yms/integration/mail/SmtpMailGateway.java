@@ -4,6 +4,7 @@ import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
 import java.util.Locale;
 import java.util.Properties;
+import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
@@ -12,6 +13,7 @@ import org.springframework.stereotype.Component;
 
 /** Sends application email through the configured TLS-only SMTP connection. */
 @Component
+@Profile("!test")
 public class SmtpMailGateway implements MailGateway {
 
     private final JavaMailSenderImpl sender;

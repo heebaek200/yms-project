@@ -9,6 +9,7 @@ import org.springframework.messaging.MessageHandler;
 import org.springframework.messaging.simp.SimpMessageHeaderAccessor;
 import org.springframework.messaging.simp.SimpMessageType;
 import org.springframework.messaging.support.ExecutorChannelInterceptor;
+import org.springframework.messaging.support.NativeMessageHeaderAccessor;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -44,7 +45,10 @@ public class StompOutboundGuard implements ExecutorChannelInterceptor {
             return null;
         }
         StompClientSessions.Subscription subscription = client.subscriptions.get(subscriptionId);
-        if (subscription == null) {
+        String brokerDestination = SimpMessageHeaderAccessor.getDestination(message.getHeaders());
+        String originalDestination = NativeMessageHeaderAccessor.getFirstNativeHeader(
+                SimpMessageHeaderAccessor.ORIGINAL_DESTINATION, message.getHeaders());
+        if (subscription == null || !subscription.matchesBrokerFrame(brokerDestination, originalDestination)) {
             return null;
         }
         try {
@@ -56,7 +60,7 @@ public class StompOutboundGuard implements ExecutorChannelInterceptor {
                     return null;
                 }
             }
-            return message;
+            return client.subscriptions.get(subscriptionId) == subscription ? message : null;
         } catch (ApiException exception) {
             registry.invalidate(sessionId, subscriptionId, client);
             return null;

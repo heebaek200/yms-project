@@ -1,10 +1,14 @@
 package com.yms.project.entity;
 
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -44,6 +48,14 @@ public class ProjectMemberHistory {
 
     @Column(name = "changed_at", nullable = false, columnDefinition = "DATETIME")
     private Instant changedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_member_id", insertable = false, updatable = false)
+    private ProjectMember projectMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "changed_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember changedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectMemberHistory() {
@@ -137,5 +149,23 @@ public class ProjectMemberHistory {
      */
     public Instant getChangedAt() {
         return changedAt;
+    }
+
+    /**
+     * 대상 Project Member 참조를 반환합니다.
+     *
+     * @return 대상 Project Member
+     */
+    public ProjectMember getProjectMember() {
+        return projectMember;
+    }
+
+    /**
+     * 처리자 참조를 반환합니다.
+     *
+     * @return 처리자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getChangedByMember() {
+        return changedByMember;
     }
 }

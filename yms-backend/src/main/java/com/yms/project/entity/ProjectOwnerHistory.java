@@ -1,10 +1,14 @@
 package com.yms.project.entity;
 
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -32,6 +36,22 @@ public class ProjectOwnerHistory {
 
     @Column(name = "changed_at", nullable = false, columnDefinition = "DATETIME")
     private Instant changedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "from_project_member_id", insertable = false, updatable = false)
+    private ProjectMember fromProjectMember;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "to_project_member_id", insertable = false, updatable = false)
+    private ProjectMember toProjectMember;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "changed_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember changedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectOwnerHistory() {
@@ -89,5 +109,41 @@ public class ProjectOwnerHistory {
      */
     public Instant getChangedAt() {
         return changedAt;
+    }
+
+    /**
+     * 대상 Project 참조를 반환합니다.
+     *
+     * @return 대상 Project
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 이전 Owner 참조를 반환합니다.
+     *
+     * @return 이전 Owner
+     */
+    public ProjectMember getFromProjectMember() {
+        return fromProjectMember;
+    }
+
+    /**
+     * 새 Owner 참조를 반환합니다.
+     *
+     * @return 새 Owner
+     */
+    public ProjectMember getToProjectMember() {
+        return toProjectMember;
+    }
+
+    /**
+     * 처리자 참조를 반환합니다.
+     *
+     * @return 처리자
+     */
+    public WorkspaceMember getChangedByMember() {
+        return changedByMember;
     }
 }

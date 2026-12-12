@@ -1,10 +1,18 @@
 package com.yms.finance.entity;
 
+import com.yms.channel.entity.Channel;
+import com.yms.project.entity.VideoProject;
+import com.yms.projectgroup.entity.ProjectGroup;
+import com.yms.workspace.entity.Workspace;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
@@ -72,6 +80,34 @@ public class Expense {
 
     @Column(name = "voided_at", columnDefinition = "DATETIME")
     private Instant voidedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "channel_id", insertable = false, updatable = false)
+    private Channel channel;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_group_id", insertable = false, updatable = false)
+    private ProjectGroup projectGroup;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "recorded_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember recordedByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "updated_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember updatedByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "voided_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember voidedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected Expense() {
@@ -237,5 +273,68 @@ public class Expense {
      */
     public Instant getVoidedAt() {
         return voidedAt;
+    }
+
+    /**
+     * 소속 Workspace 참조를 반환합니다.
+     *
+     * @return 소속 Workspace
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * Channel 직접 귀속 시 사용 참조를 반환합니다.
+     *
+     * @return Channel 직접 귀속 시 사용 또는 연결되지 않은 경우 null
+     */
+    public Channel getChannel() {
+        return channel;
+    }
+
+    /**
+     * ProjectGroup 직접 귀속 시 사용 참조를 반환합니다.
+     *
+     * @return ProjectGroup 직접 귀속 시 사용 또는 연결되지 않은 경우 null
+     */
+    public ProjectGroup getProjectGroup() {
+        return projectGroup;
+    }
+
+    /**
+     * Project 직접 귀속 시 사용 참조를 반환합니다.
+     *
+     * @return Project 직접 귀속 시 사용 또는 연결되지 않은 경우 null
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 최초 입력자 참조를 반환합니다.
+     *
+     * @return 최초 입력자
+     */
+    public WorkspaceMember getRecordedByMember() {
+        return recordedByMember;
+    }
+
+    /**
+     * 마지막 수정자 참조를 반환합니다.
+     *
+     * @return 마지막 수정자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getUpdatedByMember() {
+        return updatedByMember;
+    }
+
+    /**
+     * 무효 처리 사용자 참조를 반환합니다.
+     *
+     * @return 무효 처리 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getVoidedByMember() {
+        return voidedByMember;
     }
 }

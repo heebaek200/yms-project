@@ -64,7 +64,8 @@ class SessionIssuanceConcurrencyTest {
         return () -> {
             bothReady.await(5, TimeUnit.SECONDS);
             try {
-                return new Outcome(sessions.issue(issuance, null, userId, "EMAIL_PASSWORD"), null);
+                return new Outcome(sessions.issue(issuance, sessions.captureReplacement(null),
+                        userId, "EMAIL_PASSWORD"), null);
             } catch (ApiException failure) {
                 return new Outcome(null, failure.code());
             }

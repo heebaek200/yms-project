@@ -1,10 +1,16 @@
 package com.yms.task.entity;
 
+import com.yms.project.entity.ProjectMember;
+import com.yms.project.entity.VideoProject;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.math.BigDecimal;
@@ -69,6 +75,30 @@ public class ProjectTask {
 
     @Column(name = "deleted_at", columnDefinition = "DATETIME")
     private Instant deletedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_id", insertable = false, updatable = false)
+    private VideoProject project;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "task_type_id", insertable = false, updatable = false)
+    private TaskType taskType;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "assignee_project_member_id", insertable = false, updatable = false)
+    private ProjectMember assigneeProjectMember;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "created_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember createdByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "updated_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember updatedByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "deleted_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember deletedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ProjectTask() {
@@ -225,5 +255,59 @@ public class ProjectTask {
      */
     public Instant getDeletedAt() {
         return deletedAt;
+    }
+
+    /**
+     * Project 참조를 반환합니다.
+     *
+     * @return Project
+     */
+    public VideoProject getProject() {
+        return project;
+    }
+
+    /**
+     * 작업 종류 참조를 반환합니다.
+     *
+     * @return 작업 종류
+     */
+    public TaskType getTaskType() {
+        return taskType;
+    }
+
+    /**
+     * 담당 Project Member 참조를 반환합니다.
+     *
+     * @return 담당 Project Member
+     */
+    public ProjectMember getAssigneeProjectMember() {
+        return assigneeProjectMember;
+    }
+
+    /**
+     * 생성 사용자 참조를 반환합니다.
+     *
+     * @return 생성 사용자
+     */
+    public WorkspaceMember getCreatedByMember() {
+        return createdByMember;
+    }
+
+    /**
+     * 최종 수정 사용자 참조를 반환합니다.
+     *
+     * @return 최종 수정 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getUpdatedByMember() {
+        return updatedByMember;
+    }
+
+    /**
+     * 논리 삭제 사용자 참조를 반환합니다.
+     *
+     * @return 논리 삭제 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getDeletedByMember() {
+        return deletedByMember;
     }
 }

@@ -1,10 +1,14 @@
 package com.yms.workspace.entity;
 
+import com.yms.user.entity.User;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -41,6 +45,18 @@ public class WorkspaceInvitation {
 
     @Column(name = "responded_at", columnDefinition = "DATETIME")
     private Instant respondedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "invited_user_id", insertable = false, updatable = false)
+    private User invitedUser;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "invited_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember invitedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected WorkspaceInvitation() {
@@ -125,5 +141,32 @@ public class WorkspaceInvitation {
      */
     public Instant getRespondedAt() {
         return respondedAt;
+    }
+
+    /**
+     * 초대 대상 Workspace 참조를 반환합니다.
+     *
+     * @return 초대 대상 Workspace
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * 이미 가입된 사용자 또는 가입 후 연결된 사용자 참조를 반환합니다.
+     *
+     * @return 이미 가입된 사용자 또는 가입 후 연결된 사용자 또는 연결되지 않은 경우 null
+     */
+    public User getInvitedUser() {
+        return invitedUser;
+    }
+
+    /**
+     * 초대한 OWNER / ADMIN 참조를 반환합니다.
+     *
+     * @return 초대한 OWNER / ADMIN
+     */
+    public WorkspaceMember getInvitedByMember() {
+        return invitedByMember;
     }
 }

@@ -1,10 +1,15 @@
 package com.yms.settlement.entity;
 
+import com.yms.task.entity.ProjectTask;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -36,6 +41,14 @@ public class SettlementItem {
 
     @Column(name = "completed_at_snapshot", nullable = false, columnDefinition = "DATETIME")
     private Instant completedAtSnapshot;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "settlement_id", insertable = false, updatable = false)
+    private Settlement settlement;
+
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_task_id", insertable = false, updatable = false)
+    private ProjectTask projectTask;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected SettlementItem() {
@@ -102,5 +115,23 @@ public class SettlementItem {
      */
     public Instant getCompletedAtSnapshot() {
         return completedAtSnapshot;
+    }
+
+    /**
+     * Settlement Header 참조를 반환합니다.
+     *
+     * @return Settlement Header
+     */
+    public Settlement getSettlement() {
+        return settlement;
+    }
+
+    /**
+     * 정산 대상 Task 참조를 반환합니다.
+     *
+     * @return 정산 대상 Task
+     */
+    public ProjectTask getProjectTask() {
+        return projectTask;
     }
 }

@@ -2,9 +2,12 @@ package com.yms.auth.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -26,6 +29,10 @@ public class AuthAccessToken {
 
     @Column(name = "expires_at", nullable = false, columnDefinition = "DATETIME")
     private Instant expiresAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "auth_session_id", insertable = false, updatable = false)
+    private AuthSession authSession;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected AuthAccessToken() {
@@ -78,5 +85,14 @@ public class AuthAccessToken {
      */
     public Instant getExpiresAt() {
         return expiresAt;
+    }
+
+    /**
+     * 발급에 사용한 서버 세션 참조를 반환합니다.
+     *
+     * @return 발급에 사용한 서버 세션
+     */
+    public AuthSession getAuthSession() {
+        return authSession;
     }
 }

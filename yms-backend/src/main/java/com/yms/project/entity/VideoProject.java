@@ -1,10 +1,17 @@
 package com.yms.project.entity;
 
+import com.yms.channel.entity.Channel;
+import com.yms.projectgroup.entity.ProjectGroup;
+import com.yms.workspace.entity.Workspace;
+import com.yms.workspace.entity.WorkspaceMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.Version;
 import java.time.Instant;
@@ -74,6 +81,34 @@ public class VideoProject {
 
     @Column(name = "deleted_at", columnDefinition = "DATETIME")
     private Instant deletedAt;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "workspace_id", insertable = false, updatable = false)
+    private Workspace workspace;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "channel_id", insertable = false, updatable = false)
+    private Channel channel;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "project_group_id", insertable = false, updatable = false)
+    private ProjectGroup projectGroup;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "owner_member_id", insertable = false, updatable = false)
+    private WorkspaceMember ownerMember;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "created_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember createdByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "archived_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember archivedByMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "deleted_by_member_id", insertable = false, updatable = false)
+    private WorkspaceMember deletedByMember;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected VideoProject() {
@@ -248,5 +283,68 @@ public class VideoProject {
      */
     public Instant getDeletedAt() {
         return deletedAt;
+    }
+
+    /**
+     * 소속 Workspace 참조를 반환합니다.
+     *
+     * @return 소속 Workspace
+     */
+    public Workspace getWorkspace() {
+        return workspace;
+    }
+
+    /**
+     * 담당 Channel 참조를 반환합니다.
+     *
+     * @return 담당 Channel
+     */
+    public Channel getChannel() {
+        return channel;
+    }
+
+    /**
+     * 선택적 ProjectGroup 참조를 반환합니다.
+     *
+     * @return 선택적 ProjectGroup 또는 연결되지 않은 경우 null
+     */
+    public ProjectGroup getProjectGroup() {
+        return projectGroup;
+    }
+
+    /**
+     * Project 소유자 참조를 반환합니다.
+     *
+     * @return Project 소유자
+     */
+    public WorkspaceMember getOwnerMember() {
+        return ownerMember;
+    }
+
+    /**
+     * Project 최초 생성자 참조를 반환합니다.
+     *
+     * @return Project 최초 생성자
+     */
+    public WorkspaceMember getCreatedByMember() {
+        return createdByMember;
+    }
+
+    /**
+     * 보관 처리 사용자 참조를 반환합니다.
+     *
+     * @return 보관 처리 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getArchivedByMember() {
+        return archivedByMember;
+    }
+
+    /**
+     * 삭제 처리 사용자 참조를 반환합니다.
+     *
+     * @return 삭제 처리 사용자 또는 연결되지 않은 경우 null
+     */
+    public WorkspaceMember getDeletedByMember() {
+        return deletedByMember;
     }
 }

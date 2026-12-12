@@ -1,10 +1,15 @@
 package com.yms.chat.entity;
 
+import com.yms.project.entity.ProjectMember;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
+import jakarta.persistence.JoinColumn;
+import jakarta.persistence.ManyToOne;
+import jakarta.persistence.OneToOne;
 import jakarta.persistence.Table;
 import java.time.Instant;
 
@@ -26,6 +31,14 @@ public class ChatRoomRead {
 
     @Column(name = "last_read_at", columnDefinition = "DATETIME")
     private Instant lastReadAt;
+
+    @OneToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "project_member_id", insertable = false, updatable = false)
+    private ProjectMember projectMember;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "last_read_message_id", insertable = false, updatable = false)
+    private ChatMessage lastReadMessage;
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected ChatRoomRead() {
@@ -65,5 +78,23 @@ public class ChatRoomRead {
      */
     public Instant getLastReadAt() {
         return lastReadAt;
+    }
+
+    /**
+     * Project 참여자 참조를 반환합니다.
+     *
+     * @return Project 참여자
+     */
+    public ProjectMember getProjectMember() {
+        return projectMember;
+    }
+
+    /**
+     * 마지막으로 확인한 메시지 참조를 반환합니다.
+     *
+     * @return 마지막으로 확인한 메시지 또는 연결되지 않은 경우 null
+     */
+    public ChatMessage getLastReadMessage() {
+        return lastReadMessage;
     }
 }
