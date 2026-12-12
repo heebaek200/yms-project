@@ -18,12 +18,12 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import com.yms.integration.mail.MailGateway;
+import com.yms.support.MysqlTestConfiguration;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -36,7 +36,6 @@ import org.springframework.test.util.AopTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
-import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -46,7 +45,7 @@ import static org.mockito.Mockito.doAnswer;
 
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(EmailAuthApiTest.Database.class)
+@Import({MysqlTestConfiguration.class, EmailAuthApiTest.MailConfiguration.class})
 class EmailAuthApiTest {
     private static final String ORIGIN = "http://localhost:5173";
     private static final InetAddress ISSUANCE_SOURCE = InetAddress.getLoopbackAddress();
@@ -362,13 +361,7 @@ class EmailAuthApiTest {
     }
 
     @TestConfiguration(proxyBeanMethods = false)
-    static class Database {
-        @Bean
-        @ServiceConnection
-        MySQLContainer mysql() {
-            return new MySQLContainer("mysql:8.4").withDatabaseName("yms_email_auth_test");
-        }
-
+    static class MailConfiguration {
         @Bean
         @Primary
         CapturingMail emailAuthMail() {

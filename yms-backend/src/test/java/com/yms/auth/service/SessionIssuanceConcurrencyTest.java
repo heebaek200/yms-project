@@ -11,23 +11,20 @@ import java.util.concurrent.TimeUnit;
 
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
+import com.yms.support.MysqlTestConfiguration;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
-import org.testcontainers.mysql.MySQLContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
 @ActiveProfiles("test")
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@Import(SessionIssuanceConcurrencyTest.Database.class)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "yms.test.api=session-issuance")
+@Import(MysqlTestConfiguration.class)
 @Sql(scripts = "/db/fixtures/foundation.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class SessionIssuanceConcurrencyTest {
     @Autowired
@@ -80,13 +77,4 @@ class SessionIssuanceConcurrencyTest {
     private record Outcome(SessionGrant grant, ApiErrorCode error) {
     }
 
-    @TestConfiguration(proxyBeanMethods = false)
-    static class Database {
-
-        @Bean
-        @ServiceConnection
-        MySQLContainer mysql() {
-            return new MySQLContainer("mysql:8.4").withDatabaseName("yms_concurrency_test");
-        }
-    }
 }
