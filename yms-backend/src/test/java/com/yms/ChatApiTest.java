@@ -86,7 +86,8 @@ class ChatApiTest {
         jdbc.update("""
                 INSERT INTO project_members (project_member_id, project_id, workspace_member_id, permission_level,
                     is_active, joined_at) VALUES (90601, 90501, 301, 'EDIT', TRUE, CURRENT_TIMESTAMP),
-                    (90602, 90501, 302, 'VIEW', TRUE, CURRENT_TIMESTAMP)
+                    (90602, 90501, 302, 'VIEW', TRUE, CURRENT_TIMESTAMP),
+                    (90603, 90501, 303, 'LEGACY', TRUE, CURRENT_TIMESTAMP)
                 """);
         jdbc.update("""
                 INSERT INTO chat_messages (chat_message_id, project_id, sender_project_member_id, client_message_id,
@@ -117,6 +118,10 @@ class ChatApiTest {
             assertThat(request(client, adminOutsideRoom, "GET", ROOMS, null, 200)
                     .path("data").path("totalCount").longValue()).isZero();
             assertThat(request(client, adminOutsideRoom, "GET", ROOMS + "/501", null, 403)
+                    .path("errorCode").stringValue()).isEqualTo("FORBIDDEN_CHAT_ACCESS");
+            assertThat(request(client, adminOutsideRoom, "GET", ROOMS + "/" + LIVE_ROOM, null, 403)
+                    .path("errorCode").stringValue()).isEqualTo("FORBIDDEN_CHAT_ACCESS");
+            assertThat(request(client, adminOutsideRoom, "GET", "/api/projects/" + LIVE_ROOM + "/messages", null, 403)
                     .path("errorCode").stringValue()).isEqualTo("FORBIDDEN_CHAT_ACCESS");
             assertThat(request(client, worker, "GET", "/api/workspaces/202/chat-rooms/501", null, 403)
                     .path("errorCode").stringValue()).isEqualTo("FORBIDDEN_CHAT_ACCESS");
@@ -224,6 +229,9 @@ class ChatApiTest {
                     LIVE_ROOM)).isEqualTo(1);
             assertThat(recipient.frames.received.poll(350, TimeUnit.MILLISECONDS)).isNull();
 
+            assertThat(request(client, adminOutsideRoom, "PATCH", "/api/projects/" + LIVE_ROOM + "/messages/read",
+                    "{\"lastReadMessageId\":" + messageId + "}", 403).path("errorCode").stringValue())
+                    .isEqualTo("FORBIDDEN_CHAT_ACCESS");
             JsonNode archived = request(client, owner, "GET", ROOMS + "/" + LIVE_ROOM, null, 200).path("data");
             assertThat(archived.path("archived").booleanValue()).isTrue();
             JsonNode read = request(client, owner, "PATCH", "/api/projects/" + LIVE_ROOM + "/messages/read",

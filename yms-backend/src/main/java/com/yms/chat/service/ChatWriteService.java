@@ -174,7 +174,8 @@ public class ChatWriteService {
                 """, ProjectMember.class).setParameter("projectId", projectId)
                 .setParameter("workspaceMemberId", workspaceMemberId).setLockMode(LockModeType.PESSIMISTIC_WRITE)
                 .getResultList().stream().findFirst().orElseThrow(ChatWriteService::forbiddenChat);
-        if (!member.isActive()) {
+        String permission = member.getPermissionLevel();
+        if (!member.isActive() || (!"EDIT".equals(permission) && !"VIEW".equals(permission))) {
             throw forbiddenChat();
         }
         return new Participant(project, member.getProjectMemberId());

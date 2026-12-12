@@ -189,6 +189,18 @@ class TaskApiTest {
         }
     }
 
+    @Test
+    void mutationHidesTaskExistenceUntilProjectWriteAccessIsVerified() throws Exception {
+        SessionGrant outsider = session(103L);
+        SessionGrant owner = session(101L);
+        String version = "{\"expectedVersion\":0}";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            error(request(client, outsider, "DELETE", TASKS + "/801", version), 403, "FORBIDDEN_PROJECT_ACCESS");
+            error(request(client, outsider, "DELETE", TASKS + "/99999", version), 403, "FORBIDDEN_PROJECT_ACCESS");
+            error(request(client, owner, "DELETE", TASKS + "/99999", version), 404, "TASK_NOT_FOUND");
+        }
+    }
+
     private JsonNode transition(HttpClient client, SessionGrant session, String endpoint, String state, int version)
             throws Exception {
         return data(request(client, session, "PATCH", endpoint + "/status",

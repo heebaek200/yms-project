@@ -31,6 +31,7 @@ public class ChatQueries {
             LEFT JOIN User senderUser ON senderUser.userId = senderMember.userId
             WHERE w.workspaceId = :workspaceId AND w.isDeleted = false
               AND m.status = 'ACTIVE' AND pm.isActive = true AND p.deletedAt IS NULL
+              AND pm.permissionLevel IN ('EDIT', 'VIEW')
             """;
     private static final String ROOM_FIELDS = """
             SELECT pm.projectMemberId, m.userId, p.projectId, p.title, p.archivedAt

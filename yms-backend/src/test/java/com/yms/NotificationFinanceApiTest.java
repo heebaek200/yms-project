@@ -105,6 +105,10 @@ class NotificationFinanceApiTest {
             assertThat(third.path("unreadCount").longValue()).isEqualTo(103);
             assertThat(third.path("nextCursor").isNull()).isTrue();
             rejects(client, owner, "GET", INBOX + "?beforeNotificationId=83001", null, 400, "INVALID_INPUT_VALUE");
+            rejects(client, owner, "GET", INBOX + "?beforeNotificationId=", null, 400, "INVALID_INPUT_VALUE");
+            rejects(client, owner, "GET", INBOX + "?limit=", null, 400, "INVALID_INPUT_VALUE");
+            rejects(client, owner, "PATCH", INBOX + "/read-all?workspaceId=", null, 400, "INVALID_INPUT_VALUE");
+            assertThat(readAt(83002)).isNull();
             rejects(client, owner, "PATCH", INBOX + "/83003/read", null, 404, "NOTIFICATION_NOT_FOUND");
             String previouslyRead = readAt(83004);
             assertThat(call(client, owner, "PATCH", INBOX + "/83004/read", null, 200).toString())

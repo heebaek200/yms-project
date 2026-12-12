@@ -170,14 +170,19 @@ public class TaskWriteService {
     }
 
     private LockedTask lockTask(long userId, long projectId, long taskId, Long requestedAssignee, long version) {
-        long previousAssignee = tasks.findAssignee(projectId, taskId)
-                .orElseThrow(() -> new ApiException(ApiErrorCode.TASK_NOT_FOUND));
-        List<Long> toLock = requestedAssignee == null ? List.of(previousAssignee)
-                : List.of(previousAssignee, requestedAssignee);
+        Long previousAssignee = tasks.findAssignee(projectId, taskId).orElse(null);
+        List<Long> toLock = List.of();
+        if (previousAssignee != null) {
+            toLock = requestedAssignee == null ? List.of(previousAssignee) : List.of(previousAssignee, requestedAssignee);
+        }
         Scope scope = permissions.lockForWrite(projectId, userId, toLock);
+        // 접근 검사 이전에는 작업의 존재 여부를 공개하지 않는다.
+        if (previousAssignee == null) {
+            throw new ApiException(ApiErrorCode.TASK_NOT_FOUND);
+        }
         ProjectTask task = tasks.findForWrite(projectId, taskId)
                 .orElseThrow(() -> new ApiException(ApiErrorCode.TASK_NOT_FOUND));
-        if (task.getVersion() != version || task.getAssigneeProjectMemberId() != previousAssignee) {
+        if (task.getVersion() != version || !Objects.equals(task.getAssigneeProjectMemberId(), previousAssignee)) {
             throw new ApiException(ApiErrorCode.TASK_VERSION_CONFLICT);
         }
         if (queries.settled(Set.of(taskId)).contains(taskId)) {

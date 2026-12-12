@@ -228,6 +228,24 @@ class EmailAuthApiTest {
         }
     }
 
+    @Test
+    void countsSupplementaryNameCharactersConsistentlyWithTheProfile() throws Exception {
+        String email = "unicode-name@example.test";
+        String link = signupTokens.issueEmail(email);
+        String supplementary = "\uD83D\uDE00";
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            assertError(post(client, "/signup/confirm",
+                    Map.of("name", supplementary, "password", "temporary", "token", link), prepare()),
+                    400, "INVALID_INPUT_VALUE");
+            assertThat(accountCount(email)).isZero();
+            String name = supplementary.repeat(50);
+            HttpResponse<String> accepted = post(client, "/signup/confirm",
+                    Map.of("name", name, "password", "temporary", "token", link), prepare());
+            assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(201);
+            assertThat(read(accepted).path("data").path("name").stringValue()).isEqualTo(name);
+        }
+    }
+
     private String prepare() {
         return issuances.prepare(ISSUANCE_SOURCE);
     }
