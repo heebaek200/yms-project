@@ -121,6 +121,11 @@ class ProfileApiTest {
         SessionGrant session = sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()),
                 sessions.captureReplacement(null), 4102L, "EMAIL_PASSWORD");
         try (HttpClient client = HttpClient.newHttpClient()) {
+            JsonNode before = data(client.send(authenticatedRequest(session).build(),
+                    HttpResponse.BodyHandlers.ofString()));
+            assertThat(before.path("googleLinked").booleanValue()).isFalse();
+            assertThat(before.path("roles").isEmpty()).isTrue();
+
             JsonNode updated = data(patch(client, session, "{\"roles\":[\"EDITOR\",\"EDITOR\"]}"));
             assertThat(updated.path("roles").size()).isOne();
             assertThat(updated.path("roles").path(0).stringValue()).isEqualTo("EDITOR");

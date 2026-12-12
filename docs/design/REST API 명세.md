@@ -132,7 +132,7 @@ errors가 없는 경우 null을 반환합니다.
 | 403 Forbidden | 인증됐으나 해당 리소스 또는 기능 권한 없음 |
 | 404 Not Found | 존재하지 않거나 접근 범위에서 찾을 수 없는 리소스 |
 | 409 Conflict | 중복, 현재 상태 충돌, 잘못된 상태 전이 |
-| 429 Too Many Requests | 요청 횟수 제한 초과 |
+| 429 Too Many Requests | 요청 한도 초과 |
 | 500 Internal Server Error | 처리되지 않은 API 오류. 공통 오류 응답의 `errorCode`는 `INTERNAL_SERVER_ERROR`, `errors`는 null |
 | 502 Bad Gateway | 외부 API 응답 오류 |
 | 503 Service Unavailable | 외부 API 또는 서비스 일시 장애 |
@@ -314,6 +314,8 @@ PATCH /api/users/me/profile
 아래 Google 인증 응답에는 `Cache-Control: no-store`를 적용합니다. 로그인·연결 시도의 쿠키 `yms_google_attempt`와 외부 이메일 확인 쿠키 `yms_google_signup`는 `Path=/api/auth/google`의 호스트 전용 `HttpOnly`·`Secure`·`SameSite=Lax` 쿠키입니다. 최대 유효기간은 각각 10분·30분입니다.
 
 로그인 시작·완료 및 외부 이메일 확인 POST는 `X-YMS-Auth-Revision`을 필수로 받습니다. 값은 [브라우저 인증 변경값](화면%20설계.md#브라우저-세션-및-workspace-복원-정책)입니다. 헤더 누락·형식 오류는 `400 INVALID_INPUT_VALUE`입니다. 완료·확인 시 시작할 때의 값과 다르면 `409 AUTH_SESSION_CHANGED`이며 결과, 가입 토큰, 서버 세션과 쿠키를 변경하지 않습니다.
+
+로그인·계정 연결 시작이 [진행 중인 시도 한도](인증%20설계.md#인증-요청-제한)에 도달하면 `429 AUTH_RATE_LIMITED`와 `Retry-After`를 반환하며 새 시도와 `yms_google_attempt` 쿠키를 발급하지 않습니다.
 
 ### 3.5.1. Google 로그인 시작
 
@@ -980,7 +982,7 @@ Query:
 
 `notifications`는 `timestamp`, `notificationId` 내림차순입니다. 커서가 있으면 커서보다 이른 시각 또는 같은 시각에서 ID가 작은 항목으로 제한합니다. 다음 페이지는 같은 `workspaceId`와 `unreadOnly` 조건을 유지하고, 이전 응답의 `nextCursor.timestamp`와 `nextCursor.notificationId`를 각각 `beforeTimestamp`, `beforeNotificationId`로 전달합니다.
 
-`200 OK`의 `unreadCount`는 현재 사용자와 선택한 제작팀 범위의 전체 미확인 수이며 `unreadOnly`, 커서와 `limit`을 적용하기 전에 계산합니다. `notifications`에는 최대 `limit`개를 반환하고, 대상이 없으면 빈 배열을 반환합니다. `nextCursor`는 같은 조회 범위에 더 오래된 항목이 있으면 마지막으로 반환한 알림의 `timestamp`와 `notificationId`를 담은 객체이며, 마지막 페이지와 빈 페이지에서는 `null`입니다.
+`200 OK`의 `unreadCount`는 현재 사용자와 선택한 제작팀 범위의 전체 미확인 수이며 `unreadOnly`, 커서와 `limit`을 적용하기 전에 계산합니다. `unreadCount`와 `notifications`는 같은 조회 시점의 값입니다. `notifications`에는 최대 `limit`개를 반환하고, 대상이 없으면 빈 배열을 반환합니다. `nextCursor`는 같은 조회 범위에 더 오래된 항목이 있으면 마지막으로 반환한 알림의 `timestamp`와 `notificationId`를 담은 객체이며, 마지막 페이지와 빈 페이지에서는 `null`입니다.
 
 `limit=1` 응답 예:
 
@@ -2669,7 +2671,7 @@ GET /api/workspaces/{workspaceId}/analytics
 | INVALID_GOOGLE_RESULT | 400 | Google 로그인 완료에 사용할 결과가 없거나 만료·사용됨 |
 | POLICY_VERSION_CHANGED | 409 | 제출한 동의 버전이 현재 정책 버전과 다름 |
 | INVALID_SIGNUP_TOKEN | 400 | 가입 확인 토큰 만료·재사용·부재 또는 가입 완료 |
-| AUTH_RATE_LIMITED | 429 | 인증 요청 횟수 제한 초과 |
+| AUTH_RATE_LIMITED | 429 | 인증 요청 한도 초과 |
 | WORKSPACE_INVITATION_RATE_LIMITED | 429 | 제작팀 초대 생성 한도 도달 |
 | SERVICE_UNAVAILABLE | 503 | 요청을 접수할 수 없는 서비스 장애 |
 | FORBIDDEN_WORKSPACE_ACCESS | 403 | Workspace 접근 불가 |

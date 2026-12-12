@@ -4,8 +4,8 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.HashSet;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -20,8 +20,8 @@ import com.yms.video.service.VideoAccess.Actor;
 import com.yms.video.service.VideoAccess.Locked;
 import com.yms.youtube.entity.VideoPerformance;
 import com.yms.youtube.entity.YoutubePublication;
+import com.yms.youtube.repository.VideoPerformanceRepository;
 import com.yms.youtube.service.YoutubePublications.Located;
-import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -35,7 +35,7 @@ public class YoutubeSyncService {
     private static final ApiErrorCode FORBIDDEN = ApiErrorCode.INSUFFICIENT_PROJECT_PERMISSIONS;
     private static final ApiErrorCode MISSING = ApiErrorCode.PUBLICATION_NOT_FOUND;
     private final Map<Long, Flight> flights = new ConcurrentHashMap<>();
-    private final EntityManager entities;
+    private final VideoPerformanceRepository performances;
     private final VideoAccess access;
     private final YoutubePublications posts;
     private final YouTubeClient provider;
@@ -44,9 +44,9 @@ public class YoutubeSyncService {
     private final TransactionTemplate write;
 
     /** 진행 중인 호출을 공유하며 외부 조회와 저장에 별도의 트랜잭션 경계를 둡니다. */
-    public YoutubeSyncService(EntityManager entities, VideoAccess access, YoutubePublications posts, YouTubeClient provider,
-            Clock clock, PlatformTransactionManager transactions) {
-        this.entities = entities;
+    public YoutubeSyncService(VideoPerformanceRepository performances, VideoAccess access, YoutubePublications posts,
+            YouTubeClient provider, Clock clock, PlatformTransactionManager transactions) {
+        this.performances = performances;
         this.access = access;
         this.posts = posts;
         this.provider = provider;
@@ -63,24 +63,33 @@ public class YoutubeSyncService {
         if (target.recent() != null) {
             return target.recent();
         }
-        Flight entry = new Flight(userId);
-        Flight ongoing = flights.putIfAbsent(publicationId, entry);
-        if (ongoing == null) {
-            fetch(target, entry);
-            ongoing = entry;
-        } else {
-            ongoing.join(userId);
-        }
-        Outcome outcome;
+        Flight candidate = new Flight();
+        Flight flight = flights.compute(publicationId, (id, current) -> {
+            Flight joined = current == null || current.isFinished() ? candidate : current;
+            joined.requests++;
+            return joined;
+        });
         try {
-            outcome = await(ongoing);
+            if (flight == candidate) {
+                fetch(target, flight);
+            }
+            Outcome outcome = storeForRequest(userId, flight);
+            if (outcome.failure() != null) {
+                throw outcome.failure();
+            }
+            return outcome.result();
         } finally {
-            read.executeWithoutResult(status -> target(userId, publicationId));
+            try {
+                if (flight.isFinished()) {
+                    // 완료된 외부 조회·저장 작업은 각 요청자의 최종 권한 확인과 별개로 종료합니다.
+                    flights.remove(publicationId, flight);
+                }
+                read.executeWithoutResult(status -> target(userId, publicationId));
+            } finally {
+                flights.computeIfPresent(publicationId,
+                        (id, current) -> current == flight && --current.requests == 0 ? null : current);
+            }
         }
-        if (outcome.failure() != null) {
-            throw outcome.failure();
-        }
-        return outcome.result();
     }
 
     private void fetch(Target target, Flight flight) {
@@ -88,17 +97,37 @@ public class YoutubeSyncService {
             // 먼저 끝난 동기화가 선행 조회와 작업 등록 사이에 커밋됐으면 새 외부 요청을 생략합니다.
             Synced cached = read.execute(status -> recent(target.publicationId()));
             if (cached != null) {
-                flight.done.complete(new Outcome(cached, null));
+                flight.saved.complete(new Outcome(cached, null));
+                flight.fetched.complete(Optional.empty());
                 return;
             }
             Instant attemptedAt = now();
-            Outcome fetched = query(target);
-            Outcome written = write.execute(status -> persist(target, flight.seal(), attemptedAt, fetched));
-            flight.done.complete(written);
+            flight.fetched.complete(Optional.of(new Fetched(target, attemptedAt, query(target))));
         } catch (RuntimeException | Error failure) {
-            flight.done.completeExceptionally(failure);
-        } finally {
-            flights.remove(target.publicationId(), flight);
+            flight.fetched.completeExceptionally(failure);
+        }
+    }
+
+    private Outcome storeForRequest(long userId, Flight flight) {
+        Optional<Fetched> result = await(flight.fetched);
+        synchronized (flight) {
+            if (flight.saved.isDone()) {
+                return await(flight.saved);
+            }
+            Fetched fetched = result.orElseThrow();
+            Outcome saved;
+            try {
+                saved = write.execute(status -> persist(userId, fetched));
+            } catch (RuntimeException | Error failure) {
+                flight.saved.completeExceptionally(failure);
+                throw failure;
+            }
+            if (saved == null) {
+                // 권한을 잃은 요청만 거부합니다. 합류한 요청은 새 외부 호출 없이 같은 지표를 저장할 수 있습니다.
+                throw new ApiException(FORBIDDEN);
+            }
+            flight.saved.complete(saved);
+            return saved;
         }
     }
 
@@ -124,31 +153,33 @@ public class YoutubeSyncService {
         }
     }
 
-    private Outcome persist(Target target, Set<Long> users, Instant attemptedAt, Outcome fetched) {
-        Map<Long, Actor> actors = access.lockActors(users, target.workspaceId());
+    private Outcome persist(long userId, Fetched fetched) {
+        Target target = fetched.target();
+        Actor actor = access.lockActors(Set.of(userId), target.workspaceId()).get(userId);
         Locked locked = access.lockContent(target.contentId(), target.workspaceId(), null, MISSING);
         YoutubePublication post = posts.lockPublication(target.publicationId());
         posts.requireCurrent(post);
         posts.requireVersion(post, target.version());
-        if (actors.values().stream().noneMatch(actor -> access.canManage(locked.forActor(actor)))) {
-            throw new ApiException(FORBIDDEN);
+        if (actor == null || !access.canManage(locked.forActor(actor))) {
+            return null;
         }
         VideoPerformance performance = posts.lockPerformance(target.publicationId()).orElse(null);
         boolean first = performance == null;
         if (first) {
             performance = new VideoPerformance(target.publicationId());
         }
-        if (fetched.failure() != null) {
-            performance.recordError(attemptedAt, fetched.failure().code().message(), now().minus(MAXIMUM_RETENTION));
+        Outcome outcome = fetched.outcome();
+        if (outcome.failure() != null) {
+            performance.recordError(fetched.attemptedAt(), outcome.failure().code().message(), now().minus(MAXIMUM_RETENTION));
         } else {
-            Synced result = fetched.result();
+            Synced result = outcome.result();
             performance.recordSuccess(result.viewCount(), result.likeCount(), result.commentCount(),
-                    attemptedAt, result.lastSuccessAt());
+                    fetched.attemptedAt(), result.lastSuccessAt());
         }
         if (first) {
-            entities.persist(performance);
+            performances.save(performance);
         }
-        return fetched;
+        return outcome;
     }
 
     private Synced recent(long publicationId) {
@@ -162,9 +193,9 @@ public class YoutubeSyncService {
         return clock.instant().truncatedTo(ChronoUnit.SECONDS);
     }
 
-    private static Outcome await(Flight flight) {
+    private static <T> T await(CompletableFuture<T> completion) {
         try {
-            return flight.done.join();
+            return completion.join();
         } catch (CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException cause) {
                 throw cause;
@@ -174,27 +205,20 @@ public class YoutubeSyncService {
     }
 
     private static final class Flight {
-        private final CompletableFuture<Outcome> done = new CompletableFuture<>();
-        private final Set<Long> users = new HashSet<>();
-        private boolean sealed;
+        private final CompletableFuture<Optional<Fetched>> fetched = new CompletableFuture<>();
+        private final CompletableFuture<Outcome> saved = new CompletableFuture<>();
+        // 호출 수는 해당 게시물 키에 대한 ConcurrentHashMap.compute 안에서만 바꿉니다.
+        private int requests;
 
-        private Flight(long leader) {
-            users.add(leader);
-        }
-
-        private synchronized void join(long userId) {
-            if (!sealed) {
-                users.add(userId);
-            }
-        }
-
-        private synchronized Set<Long> seal() {
-            sealed = true;
-            return Set.copyOf(users);
+        private boolean isFinished() {
+            return saved.isDone() || fetched.isCompletedExceptionally();
         }
     }
 
     private record Target(long publicationId, long contentId, long workspaceId, String videoId, long version, Synced recent) {
+    }
+
+    private record Fetched(Target target, Instant attemptedAt, Outcome outcome) {
     }
 
     private record Outcome(Synced result, ApiException failure) {

@@ -11,6 +11,7 @@ import com.yms.notification.dto.NotificationList;
 import com.yms.notification.repository.NotificationRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /** 인증 사용자에게 귀속된 알림만 조회하고 최초 읽음 시각을 기록한다. */
@@ -25,8 +26,8 @@ public class NotificationInbox {
         this.clock = clock;
     }
 
-    /** 미확인 건수는 커서와 무관하게 집계하고 지정한 조건으로 알림 페이지를 반환한다. */
-    @Transactional(readOnly = true)
+    /** 미확인 건수와 지정한 알림 페이지를 같은 데이터베이스 스냅샷에서 조회한다. */
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public NotificationList list(long userId, Long workspaceId, boolean unreadOnly, int limit,
             NotificationList.Cursor before) {
         long unreadCount = notifications.countUnread(userId, workspaceId);

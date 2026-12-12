@@ -3,23 +3,32 @@ package com.yms.notification.controller;
 import java.net.InetAddress;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.yms.auth.service.SessionGrant;
 import com.yms.auth.service.SessionIssuanceService;
 import com.yms.auth.service.SessionService;
 import com.yms.support.ApiTestClient;
 import com.yms.support.MysqlTestConfiguration;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.hibernate.autoconfigure.HibernatePropertiesCustomizer;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -27,7 +36,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "yms.test.api=notification-inbox")
-@Import(MysqlTestConfiguration.class)
+@Import({MysqlTestConfiguration.class, NotificationApiTest.InboxInspectionConfiguration.class})
 @Sql(scripts = "/db/fixtures/foundation.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class NotificationApiTest {
     private static final String INBOX = "/api/notifications";
@@ -40,6 +49,10 @@ class NotificationApiTest {
     private SessionIssuanceService issuances;
     @Autowired
     private JsonMapper json;
+    @Autowired
+    private PlatformTransactionManager transactions;
+    @Autowired
+    private InboxPageProbe inboxPageProbe;
     @LocalServerPort
     private int port;
 
@@ -155,6 +168,37 @@ class NotificationApiTest {
         }
     }
 
+    @Test
+    void unreadCountAndPageUseTheSameSnapshotDuringCommittedChanges() throws Exception {
+        insertUnread(83301);
+        SessionGrant user = session(102);
+        String listing = INBOX + "?workspaceId=201&unreadOnly=true";
+        TransactionTemplate writer = new TransactionTemplate(transactions);
+        writer.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        try (ApiTestClient client = new ApiTestClient(port, json)) {
+            JsonNode before = client.data(client.send(user, "GET", listing, null), 200);
+            assertThat(before.path("notifications").path(0).path("notificationId").longValue()).isEqualTo(83301L);
+
+            // 두 조회 사이의 정확한 지점에 별도 트랜잭션을 커밋합니다.
+            inboxPageProbe.beforeNextPage(() -> writer.executeWithoutResult(status -> {
+                jdbc.update("UPDATE notifications SET read_at = CURRENT_TIMESTAMP WHERE notification_id = ?", 83301);
+                insertUnread(83302);
+                insertUnread(83303);
+            }));
+            JsonNode concurrent = client.data(client.send(user, "GET", listing, null), 200);
+            assertThat(concurrent).isEqualTo(before);
+
+            JsonNode after = client.data(client.send(user, "GET", listing, null), 200);
+            assertThat(after.path("unreadCount").longValue()).isEqualTo(before.path("unreadCount").longValue() + 1);
+            assertThat(after.path("notifications").path(0).path("notificationId").longValue()).isEqualTo(83303L);
+            assertThat(after.path("notifications").path(1).path("notificationId").longValue()).isEqualTo(83302L);
+        } finally {
+            inboxPageProbe.clear();
+            jdbc.update("DELETE FROM notifications WHERE notification_id IN (83301, 83302, 83303)");
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {
             "limit=0", "limit=101", "limit=-1", "workspaceId=9223372036854775808",
@@ -171,6 +215,14 @@ class NotificationApiTest {
         return jdbc.queryForObject("SELECT read_at FROM notifications WHERE notification_id = ?", String.class, id);
     }
 
+    private void insertUnread(long id) {
+        jdbc.update("""
+                INSERT INTO notifications (notification_id, user_id, workspace_id, actor_user_id, project_id,
+                                           notification_type, message_summary, created_at)
+                VALUES (?, 102, 201, 101, 501, 'NEW_CHAT', 'snapshot', '2026-01-18 00:00:00')
+                """, id);
+    }
+
     private static String cursor(JsonNode page) {
         JsonNode next = page.path("nextCursor");
         return "&beforeTimestamp=" + URLEncoder.encode(next.path("timestamp").stringValue(), StandardCharsets.UTF_8)
@@ -180,5 +232,42 @@ class NotificationApiTest {
     private SessionGrant session(long userId) {
         return sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()),
                 sessions.captureReplacement(null), userId, "EMAIL_PASSWORD");
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class InboxInspectionConfiguration {
+        @Bean
+        InboxPageProbe inboxPageProbe() {
+            return new InboxPageProbe();
+        }
+
+        @Bean
+        HibernatePropertiesCustomizer inboxInspection(InboxPageProbe probe) {
+            return properties -> properties.put("hibernate.session_factory.statement_inspector", probe);
+        }
+    }
+
+    static final class InboxPageProbe implements StatementInspector {
+        private final transient AtomicReference<Runnable> nextWrite = new AtomicReference<>();
+
+        void beforeNextPage(Runnable action) {
+            nextWrite.set(action);
+        }
+
+        void clear() {
+            nextWrite.set(null);
+        }
+
+        @Override
+        public String inspect(String sql) {
+            String query = sql.toLowerCase(Locale.ROOT);
+            if (query.contains(" from notifications ") && query.contains(" order by ")) {
+                Runnable action = nextWrite.getAndSet(null);
+                if (action != null) {
+                    action.run();
+                }
+            }
+            return sql;
+        }
     }
 }
