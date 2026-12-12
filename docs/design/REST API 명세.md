@@ -144,9 +144,21 @@ errors가 없는 경우 null을 반환합니다.
 
 이 장의 인증 POST 요청은 `Origin`이 배포 환경의 프론트엔드 출처와 일치해야 합니다. 값이 없거나 일치하지 않으면 `403 INVALID_AUTH_ORIGIN`을 반환합니다. 토큰 발급·폐기 응답은 `Cache-Control: no-store`를 적용합니다.
 
-[인증 요청 제한](인증%20설계.md#인증-요청-제한)에 도달한 API 요청은 `429 AUTH_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 올림한 정수 초입니다. Google 브라우저 콜백의 메일 제한 응답은 [3.5.2](#352-google-인증-콜백)의 이동 규칙을 따릅니다.
+[인증 요청 제한](인증%20설계.md#인증-요청-제한)에 도달한 API 요청은 `429 AUTH_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 올림한 정수 초입니다. Google 확인 메일도 [완료 요청](#355-google-로그인-완료)에서 같은 제한 응답을 반환합니다.
 
-가입 완료와 로그인에 성공한 응답은 `Set-Cookie`로 서버 세션을 발급합니다. 쿠키 이름은 `yms_session`, 범위는 `Path=/api/auth`이며 `HttpOnly`·`Secure`·`SameSite=Lax`를 지정합니다. `Domain`은 생략합니다. 유효기간은 최초 인증부터 8시간입니다. 기존 쿠키에 연결된 세션 교체는 [인증 설계](인증%20설계.md#로그인-세션)의 직렬화 규칙을 따릅니다. 이미 폐기된 세션을 동시에 교체하려는 POST는 `409 AUTH_SESSION_CHANGED`로 응답합니다.
+가입 완료와 로그인에 성공한 POST 응답은 `Set-Cookie`로 서버 세션을 발급합니다. 쿠키 이름은 `yms_session`, 범위는 `Path=/api/auth`이며 `HttpOnly`·`Secure`·`SameSite=Lax`를 지정합니다. `Domain`은 생략합니다. 유효기간은 최초 인증부터 8시간입니다. 서버의 발급·교체는 [인증 설계](인증%20설계.md#로그인-세션), 브라우저의 요청 순서는 [브라우저 세션 정책](화면%20설계.md#브라우저-세션-및-workspace-복원-정책)을 따릅니다. 교체가 `409 AUTH_SESSION_CHANGED`로 거절되면 새 쿠키·세션·토큰을 발급하지 않으며, 가입 요청이면 계정 생성이나 토큰 소비도 커밋하지 않습니다.
+
+## 세션 발급 요청의 준비와 정리
+
+POST /api/auth/session-issuance
+
+본문과 인증 없이 발급 시도를 준비합니다. `201 Created`의 `application/json`은 `success: true`와 `data.issuanceToken`(null 불가, 32바이트 난수를 인코딩한 패딩 없는 Base64url 43자)을 반환합니다. 유효기간은 2분입니다. [요청 제한](인증%20설계.md#인증-요청-제한)에 도달하면 발급 시도 없이 `429 AUTH_RATE_LIMITED`와 `Retry-After`를 반환합니다. 응답에 `Set-Cookie`는 없습니다.
+
+이메일 로그인·가입 완료, Google 로그인 완료·외부 이메일 확인은 `X-YMS-Session-Issuance`에 이 값을 필수로 보냅니다. 값의 누락·형식 오류는 `400 INVALID_INPUT_VALUE`, 발급 시도가 없거나 만료·종료됐다면 `409 AUTH_SESSION_CHANGED`입니다. 발급 시도는 인증 자격 증명으로 사용하지 않습니다.
+
+POST /api/auth/session-issuance/resolve
+
+같은 헤더를 필수로 받고 본문을 받지 않습니다. 누락·형식 오류는 `400 INVALID_INPUT_VALUE`입니다. 서버는 해당 발급 시도를 잠가 미완료라면 취소하고, 이미 발급된 세션이라면 요청 쿠키가 가리키는 세션과 일치할 때만 유지합니다. 불일치하면 해당 발급 시도의 세션만 폐기합니다. 이미 취소됐거나 시도가 없으면 변경 없이 처리합니다. 정상 응답은 `204 No Content`이며 `Set-Cookie`는 없습니다.
 
 ## 3.1. 회원가입
 
@@ -259,7 +271,9 @@ POST /api/auth/session
 
 POST /api/auth/logout
 
-요청 본문은 없습니다. 쿠키에 연결된 서버 세션을 폐기하고 같은 범위의 쿠키를 `Max-Age=0`으로 삭제합니다. 이미 세션이 없거나 만료됐어도 `204 No Content`를 반환합니다.
+요청 본문은 없습니다. `X-YMS-Session-Context`에 로그아웃을 시작한 탭의 `sessionContext`를 필수로 보냅니다. 헤더가 없거나 형식이 잘못되면 `400 INVALID_INPUT_VALUE`입니다.
+
+쿠키가 유효한 세션을 가리키면 세션 행을 잠그고 구분값을 비교합니다. 일치하면 해당 세션을 폐기하고 `204 No Content`를 반환합니다. 다르면 세션을 변경하지 않고 `409 AUTH_SESSION_CHANGED`를 반환합니다. 쿠키가 없거나 쿠키의 세션이 만료·폐기됐다면 변경 없이 `204 No Content`를 반환합니다. 모든 응답에서 `yms_session`을 설정하거나 삭제하지 않습니다.
 
 ## 3.3. 내 프로필 조회
 
@@ -298,11 +312,13 @@ PATCH /api/users/me/profile
 
 아래 Google 인증 응답에는 `Cache-Control: no-store`를 적용합니다. 로그인·연결 시도의 쿠키 `yms_google_attempt`와 외부 이메일 확인 쿠키 `yms_google_signup`는 `Path=/api/auth/google`의 호스트 전용 `HttpOnly`·`Secure`·`SameSite=Lax` 쿠키입니다. 최대 유효기간은 각각 10분·30분입니다.
 
+로그인 시작·완료 및 외부 이메일 확인 POST는 `X-YMS-Auth-Revision`을 필수로 받습니다. 값은 [브라우저 인증 변경값](화면%20설계.md#브라우저-세션-및-workspace-복원-정책)입니다. 헤더 누락·형식 오류는 `400 INVALID_INPUT_VALUE`입니다. 완료·확인 시 시작할 때의 값과 다르면 `409 AUTH_SESSION_CHANGED`이며 결과, 가입 토큰, 서버 세션과 쿠키를 변경하지 않습니다.
+
 ### 3.5.1. Google 로그인 시작
 
-GET /api/auth/google/start
+POST /api/auth/google/start
 
-인증·쿼리·요청 본문은 필요하지 않습니다. 시작한 브라우저에서 사용할 일회성 인증 시도를 준비하고 `303 See Other`의 `Location`에 Google 인증 주소를 반환합니다. 유효한 YMS 세션이 있으면 `303`으로 `/`에 이동합니다.
+인증·쿼리·요청 본문은 필요하지 않습니다. 브라우저 변경값과 일회성 OAuth 시도를 묶고 `yms_google_attempt`를 발급합니다. `200 OK`의 `application/json`은 `success: true`와 `data.authorizationUrl`(Google 인증 URL 문자열), `data.attemptId`(쿠키와 별도인 시도 구분값, 16바이트 난수를 인코딩한 패딩 없는 Base64url 22자)를 반환합니다. 두 필드는 null을 허용하지 않습니다. 유효한 YMS 세션이 있으면 새 시도 없이 `409 AUTH_SESSION_CHANGED`를 반환합니다.
 
 ### 3.5.2. Google 인증 콜백
 
@@ -319,17 +335,14 @@ GET /api/auth/google/callback
 
 | 결과 | Location | 부수 효과 |
 | --- | --- | --- |
-| 기존 연결 로그인 또는 Google이 소유를 확인한 새 주소 가입 성공 | `/?google=signed_in` | 공통 `yms_session` 발급 |
-| Google이 소유를 확인할 수 없는 주소 | `/?google=verify_email` | `yms_google_signup` 발급 후 같은 브라우저에서 사용할 이메일 확인 링크를 발송 |
-| Google 외부 이메일 확인의 발송 한도 도달 | `/?google=verify_email&retryAfter={seconds}` | 새 토큰·쿠키를 발급하거나 발송하지 않음. `seconds`는 모든 관련 한도가 해제될 때까지 남은 양의 정수 초 |
+| 기존 연결 로그인 또는 Google이 소유를 확인한 새 주소의 가입 자격 확인 | `/?google=complete` | [로그인 완료](#355-google-로그인-완료)에 사용할 결과를 해당 시도에 보관 |
+| Google이 소유를 확인할 수 없는 주소 | `/?google=complete` | 외부 이메일 확인이 필요한 결과를 해당 시도에 보관 |
 | Google이 소유를 확인한 주소에 기존 YMS 계정 존재 | `/?google=link_required` | 기존 계정은 로그인·연결 절차에서 처리 |
 | 로그인 취소 또는 실패 | `/?google=cancelled` 또는 `/?google=failed` | 취소·실패 안내 |
 | 기존 YMS 계정의 연결 성공·이미 동일하게 연결됨 | `/profile-setup?google=linked` | 현재 `yms_session` 유지 |
 | 기존 YMS 계정의 연결 취소·충돌·실패 | `/profile-setup?google=link_cancelled` 또는 `/profile-setup?google=link_failed` | 현재 유효한 `yms_session` 유지 |
 
-Google 외부 이메일 확인 메일 요청은 [3.1](#31-회원가입)과 같은 주소·출처·서비스 한도와 발송 예산을 합산 적용합니다. 같은 브라우저에서 같은 Google 계정의 메일을 다시 요청하면 유효한 확인 쿠키를 재사용합니다. 접수·제한 결과와 이동 주소는 YMS 가입 상태에 관계없이 같은 규칙을 적용합니다. 제한 시에는 이전 확인 링크·쿠키를 유지하고 확인 화면에서 재요청 가능 시간을 안내합니다.
-
-`/signup/google/confirm#token=<token>`의 링크는 화면 진입에 사용하며, 제출은 3.5.4에서 처리합니다. 토큰·인증 코드·계정 데이터는 YMS 화면으로 이동하는 쿼리에 넣지 않습니다. 시도 쿠키가 현재 요청과 일치하면 사용 후 폐기하며, 일치하지 않는 콜백은 진행 중인 다른 시도를 변경하지 않습니다.
+토큰·인증 코드·계정 데이터는 YMS 화면으로 이동하는 쿼리에 넣지 않습니다. 콜백은 인증 쿠키를 변경하거나 메일을 발송하지 않습니다. 서버에서 콜백용 `state`를 한 번만 소비하고, 완료가 필요한 로그인 결과는 원래 시도의 남은 유효기간에만 같은 시도 쿠키로 사용할 수 있습니다. 일치하지 않는 콜백은 진행 중인 다른 시도를 변경하지 않습니다.
 
 ### 3.5.3. 기존 YMS 계정의 Google 연결 시작
 
@@ -341,11 +354,21 @@ POST /api/auth/google/link
 
 POST /api/auth/google/confirm-email
 
-요청은 `application/json`이며 `token` (필수 문자열, null 불가, 패딩 없는 Base64url 43자)을 포함합니다. Google 인증을 시작한 브라우저에서 받은 `yms_google_signup` 쿠키가 필요합니다.
+메일 링크는 `/signup/google/confirm#token=<token>`을 엽니다. 요청은 `application/json`이며 `token` (필수 문자열, null 불가, 패딩 없는 Base64url 43자)을 포함합니다. 메일을 요청한 인증 시도의 브라우저 변경값과 `yms_google_signup` 쿠키가 필요합니다.
 
 성공 시 `201 Created`와 3.2의 로그인 성공 응답을 반환합니다. `roles`는 빈 배열, `profileSetupRequired`는 `true`이며 공통 `yms_session`을 발급하고 `yms_google_signup`을 삭제합니다. 확인 토큰 소비, 사용자 생성, Google 연결과 세션 발급·교체는 한 트랜잭션으로 처리합니다.
 
-필드 형식 오류는 `400 INVALID_INPUT_VALUE`, 링크 만료·재사용·브라우저 불일치는 `400 INVALID_SIGNUP_TOKEN`, 확인한 이메일에 기존 계정이 있는 경우는 `409 GOOGLE_LINK_REQUIRED`입니다. 새로운 YMS 세션이 시작되었거나 Google 연결이 먼저 완료된 경우 `409 GOOGLE_SIGNUP_CONFLICT`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`를 반환합니다. 잘못된 확인 요청으로는 다른 사용자의 최신 세션이나 남은 유효 링크를 변경하지 않습니다.
+필드 형식 오류는 `400 INVALID_INPUT_VALUE`, 링크 만료·재사용·확인 쿠키 불일치는 `400 INVALID_SIGNUP_TOKEN`, 확인한 이메일에 기존 계정이 있는 경우는 `409 GOOGLE_LINK_REQUIRED`입니다. 브라우저 변경값 불일치 또는 유효한 YMS 세션이 있다면 `409 AUTH_SESSION_CHANGED`, Google 연결이 먼저 완료된 경우 `409 GOOGLE_SIGNUP_CONFLICT`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`를 반환합니다. 잘못된 확인 요청으로는 다른 사용자의 최신 세션이나 남은 유효 링크를 변경하지 않습니다.
+
+### 3.5.5. Google 로그인 완료
+
+POST /api/auth/google/complete
+
+요청은 `application/json`이며 시작 응답의 `attemptId`(필수 문자열, null 불가, 패딩 없는 Base64url 22자)를 포함합니다. 해당 `attemptId`의 결과만 `yms_google_attempt`와 시작 시의 브라우저 변경값을 확인해 한 번 사용합니다. 성공 시 `200 OK`와 [3.2 로그인 응답](#32-로그인)을 반환하고 공통 `yms_session`을 발급합니다. 새 계정이면 `roles`는 빈 배열이며 `profileSetupRequired`는 `true`입니다.
+
+외부 이메일 확인이 필요한 결과는 [3.1](#31-회원가입)의 주소·출처·서비스 한도와 발송 예산을 적용합니다. 접수 시 `202 Accepted`와 `application/json`의 `success: true`, `data.emailVerificationRequired: true`를 반환하고 `yms_google_signup` 쿠키를 설정합니다. 세션 발급 시도는 세션 없이 종료하고, 가입 여부와 무관하게 같은 접수 계약을 적용합니다. 같은 브라우저에서 같은 Google 계정의 메일을 다시 요청해 접수되면 유효한 확인 쿠키의 값을 재사용하고 유효기간을 새 링크의 만료까지 연장합니다. `429 AUTH_RATE_LIMITED`에는 `Retry-After`를 반환하며 기존 링크·쿠키와 새 완료 결과를 유지합니다.
+
+필드 형식 오류는 `400 INVALID_INPUT_VALUE`입니다. 결과가 없거나 시도 불일치·만료·사용 상태라면 `400 INVALID_GOOGLE_RESULT`, 현재 브라우저의 유효 세션 또는 시작 시점과 다른 변경값이 있다면 `409 AUTH_SESSION_CHANGED`, 미연결 이메일이 이미 사용 중이면 `409 GOOGLE_LINK_REQUIRED`를 반환합니다. 실패 응답에서 계정·연결을 생성하거나 세션 쿠키를 발급하지 않습니다.
 
 ## 3.6. 정책 조회 및 동의
 
@@ -2641,7 +2664,8 @@ GET /api/workspaces/{workspaceId}/analytics
 | UNAUTHORIZED_SESSION | 401 | 인증 누락 / 만료 |
 | INVALID_AUTH_ORIGIN | 403 | 인증 POST 요청의 출처 불일치 |
 | POLICY_CONSENT_REQUIRED | 403 | 현재 이용약관·개인정보 처리방침에 동의하지 않음 |
-| AUTH_SESSION_CHANGED | 409 | 복원 대상 또는 교체할 서버 세션이 달라짐 |
+| AUTH_SESSION_CHANGED | 409 | 서버 세션 또는 브라우저 인증 시점이 요청을 시작할 때와 달라짐 |
+| INVALID_GOOGLE_RESULT | 400 | Google 로그인 완료에 사용할 결과가 없거나 만료·사용됨 |
 | POLICY_VERSION_CHANGED | 409 | 제출한 동의 버전이 현재 정책 버전과 다름 |
 | INVALID_SIGNUP_TOKEN | 400 | 가입 확인 토큰 만료·재사용·부재 또는 가입 완료 |
 | AUTH_RATE_LIMITED | 429 | 인증 요청 횟수 제한 초과 |
@@ -2726,8 +2750,11 @@ POST /api/auth/signup/confirm
 POST /api/auth/login
 POST /api/auth/session
 POST /api/auth/logout
-GET  /api/auth/google/start
+POST /api/auth/session-issuance
+POST /api/auth/session-issuance/resolve
+POST /api/auth/google/start
 GET  /api/auth/google/callback
+POST /api/auth/google/complete
 POST /api/auth/google/confirm-email
 GET  /api/auth/policy
 POST /api/auth/policy/accept

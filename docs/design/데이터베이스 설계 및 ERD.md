@@ -112,6 +112,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | google_identities | Mapping | 미적용 | Google 계정과 YMS 사용자의 연결 시각을 보관 |
 | signup_tokens | Transaction | 미적용 | 가입 요청·만료 시각을 관리 |
 | auth_sessions | Transaction | 미적용 | 로그인 세션의 생성·활동·폐기 시각을 관리 |
+| auth_session_issuances | Transaction | 미적용 | 세션 발급 시도의 수명과 종료 결과를 관리 |
 | auth_access_tokens | Transaction | 미적용 | 액세스 토큰의 만료 시각을 관리 |
 | auth_request_limits | 제한 상태 | 미적용 | 인증 요청의 집계 시각과 만료를 관리 |
 | user_policy_consents | Transaction | 미적용 | 정책 버전별 최초 동의 시각을 관리 |
@@ -154,6 +155,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | 사용자 | google_identities | Google 계정과 YMS 사용자 연결 |
 | 사용자 | signup_tokens | 활성 계정 생성 전 이메일 확인 토큰 |
 | 사용자 | auth_sessions | 브라우저 로그인 세션 |
+| 사용자 | auth_session_issuances | 세션 발급 시도의 종료 결과 |
 | 사용자 | auth_access_tokens | 세션에 연결된 액세스 토큰 |
 | 사용자 | auth_request_limits | 인증 요청 제한 키별 집계 시각과 만료 |
 | 사용자 | user_policy_consents | 사용자의 정책 버전별 동의 이력 |
@@ -248,9 +250,10 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | google_issuer | VARCHAR(64) | NULL 허용 | Google 흐름의 정규화된 발급자 |
 | google_subject | VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin | NULL 허용 | Google 흐름의 `sub` |
 | google_browser_hash | BINARY(32) | NULL 허용 | Google 확인 쿠키의 SHA-256 해시 |
+| google_auth_revision | BINARY(16) | NULL 허용 | 외부 이메일 확인을 시작한 브라우저의 인증 변경값 |
 | google_name | VARCHAR(50) | NULL 허용 | Google 가입에 사용할 표시명 |
 
-`(email, created_at)`, `expires_at`, `google_browser_hash`에 인덱스를 둡니다. 일반 이메일 토큰은 Google 필드가 모두 NULL이며, Google 이메일 확인 토큰은 발급자·`sub`·쿠키 해시가 모두 있어야 합니다. 이 구분은 CHECK로 검증합니다. 계정 생성에 성공한 트랜잭션에서 같은 이메일의 가입 토큰을 모두 제거합니다. 만료 토큰은 정리 대상입니다.
+`(email, created_at)`, `expires_at`, `google_browser_hash`에 인덱스를 둡니다. 일반 이메일 토큰은 Google 필드가 모두 NULL이며, Google 이메일 확인 토큰은 발급자·`sub`·쿠키 해시·인증 변경값이 모두 있어야 합니다. 이 구분은 CHECK로 검증합니다. 계정 생성에 성공한 트랜잭션에서 같은 이메일의 가입 토큰을 모두 제거합니다. 만료 토큰은 정리 대상입니다.
 
 ## 4.4. auth_sessions
 
@@ -266,6 +269,19 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | revoked_at | DATETIME | NULL | 로그아웃 또는 새 브라우저 세션 발급으로 폐기한 시각 |
 
 `user_id`와 `created_at`에 인덱스를 둡니다. 세션 만료는 [인증 설계](인증%20설계.md#로그인-세션)의 기준으로 계산합니다. 만료 세션은 정리 대상입니다.
+
+### 4.4.1. auth_session_issuances
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| auth_session_issuance_id | BIGINT | PK | 발급 시도 ID |
+| token_hash | BINARY(32) | NOT NULL, UNIQUE | 발급 시도 토큰의 SHA-256 해시 |
+| created_at | DATETIME | NOT NULL | 준비 시각 |
+| expires_at | DATETIME | NOT NULL | 발급 승인 만료 시각 |
+| finalized_at | DATETIME | NULL | 세션 발급, 세션 없는 종료 또는 정리 시각 |
+| auth_session_id | BIGINT | NULL, UNIQUE, FK → auth_sessions, ON DELETE SET NULL | 발급 결과에 연결된 세션 |
+
+`expires_at`과 `created_at`에 정리용 인덱스를 둡니다. `expires_at`은 준비 시각에서 2분 후이며 새 발급에 적용합니다. 정리 요청은 만료 시각이 지난 시도에도 적용합니다. 세션이 없는 발급 시도는 `expires_at`이 지나면, 세션이 연결된 시도는 `created_at`에서 9시간이 지나면 제거합니다. `auth_session_id`가 있으면 `finalized_at`이 필수입니다(CHECK). 동일 시도의 발급·정리는 이 행에 쓰기 잠금을 획득한 뒤 판정합니다.
 
 ## 4.5. auth_access_tokens
 
@@ -294,7 +310,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
-| scope | VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin | PK 일부, CHECK | `SIGNUP_EMAIL` / `SIGNUP_MAIL_IP` / `SIGNUP_MAIL_DAILY` / `SMTP_MAIL_DAILY` / `LOGIN_IP` / `LOGIN_EMAIL_IP` / `SIGNUP_CONFIRM_IP` |
+| scope | VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin | PK 일부, CHECK | `SIGNUP_EMAIL` / `SIGNUP_MAIL_IP` / `SIGNUP_MAIL_DAILY` / `SMTP_MAIL_DAILY` / `LOGIN_IP` / `LOGIN_EMAIL_IP` / `SIGNUP_CONFIRM_IP` / `SESSION_ISSUANCE_IP` |
 | key_hash | BINARY(32) | PK 일부 | 제한 범위와 정규화한 키를 결합한 HMAC-SHA-256 |
 | event_times | JSON | NOT NULL, CHECK | 시간순으로 정렬한 UTC epoch 밀리초 정수 배열. 최대 200개 |
 | expires_at | DATETIME(3) | NOT NULL | 마지막 집계 시각에 해당 범위의 제한 기간을 더한 UTC 시각 |
@@ -302,7 +318,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 기본키는 `(scope, key_hash)`, 만료 정리 인덱스는 `expires_at`입니다. `CHECK`는 `JSON_TYPE(event_times) = 'ARRAY' AND JSON_LENGTH(event_times) <= 200`을 적용합니다. 같은 밀리초에 기록된 다른 요청도 각각 보존합니다. [인증 요청 제한](인증%20설계.md#인증-요청-제한)과 [공용 SMTP 발송 예산](인증%20설계.md#공용-smtp-발송-예산)의 범위별 한도를 적용합니다.
 
 - 키 입력은 범위 문자열과 `SIGNUP_EMAIL`의 정규화 이메일, `LOGIN_IP`·`SIGNUP_CONFIRM_IP`의 정규화 IP, 또는 `LOGIN_EMAIL_IP`의 정규화 이메일과 정규화 IP입니다. 문자열은 UTF-8, IP는 네트워크 바이트 순서의 4바이트 또는 16바이트를 사용하며 IPv4 매핑 IPv6는 IPv4로 통일합니다. 각 값에 바이트 길이(2바이트 unsigned big-endian)를 앞세워 이어 붙인 뒤 `AUTH_RATE_LIMIT_HMAC_KEY`로 해시합니다. 키는 32바이트 난수의 패딩 포함 표준 Base64로 주입하고 재시작 후에도 같은 값을 사용합니다. 이메일·IP 원문은 이 테이블에 저장하지 않습니다.
-- `SIGNUP_MAIL_IP` 키에는 정규화 IPv4 또는 하위 64비트를 0으로 만든 IPv6 주소를 사용합니다. `SIGNUP_MAIL_DAILY`, `SMTP_MAIL_DAILY`는 각각 범위 문자열만으로 서비스 전체의 키 한 개를 생성합니다.
+- `SIGNUP_MAIL_IP`와 `SESSION_ISSUANCE_IP` 키에는 정규화 IPv4 또는 하위 64비트를 0으로 만든 IPv6 주소를 사용합니다. `SIGNUP_MAIL_DAILY`, `SMTP_MAIL_DAILY`는 각각 범위 문자열만으로 서비스 전체의 키 한 개를 생성합니다. 발급 시도 준비는 `SESSION_ISSUANCE_IP`로 접수를 기록하고 같은 트랜잭션에서 시도를 생성합니다.
 - `INSERT ... ON DUPLICATE KEY UPDATE`로 키의 행을 없으면 생성하고 있으면 배타 잠금을 획득합니다. 새 행은 빈 배열과 현재 UTC 시각을 만료값으로 지정합니다. 로그인은 `LOGIN_IP` 다음 `LOGIN_EMAIL_IP` 순서로 잠급니다. 최초 키 생성과 잠금이 같은 SQL에 있어야 하므로 이 연산에는 MySQL 네이티브 SQL을 사용합니다. 첫 키 생성부터 판정·집계 갱신까지 한 트랜잭션으로 처리합니다. [MySQL 8.4 행 잠금](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html)
 - 가입 메일은 `SIGNUP_EMAIL` → `SIGNUP_MAIL_IP` → `SIGNUP_MAIL_DAILY` → `SMTP_MAIL_DAILY` 순서로 잠그고 접수 시각을 모두 기록합니다. 초대 생성은 기존 초대 잠금 뒤 `SMTP_MAIL_DAILY`를 잠그고, 예약 시각과 초대 생성을 같은 트랜잭션에서 기록합니다. 한도별로 가장 오래된 유효한 기록이 범위를 벗어나는 시각의 최댓값을 사용해 `Retry-After`를 계산합니다. 발송 전용 트랜잭션은 SMTP 입출력이나 가입 여부 확인을 포함하지 않습니다.
 - 잠금 이후 DB UTC 시각을 읽고 `(현재 시각 − 제한 기간, 현재 시각]`의 기록만 사용합니다. 가입 메일 요청은 접수 시각, 로그인·링크 확인은 해당 실패 판정 시각을 기록합니다. 실패 기록은 에러 응답을 반환하기 전에 확정합니다. 성공 요청은 유효한 실패 기록과 만료 시각을 유지합니다.
