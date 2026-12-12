@@ -51,6 +51,16 @@ public class ChatRoomRead {
         this.lastReadAt = latestMessageId == null ? null : now;
     }
 
+    /** 현재 방에서 확인한 최신 위치로만 전진하고 변경 여부를 반환합니다. */
+    public boolean advance(long messageId, Instant now) {
+        if (lastReadMessageId != null && messageId <= lastReadMessageId) {
+            return false;
+        }
+        lastReadMessageId = messageId;
+        lastReadAt = now;
+        return true;
+    }
+
     /**
      * 읽음 상태 ID 값을 반환합니다.
      *

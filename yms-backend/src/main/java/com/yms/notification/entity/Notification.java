@@ -120,6 +120,19 @@ public class Notification {
                 message, now);
     }
 
+    /** 프로젝트 채팅을 받는 사용자에게 전달할 알림을 만든다. */
+    public static Notification chatMessage(long userId, long workspaceId, long projectId,
+            long actorUserId, String message, Instant now) {
+        return new Notification(userId, workspaceId, "NEW_CHAT", actorUserId, projectId, null, null, null, message, now);
+    }
+
+    /** 정산 상태 변경을 지급 대상자에게 전달할 알림을 만든다. */
+    public static Notification settlementUpdate(long userId, long workspaceId, long settlementId,
+            long actorUserId, String message, Instant now) {
+        return new Notification(userId, workspaceId, "SETTLEMENT_UPDATE", actorUserId, null, null, settlementId, null,
+                message, now);
+    }
+
     /**
      * 알림 ID 값을 반환합니다.
      *

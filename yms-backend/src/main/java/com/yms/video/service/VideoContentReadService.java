@@ -16,10 +16,8 @@ import com.yms.video.dto.VideoContentResponse.PrimaryChange;
 import com.yms.video.dto.VideoContentResponse.Publication;
 import com.yms.video.dto.VideoContentResponse.PublicationChange;
 import com.yms.video.entity.VideoContent;
-import com.yms.video.entity.VideoContentPrimaryProjectHistory;
 import com.yms.youtube.entity.VideoPerformance;
 import com.yms.youtube.entity.YoutubePublication;
-import com.yms.youtube.entity.YoutubePublicationStatusHistory;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.TypedQuery;
 import org.springframework.stereotype.Service;
@@ -92,16 +90,22 @@ public class VideoContentReadService {
     }
 
     private List<PrimaryChange> primaryHistory(long contentId, Visibility visibility) {
-        List<VideoContentPrimaryProjectHistory> history = entities.createQuery("""
-                SELECT h FROM VideoContentPrimaryProjectHistory h LEFT JOIN FETCH h.fromProject JOIN FETCH h.toProject
-                JOIN FETCH h.changedByMember changer JOIN FETCH changer.user
+        List<PrimaryChange> history = entities.createQuery("""
+                SELECT h.fromProjectId, oldProject.title, h.toProjectId, newProject.title
+                     , h.fromProjectGroupId, h.toProjectGroupId, u.name, h.changedAt
+                     , h.changeReasonType, h.changeReason
+                FROM VideoContentPrimaryProjectHistory h LEFT JOIN h.fromProject oldProject JOIN h.toProject newProject
+                JOIN h.changedByMember changer JOIN changer.user u
                 WHERE h.videoContentId = :id ORDER BY h.changedAt, h.primaryProjectHistoryId
-                """, VideoContentPrimaryProjectHistory.class).setParameter("id", contentId).getResultList();
-        List<VideoContentPrimaryProjectHistory> visible = history.stream().filter(h -> visibility.manager()
-                || visibility.projects().contains(h.getToProjectId())
-                   && (h.getFromProjectId() == null || visibility.projects().contains(h.getFromProjectId()))).toList();
-        Set<Long> groupIds = visible.stream().flatMap(h -> java.util.stream.Stream.of(h.getFromProjectGroupId(),
-                h.getToProjectGroupId())).filter(id -> id != null && (visibility.manager() || visibility.groups().contains(id)))
+                """, Object[].class).setParameter("id", contentId).getResultList().stream()
+                .map(row -> new PrimaryChange((Long) row[0], (String) row[1], (Long) row[2], (String) row[3],
+                        (Long) row[4], null, (Long) row[5], null, (String) row[6], (Instant) row[7],
+                        (String) row[8], (String) row[9])).toList();
+        List<PrimaryChange> visible = history.stream().filter(h -> visibility.manager()
+                || visibility.projects().contains(h.toProjectId())
+                   && (h.fromProjectId() == null || visibility.projects().contains(h.fromProjectId()))).toList();
+        Set<Long> groupIds = visible.stream().flatMap(h -> java.util.stream.Stream.of(h.fromProjectGroupId(),
+                h.toProjectGroupId())).filter(id -> id != null && (visibility.manager() || visibility.groups().contains(id)))
                 .collect(Collectors.toSet());
         Map<Long, String> groupNames = new HashMap<>();
         if (!groupIds.isEmpty()) {
@@ -109,18 +113,17 @@ public class VideoContentReadService {
                     Object[].class).setParameter("ids", groupIds).getResultList()
                     .forEach(row -> groupNames.put((Long) row[0], (String) row[1]));
         }
-        return visible.stream().map(h -> new PrimaryChange(h.getFromProjectId(),
-                h.getFromProject() == null ? null : h.getFromProject().getTitle(), h.getToProjectId(), h.getToProject().getTitle(),
-                groupNames.containsKey(h.getFromProjectGroupId()) ? h.getFromProjectGroupId() : null,
-                groupNames.get(h.getFromProjectGroupId()),
-                groupNames.containsKey(h.getToProjectGroupId()) ? h.getToProjectGroupId() : null,
-                groupNames.get(h.getToProjectGroupId()), h.getChangedByMember().getUser().getName(),
-                h.getChangedAt(), h.getChangeReasonType(), h.getChangeReason())).toList();
+        return visible.stream().map(h -> new PrimaryChange(h.fromProjectId(), h.fromProjectName(), h.toProjectId(),
+                h.toProjectName(), groupNames.containsKey(h.fromProjectGroupId()) ? h.fromProjectGroupId() : null,
+                groupNames.get(h.fromProjectGroupId()),
+                groupNames.containsKey(h.toProjectGroupId()) ? h.toProjectGroupId() : null,
+                groupNames.get(h.toProjectGroupId()), h.changedByName(), h.changedAt(), h.reasonType(),
+                h.reason())).toList();
     }
 
     private List<Publication> publications(long contentId, Instant asOf) {
         List<YoutubePublication> posts = entities.createQuery("""
-                SELECT p FROM YoutubePublication p JOIN FETCH p.channel WHERE p.videoContentId = :id
+                SELECT p FROM YoutubePublication p WHERE p.videoContentId = :id
                 ORDER BY p.createdAt, p.publicationId
                 """, YoutubePublication.class).setParameter("id", contentId).getResultList();
         if (posts.isEmpty()) {
@@ -131,23 +134,38 @@ public class VideoContentReadService {
                 SELECT performance FROM VideoPerformance performance WHERE performance.publicationId IN :ids
                 """, VideoPerformance.class).setParameter("ids", ids).getResultList().stream()
                 .collect(Collectors.toMap(VideoPerformance::getPublicationId, Function.identity()));
-        Map<Long, List<PublicationChange>> changes = entities.createQuery("""
-                SELECT h FROM YoutubePublicationStatusHistory h JOIN FETCH h.changedByMember changer JOIN FETCH changer.user
-                WHERE h.publicationId IN :ids ORDER BY h.changedAt, h.publicationStatusHistoryId
-                """, YoutubePublicationStatusHistory.class).setParameter("ids", ids).getResultList().stream()
-                .collect(Collectors.groupingBy(YoutubePublicationStatusHistory::getPublicationId,
-                        Collectors.mapping(VideoContentReadService::publicationChange, Collectors.toList())));
-        return posts.stream().map(p -> new Publication(p.getPublicationId(), p.getChannelId(), p.getChannel().getName(),
+        Map<Long, List<PublicationChange>> changes = publicationHistories(ids);
+        Map<Long, String> channelNames = entities.createQuery("""
+                SELECT c.channelId, c.name FROM Channel c WHERE c.channelId IN :ids
+                """, Object[].class).setParameter("ids", posts.stream().map(YoutubePublication::getChannelId).distinct().toList())
+                .getResultList().stream().collect(Collectors.toMap(row -> (Long) row[0], row -> (String) row[1]));
+        return posts.stream().map(p -> new Publication(p.getPublicationId(), p.getChannelId(), channelNames.get(p.getChannelId()),
                 p.getVersion(), p.getYoutubeVideoId(), "https://www.youtube.com/watch?v=" + p.getYoutubeVideoId(),
                 p.getLifecycleStatus(), p.getRemovalReason(), p.getSupersededByPublicationId(), p.getPublishedAt(),
                 p.getCreatedAt(), performance(measures.get(p.getPublicationId()), asOf),
                 changes.getOrDefault(p.getPublicationId(), List.of()))).toList();
     }
 
-    private static PublicationChange publicationChange(YoutubePublicationStatusHistory history) {
-        return new PublicationChange(history.getFromStatus(), history.getToStatus(), history.getFromRemovalReason(),
-                history.getToRemovalReason(), history.getRelatedPublicationId(), history.getChangedByMember().getUser().getName(),
-                history.getChangedAt(), history.getChangeReason());
+    /** 호출자가 게시물 조회 권한을 확인한 뒤 공개 생명주기 이력을 반환합니다. */
+    @Transactional(readOnly = true)
+    public List<PublicationChange> publicationHistory(long publicationId) {
+        return publicationHistories(List.of(publicationId)).getOrDefault(publicationId, List.of());
+    }
+
+    private Map<Long, List<PublicationChange>> publicationHistories(List<Long> ids) {
+        return entities.createQuery("""
+                SELECT h.publicationId, h.fromStatus, h.toStatus, h.fromRemovalReason, h.toRemovalReason
+                     , h.relatedPublicationId, u.name, h.changedAt, h.changeReason
+                FROM YoutubePublicationStatusHistory h JOIN h.changedByMember changer JOIN changer.user u
+                WHERE h.publicationId IN :ids ORDER BY h.changedAt, h.publicationStatusHistoryId
+                """, Object[].class).setParameter("ids", ids).getResultList().stream()
+                .collect(Collectors.groupingBy(row -> (Long) row[0],
+                        Collectors.mapping(VideoContentReadService::publicationChange, Collectors.toList())));
+    }
+
+    private static PublicationChange publicationChange(Object[] row) {
+        return new PublicationChange((String) row[1], (String) row[2], (String) row[3], (String) row[4], (Long) row[5],
+                (String) row[6], (Instant) row[7], (String) row[8]);
     }
 
     private static Performance performance(VideoPerformance row, Instant asOf) {

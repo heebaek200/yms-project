@@ -79,6 +79,45 @@ public class YoutubePublication {
     protected YoutubePublication() {
     }
 
+    /** 공개 검증을 통과한 영상의 현재 게시물을 생성합니다. */
+    public YoutubePublication(long workspaceId, long contentId, long channelId, String videoId,
+            Instant publishedAt, Instant now) {
+        this.workspaceId = workspaceId;
+        this.videoContentId = contentId;
+        this.channelId = channelId;
+        this.youtubeVideoId = videoId;
+        this.publishedAt = publishedAt;
+        this.createdAt = now;
+        restore();
+    }
+
+    /** 일반 정보 수정을 적용합니다. 호출자가 채널 이동의 현재 상태 제약을 검사합니다. */
+    public void changeDetails(long channelId, Instant publishedAt) {
+        this.channelId = channelId;
+        this.publishedAt = publishedAt;
+    }
+
+    /** 기존 종료·대체 관계를 없애고 현재 게시물로 복원합니다. */
+    public void restore() {
+        this.lifecycleStatus = "CURRENT";
+        this.removalReason = null;
+        this.supersededByPublicationId = null;
+    }
+
+    /** 게시를 종료하고 종료 사유를 보존합니다. */
+    public void markRemoved(String reason) {
+        this.lifecycleStatus = "REMOVED";
+        this.removalReason = reason;
+        this.supersededByPublicationId = null;
+    }
+
+    /** 현재 게시물을 새 게시물로 대체합니다. */
+    public void supersede(long successorId) {
+        this.lifecycleStatus = "SUPERSEDED";
+        this.removalReason = null;
+        this.supersededByPublicationId = successorId;
+    }
+
     /**
      * YouTube 게시물 ID 값을 반환합니다.
      *

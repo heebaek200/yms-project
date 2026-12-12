@@ -11,6 +11,7 @@ public final class ApiException extends RuntimeException {
     private final ApiErrorCode code;
     private final Duration retryAfter;
     private final List<FieldViolation> errors;
+    private final Object data;
 
     /** 사용자에게 반환할 오류 코드로 예외를 생성한다. */
     public ApiException(ApiErrorCode code) {
@@ -24,10 +25,31 @@ public final class ApiException extends RuntimeException {
 
     /** 오류 코드, 재시도 시각 및 응답에 포함할 수 있는 실패 필드를 한 번에 지정한다. */
     public ApiException(ApiErrorCode code, Duration retryAfter, List<FieldViolation> errors) {
-        super(code.message());
+        this(code, code.message(), retryAfter, errors, null);
+    }
+
+    private ApiException(ApiErrorCode code, String message, Duration retryAfter, List<FieldViolation> errors,
+            Object data) {
+        super(message);
         this.code = code;
         this.retryAfter = retryAfter;
         this.errors = errors == null || errors.isEmpty() ? null : List.copyOf(errors);
+        this.data = data;
+    }
+
+    /** 계약에 정해진 업무 상황별 메시지로 오류를 생성한다. */
+    public static ApiException withMessage(ApiErrorCode code, String message) {
+        return new ApiException(code, message, null, null, null);
+    }
+
+    /** 현재 사용자가 열람할 권한이 있는 업무 충돌 정보를 포함한다. */
+    public static ApiException withData(ApiErrorCode code, Object data) {
+        return new ApiException(code, code.message(), null, null, data);
+    }
+
+    /** 응답에 포함할 수 있는 업무 충돌 정보가 없으면 null을 반환한다. */
+    public Object data() {
+        return data;
     }
 
     /** 공개할 실패 필드가 없으면 null을 반환한다. */

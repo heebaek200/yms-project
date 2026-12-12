@@ -18,11 +18,12 @@ import jakarta.persistence.Version;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Objects;
 
 /** 직접 귀속 대상을 가진 실제 제작 비용입니다. */
 @Entity
 @Table(name = "expenses")
-public class Expense {
+public class Expense implements FinancialEntry {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -111,6 +112,57 @@ public class Expense {
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected Expense() {
+    }
+
+    /** 기록한 관리자와 발생 정보를 가진 유효한 항목을 등록한다. */
+    public Expense(long workspaceId, long memberId, FinancialEntryValues value, Instant now) {
+        this.workspaceId = workspaceId;
+        this.recordedByMemberId = memberId;
+        this.recordedAt = now;
+        this.status = "ACTIVE";
+        apply(value);
+    }
+
+    /** 장부 항목의 기본키를 반환한다. */
+    @Override
+    public Long id() {
+        return expenseId;
+    }
+
+    /** 귀속과 금액을 포함한 수정 가능 정보를 반환한다. */
+    @Override
+    public FinancialEntryValues values() {
+        return new FinancialEntryValues(scopeType, channelId, projectGroupId, projectId, expenseType, amount,
+                occurredOn, memo);
+    }
+
+    /** 정보가 변경된 경우 새 값과 수정 행위자를 함께 보존한다. */
+    @Override
+    public void edit(FinancialEntryValues value, long memberId, Instant now) {
+        if (!Objects.equals(values(), value)) {
+            apply(value);
+            updatedByMemberId = memberId;
+            updatedAt = now;
+        }
+    }
+
+    /** 현재 귀속과 금액을 보존하면서 무효화 감사 정보를 기록한다. */
+    @Override
+    public void markVoided(long memberId, Instant now) {
+        status = "VOIDED";
+        voidedByMemberId = memberId;
+        voidedAt = now;
+    }
+
+    private void apply(FinancialEntryValues value) {
+        scopeType = value.scopeType();
+        channelId = value.channelId();
+        projectGroupId = value.projectGroupId();
+        projectId = value.projectId();
+        expenseType = value.entryType();
+        amount = value.amount();
+        occurredOn = value.occurredOn();
+        memo = value.memo();
     }
 
     /**

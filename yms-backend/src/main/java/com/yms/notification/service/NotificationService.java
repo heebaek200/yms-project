@@ -66,6 +66,26 @@ public class NotificationService {
         events.publishEvent(new Stored(saved.getUserId(), body));
     }
 
+    /** 새 메시지와 함께 발신자를 제외한 수신자의 알림을 저장한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void chatMessage(long recipientUserId, long actorUserId, long workspaceId, long projectId,
+            String projectTitle, String senderName, String messageSummary) {
+        if (recipientUserId != actorUserId) {
+            Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+            store(Notification.chatMessage(recipientUserId, workspaceId, projectId, actorUserId, messageSummary, now),
+                    projectTitle, senderName);
+        }
+    }
+
+    /** 정산 상태 변경과 함께 대상자에게 알림을 저장한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void settlementUpdate(long recipientUserId, long actorUserId, long workspaceId, long settlementId,
+            String senderName, String message) {
+        Instant now = clock.instant().truncatedTo(ChronoUnit.SECONDS);
+        store(Notification.settlementUpdate(recipientUserId, workspaceId, settlementId, actorUserId, message, now),
+                null, senderName);
+    }
+
     @TransactionalEventListener
     void send(Stored stored) {
         try {

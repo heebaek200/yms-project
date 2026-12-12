@@ -33,6 +33,12 @@ public class ProjectVideoContent {
     protected ProjectVideoContent() {
     }
 
+    /** 프로젝트와 결과물의 연결과 최초 연결 시각을 기록합니다. */
+    public ProjectVideoContent(long projectId, long videoContentId, Instant linkedAt) {
+        this.id = new ProjectVideoContentId(projectId, videoContentId);
+        this.linkedAt = linkedAt;
+    }
+
     /**
      * 행의 복합 식별자를 반환합니다.
      *

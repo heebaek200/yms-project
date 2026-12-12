@@ -58,6 +58,25 @@ public class VideoContent {
     protected VideoContent() {
     }
 
+    /** 게시 이전의 영상 결과물을 요청 프로젝트를 대표로 지정하여 생성합니다. */
+    public VideoContent(long workspaceId, long projectId, String title, String videoType, Instant now) {
+        this.workspaceId = workspaceId;
+        this.primaryProjectId = projectId;
+        this.title = title;
+        this.videoType = videoType;
+        this.createdAt = now;
+    }
+
+    /** 요청에 명시된 제목과 영상 유형만 변경합니다. */
+    public void changeDetails(String title, String videoType) {
+        if (title != null) {
+            this.title = title;
+        }
+        if (videoType != null) {
+            this.videoType = videoType;
+        }
+    }
+
     /** 검증된 연결 프로젝트를 새 대표로 지정합니다. */
     public void changePrimaryProject(long projectId) {
         this.primaryProjectId = projectId;

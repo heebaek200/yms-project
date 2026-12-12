@@ -28,9 +28,19 @@ public class WorkspaceMemberAccess {
     /** 활성 OWNER 또는 ADMIN을 잠그고 행위자 멤버십 ID를 반환합니다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public long requireAdminForWrite(long userId, long workspaceId) {
+        return requireManager(userId, workspaceId, ApiErrorCode.FORBIDDEN_WORKSPACE_ADMIN);
+    }
+
+    /** 재무 변경자는 활성 관리자여야 하며 권한 부족 시 재무 전용 오류를 반환한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public long requireFinanceManagerForWrite(long userId, long workspaceId) {
+        return requireManager(userId, workspaceId, ApiErrorCode.FORBIDDEN_FINANCE_ACCESS);
+    }
+
+    private long requireManager(long userId, long workspaceId, ApiErrorCode forbidden) {
         WorkspaceMember member = lockMember(userId, workspaceId);
         if (!"OWNER".equals(member.getWorkspaceRole()) && !"ADMIN".equals(member.getWorkspaceRole())) {
-            throw new ApiException(ApiErrorCode.FORBIDDEN_WORKSPACE_ADMIN);
+            throw new ApiException(forbidden);
         }
         return member.getWorkspaceMemberId();
     }

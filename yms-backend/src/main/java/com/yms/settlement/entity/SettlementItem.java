@@ -54,6 +54,28 @@ public class SettlementItem {
     protected SettlementItem() {
     }
 
+    /** 초안의 후보 작업을 한 정산에서만 점유하는 항목을 만든다. */
+    public SettlementItem(long settlementId, long taskId, BigDecimal amount, Instant completedAt) {
+        this.settlementId = settlementId;
+        projectTaskId = taskId;
+        amountSnapshot = amount;
+        completedAtSnapshot = completedAt;
+    }
+
+    /** 초안에서 현재 후보의 작업 완료 일시와 지급액을 다시 기록한다. */
+    public void recalculate(BigDecimal amount, Instant completedAt) {
+        amountSnapshot = amount;
+        completedAtSnapshot = completedAt;
+    }
+
+    /** 확정 이후 표시할 제목과 작업 종류명 및 금액 스냅샷을 저장한다. */
+    public void confirm(String projectTitle, String taskTypeName, BigDecimal amount, Instant completedAt) {
+        projectTitleSnapshot = projectTitle;
+        taskTypeNameSnapshot = taskTypeName;
+        amountSnapshot = amount;
+        completedAtSnapshot = completedAt;
+    }
+
     /**
      * Settlement Item ID 값을 반환합니다.
      *

@@ -35,7 +35,8 @@ public class ApiExceptionHandler {
             response.header(HttpHeaders.RETRY_AFTER, retryAfter.toString());
         }
         ApiErrorCode code = exception.code();
-        return response.body(new ApiErrorResponse(false, code.name(), code.message(), exception.errors()));
+        return response.body(new ApiErrorResponse(false, code.name(), exception.getMessage(), exception.errors(),
+                exception.data()));
     }
 
     /** DTO 검증 오류를 필드별로 변환하고 비밀 입력을 응답에 포함하지 않는다. */
