@@ -21,7 +21,7 @@ User
            ├─ Project Member
            ├─ Task
            ├─ Chat
-           └─ YouTube Performance
+           └─ VideoContent → YouTubePublication → 공개 지표
 
 Workspace
  ├─ Expense
@@ -38,10 +38,27 @@ Workspace
 - Project Task의 담당자는 `users`가 아니라 `project_members`를 참조합니다.
 - Project 소유자는 `video_projects.owner_member_id`로 명시합니다.
 - Expense와 Revenue는 Workspace / Channel / ProjectGroup / Project 중 **한 곳에만 직접 귀속**합니다.
-- 실제 Revenue와 조회수 기반 예상 수익을 분리합니다.
-- 예상 YouTube 플랫폼 수익은 저장하지 않고 `view_count × applied_revenue_per_view`로 계산합니다.
-- 금액과 조회수 1회당 수익 단가는 부동소수점이 아닌 `DECIMAL`을 사용합니다.
+- 재무 합계는 사용자가 입력한 실제 Expense·Revenue와 작업자 지급 금액을 사용합니다. 금액은 `DECIMAL`로 저장합니다.
 - 핵심 관계에는 물리 FK를 적용하고, 동일 Workspace 여부처럼 단일 FK만으로 표현하기 어려운 규칙은 애플리케이션 트랜잭션에서도 재검증합니다.
+
+### 1.1. DB 엔진과 스키마 변경
+
+- MySQL 8.4 LTS의 InnoDB를 사용합니다.
+- 기본키 컬럼은 각 테이블의 스키마 표에 정의된 이름을 사용합니다. 단일 식별자는 `user_id`, `workspace_id`처럼 대상 도메인을 나타내며, 복합키는 해당 테이블의 컬럼 조합을 사용합니다.
+- 최초 스키마 생성과 이후 변경은 Flyway의 버전이 지정된 SQL 마이그레이션으로 관리합니다. Hibernate는 적용된 스키마와 Entity의 매핑을 검증합니다.
+- Flyway의 초기 데이터는 공통 기준 데이터로 한정합니다. 가상 사용자·제작팀·작업·정산은 로컬 개발 데이터와 통합 테스트 픽스처로 관리합니다.
+
+### 1.2. 날짜와 시각
+
+- 마감일·예정일·정산 기간·비용과 수익의 발생일은 `DATE`와 Java `LocalDate`로 관리합니다. 오늘과 기간의 달력 기준은 `Asia/Seoul`입니다.
+- 생성·발송·완료·확정처럼 실제로 발생한 시각은 `DATETIME`에 UTC로 저장하며 Java에서는 `Instant`를 사용합니다. JDBC 변환도 UTC를 기준으로 합니다. API는 기존 날짜·시각 계약을 따릅니다.
+- 기간 양끝의 업무 날짜를 포함하는 실제 시각 조회는 시작일 00:00과 종료일 다음 날 00:00을 서울 시간에서 UTC로 환산해 하한 포함·상한 미포함 범위로 조회합니다.
+
+### 1.3. 트랜잭션과 수정 충돌
+
+- 쓰기는 `READ COMMITTED`를 사용합니다. 여러 행에 걸친 업무 불변조건은 관련 행을 명시적으로 잠근 뒤 최신 상태를 검증하고, 변경과 이력 저장을 같은 트랜잭션에서 처리합니다.
+- 여러 쿼리를 합쳐 하나의 재무 응답을 구성하는 조회는 읽기 전용 `REPEATABLE READ` 트랜잭션에서 같은 스냅샷을 사용합니다.
+- `video_projects`, `expenses`, `revenues`는 쓰기 요청의 기대 버전을 값 비교 전에 검증합니다. 행이 실제로 바뀌면 `version`을 1 증가시키며 값이 같으면 버전과 수정 시각을 유지합니다. Project의 그룹 연결·해제, 소유권·상태·보관·삭제 변경도 같은 Project 버전에 반영합니다.
 
 ---
 
@@ -92,11 +109,17 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | --- | --- | --- | --- |
 | users | Master | 적용 | 계정 정보 변경 추적 필요. 단, 회원 탈퇴 정책은 아직 확정하지 않았으므로 탈퇴 상태 컬럼은 추가하지 않음 |
 | user_roles | Master | 적용 | 전문 역할 변경이 담당자 검색과 업무 배정에 영향 |
+| google_identities | Mapping | 미적용 | Google 계정과 YMS 사용자의 연결 시각을 보관 |
+| signup_tokens | Transaction | 미적용 | 가입 요청·만료 시각을 관리 |
+| auth_sessions | Transaction | 미적용 | 로그인 세션의 생성·활동·폐기 시각을 관리 |
+| auth_access_tokens | Transaction | 미적용 | 액세스 토큰의 만료 시각을 관리 |
+| auth_request_limits | 제한 상태 | 미적용 | 인증 요청의 집계 시각과 만료를 관리 |
 | workspaces | Master | 적용 | 조직 정보 및 관리 주체 변경 추적 필요 |
 | workspace_members | Master | 적용 | OWNER / ADMIN / MEMBER 권한 변경은 추적 가치가 큼 |
 | channels | Master | 적용 | 채널 ID 및 연동 상태 변경이 Project와 YouTube 연동에 영향 |
 | task_types | Master | 적용 | 작업 종류 추가 / 비활성화 이력 확인 필요 |
 | workspace_invitations | Transaction | 미적용 | 초대자, 발송 / 응답 시각이 자체 업무 데이터이므로 별도 감사 컬럼 불필요 |
+| workspace_invitation_rate_locks | 잠금 | 미적용 | 초대 한도를 검사하는 트랜잭션의 행 잠금 |
 | project_groups | Transaction | 미적용 | 범용 Audit은 두지 않되 프로젝트 그룹 생성자 / 생성 시각은 업무 발생 정보로 보존 |
 | video_projects | Transaction | 미적용 | 범용 Audit은 두지 않되 최초 생성자 / 생성 시각과 보관 / 삭제 라이프사이클 정보는 보존 |
 | project_members | Transaction | 미적용 | 현재 참여 상태를 관리하고 변경 사건은 전용 이력 테이블에 보존 |
@@ -114,7 +137,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | settlement_items | Transaction | 미적용 | CONFIRMED 시점의 불변 스냅샷 성격 |
 | video_contents | Transaction | 미적용 | 게시 이력이 없는 단일 연결 초안만 물리 삭제하고 그 밖의 생명주기는 보존 |
 | project_video_contents | Mapping | 미적용 | Project와 영상 결과물의 연결 사실만 관리 |
-| video_content_primary_project_histories | Transaction | 미적용 | 대표 Project 및 성과 귀속 변경 사건을 보존 |
+| video_content_primary_project_histories | Transaction | 미적용 | 대표 Project 변경 사건을 보존 |
 | youtube_publications | Transaction | 미적용 | 게시물과 대체 관계, 생성 시각을 업무 데이터로 보존 |
 | youtube_publication_status_histories | Transaction | 미적용 | 게시물 상태·종료 사유·대체 관계 변경 사건을 보존 |
 | video_performances | Transaction | 미적용 | 외부 API 동기화 상태와 마지막 성공 / 시도 시각이 핵심 |
@@ -127,9 +150,15 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | --- | --- | --- |
 | 사용자 | users | 사용자 계정 및 기본 프로필 |
 | 사용자 | user_roles | 전역 고정 전문 역할의 사용자별 다중 매핑 |
+| 사용자 | google_identities | Google 계정과 YMS 사용자 연결 |
+| 사용자 | signup_tokens | 활성 계정 생성 전 이메일 확인 토큰 |
+| 사용자 | auth_sessions | 브라우저 로그인 세션 |
+| 사용자 | auth_access_tokens | 세션에 연결된 액세스 토큰 |
+| 사용자 | auth_request_limits | 인증 요청 제한 키별 집계 시각과 만료 |
 | Workspace | workspaces | 조직 / 팀 단위 최상위 업무 영역 |
 | Workspace | workspace_members | Workspace 참여자 및 권한 |
 | Workspace | workspace_invitations | 이메일 기반 Workspace 초대 |
+| Workspace | workspace_invitation_rate_locks | 발신 계정·수신 이메일별 초대 한도 검사 잠금 |
 | Channel | channels | Workspace가 관리하는 YouTube 채널 |
 | ProjectGroup | project_groups | 여러 Project를 묶는 선택적 상위 업무 단위 |
 | Project | video_projects | 영상 제작 프로젝트 |
@@ -152,9 +181,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | Settlement | settlement_items | 정산에 포함된 Task 금액 스냅샷 |
 | YouTube | youtube_publications | 영상 결과물의 실제 YouTube 게시 이력 |
 | YouTube | youtube_publication_status_histories | 게시물 생명주기 변경 이력 |
-| YouTube | video_performances | YouTube 게시물별 최신 성과 데이터 |
-
-총 25개 테이블을 초기 설계 범위로 정의합니다.
+| YouTube | video_performances | YouTube 게시물별 최신 공개 지표와 동기화 결과 |
 
 ---
 
@@ -162,18 +189,23 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 
 ## 4.1. users
 
-사용자 계정과 개인 기본 정보를 관리합니다.
+가입 시 이메일 소유 확인을 완료한 계정과 기본 프로필을 관리합니다.
 
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | user_id | BIGINT | PK | 사용자 ID |
 | email | VARCHAR(255) | NOT NULL, UNIQUE | 로그인 이메일 |
-| password_hash | VARCHAR(255) | NOT NULL | 단방향 비밀번호 해시 |
+| password_hash | VARCHAR(255) | NULL 허용 | 단방향 비밀번호 해시. Google로 가입한 경우 NULL |
 | name | VARCHAR(50) | NOT NULL | 이름 / 닉네임 |
+| profile_setup_completed_at | DATETIME | NULL | 최초 프로필 설정 완료 시각, 가입 시 NULL |
 | created_by | BIGINT | NULL | 등록 사용자 ID |
 | created_at | DATETIME | NOT NULL | 등록 시각 |
 | updated_by | BIGINT | NULL | 마지막 수정 사용자 ID |
 | updated_at | DATETIME | NULL | 마지막 수정 시각 |
+
+비밀번호 해시가 NULL인 사용자와 대응하는 `google_identities` 행은 같은 트랜잭션에서 생성합니다.
+
+최초 전문 역할 저장과 `profile_setup_completed_at` 기록을 한 트랜잭션에서 처리합니다. `profileSetupRequired`는 완료 시각이 NULL인지로 판단합니다.
 
 > 회원 탈퇴 및 탈퇴 이메일 재사용 정책은 현재 요구사항에서 확정하지 않았으므로 `WITHDRAWN`, `is_deleted` 등의 계정 상태는 이번 설계에 포함하지 않습니다.
 
@@ -199,6 +231,75 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 - 역할명은 애플리케이션 Enum으로 관리합니다.
 - 모든 전문 역할은 담당자 검색과 필터에 동일하게 사용하며 특정 역할에 기능이나 재무 권한을 부여하지 않습니다.
 - 세부 업무 종류는 `task_types`에서 Workspace별로 확장하며 전문 역할을 사용자 정의하지 않습니다.
+
+## 4.3. signup_tokens
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| signup_token_id | BIGINT | PK | 가입 확인 요청 ID |
+| email | VARCHAR(255) | NOT NULL | 정규화된 가입 이메일 |
+| token_hash | BINARY(32) | NOT NULL, UNIQUE | 가입 토큰의 SHA-256 해시 |
+| created_at | DATETIME | NOT NULL | 발급 시각 |
+| expires_at | DATETIME | NOT NULL | 만료 시각 |
+| google_issuer | VARCHAR(64) | NULL 허용 | Google 흐름의 정규화된 발급자 |
+| google_subject | VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin | NULL 허용 | Google 흐름의 `sub` |
+| google_browser_hash | BINARY(32) | NULL 허용 | Google 확인 쿠키의 SHA-256 해시 |
+| google_name | VARCHAR(50) | NULL 허용 | Google 가입에 사용할 표시명 |
+
+`(email, created_at)`, `expires_at`, `google_browser_hash`에 인덱스를 둡니다. 일반 이메일 토큰은 Google 필드가 모두 NULL이며, Google 이메일 확인 토큰은 발급자·`sub`·쿠키 해시가 모두 있어야 합니다. 이 구분은 CHECK로 검증합니다. 계정 생성에 성공한 트랜잭션에서 같은 이메일의 가입 토큰을 모두 제거합니다. 만료 토큰은 정리 대상입니다.
+
+## 4.4. auth_sessions
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| auth_session_id | BIGINT | PK | 브라우저 로그인 세션 ID |
+| user_id | BIGINT | NOT NULL, FK → users | 인증 사용자 |
+| session_token_hash | BINARY(32) | NOT NULL, UNIQUE | 세션 쿠키 값의 SHA-256 해시 |
+| auth_method | VARCHAR(20) | NOT NULL, CHECK | EMAIL_PASSWORD / GOOGLE |
+| created_at | DATETIME | NOT NULL | 최초 인증 시각 |
+| last_activity_at | DATETIME | NOT NULL | 마지막 활동 시각, 최초에는 최초 인증 시각 |
+| revoked_at | DATETIME | NULL | 로그아웃으로 폐기한 시각 |
+
+`user_id`와 `created_at`에 인덱스를 둡니다. 세션 만료는 [인증 설계](인증%20설계.md#로그인-세션)의 기준으로 계산합니다. 만료 세션은 정리 대상입니다.
+
+## 4.5. auth_access_tokens
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| auth_access_token_id | BIGINT | PK | 액세스 토큰 ID |
+| auth_session_id | BIGINT | NOT NULL, FK → auth_sessions, ON DELETE CASCADE | 발급에 사용한 서버 세션 |
+| token_hash | BINARY(32) | NOT NULL, UNIQUE | 액세스 토큰의 SHA-256 해시 |
+| expires_at | DATETIME | NOT NULL | 액세스 토큰 만료 시각 |
+
+`auth_session_id`와 `expires_at`에 인덱스를 둡니다. 토큰으로 인증할 때 상위 세션의 만료와 폐기 여부를 함께 확인합니다. 만료 토큰은 정리 대상입니다.
+
+## 4.6. google_identities
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| google_identity_id | BIGINT | PK | Google 연결 ID |
+| user_id | BIGINT | NOT NULL, FK → users | 연결된 YMS 사용자 |
+| issuer | VARCHAR(64) | NOT NULL | 정규화된 Google 토큰 발급자 |
+| subject | VARCHAR(255) CHARACTER SET ascii COLLATE ascii_bin | NOT NULL | Google 토큰의 `sub` |
+| created_at | DATETIME | NOT NULL | 연결 시각 |
+
+`UNIQUE(issuer, subject)`와 `UNIQUE(user_id, issuer)`를 적용합니다.
+
+## 4.7. auth_request_limits
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| scope | VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin | PK 일부, CHECK | `SIGNUP_EMAIL` / `LOGIN_IP` / `LOGIN_EMAIL_IP` / `SIGNUP_CONFIRM_IP` |
+| key_hash | BINARY(32) | PK 일부 | 제한 범위와 정규화한 키를 결합한 HMAC-SHA-256 |
+| event_times | JSON | NOT NULL, CHECK | 시간순으로 정렬한 UTC epoch 밀리초 정수 배열. 최대 30개 |
+| expires_at | DATETIME(3) | NOT NULL | 마지막 집계 시각에 해당 범위의 제한 기간을 더한 UTC 시각 |
+
+기본키는 `(scope, key_hash)`, 만료 정리 인덱스는 `expires_at`입니다. `CHECK`는 `JSON_TYPE(event_times) = 'ARRAY' AND JSON_LENGTH(event_times) <= 30`을 적용합니다. 같은 밀리초에 기록된 다른 요청도 각각 보존합니다. [인증 요청 제한](인증%20설계.md#인증-요청-제한)의 범위별 한도를 적용합니다.
+
+- 키 입력은 범위 문자열과 `SIGNUP_EMAIL`의 정규화 이메일, `LOGIN_IP`·`SIGNUP_CONFIRM_IP`의 정규화 IP, 또는 `LOGIN_EMAIL_IP`의 정규화 이메일과 정규화 IP입니다. 문자열은 UTF-8, IP는 네트워크 바이트 순서의 4바이트 또는 16바이트를 사용하며 IPv4 매핑 IPv6는 IPv4로 통일합니다. 각 값에 바이트 길이(2바이트 unsigned big-endian)를 앞세워 이어 붙인 뒤 `AUTH_RATE_LIMIT_HMAC_KEY`로 해시합니다. 키는 32바이트 난수의 패딩 포함 표준 Base64로 주입하고 재시작 후에도 같은 값을 사용합니다. 이메일·IP 원문은 이 테이블에 저장하지 않습니다.
+- `INSERT ... ON DUPLICATE KEY UPDATE`로 키의 행을 없으면 생성하고 있으면 배타 잠금을 획득합니다. 새 행은 빈 배열과 현재 UTC 시각을 만료값으로 지정합니다. 로그인은 `LOGIN_IP` 다음 `LOGIN_EMAIL_IP` 순서로 잠급니다. 최초 키 생성과 잠금이 같은 SQL에 있어야 하므로 이 연산에는 MySQL 네이티브 SQL을 사용합니다. 첫 키 생성부터 판정·집계 갱신까지 한 트랜잭션으로 처리합니다. [MySQL 8.4 행 잠금](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html)
+- 잠금 이후 DB UTC 시각을 읽고 `(현재 시각 − 제한 기간, 현재 시각]`의 기록만 사용합니다. 가입 메일 요청은 접수 시각, 로그인·링크 확인은 해당 실패 판정 시각을 기록합니다. 실패 기록은 에러 응답을 반환하기 전에 확정합니다. 성공 요청은 유효한 실패 기록과 만료 시각을 유지합니다.
+- 앱 시작 후 매분 인덱스로 만료 행을 최대 500개씩 조회합니다. 삭제 트랜잭션은 한 기본키만 대상으로 하며 `expires_at <= 현재 UTC 시각` 조건을 다시 확인합니다. 조회에서 만료 기록은 즉시 제외하므로 정리 주기는 한도 해제 시점에 영향을 주지 않습니다.
 
 ---
 
@@ -245,6 +346,7 @@ Workspace 삭제 시 하위 업무 이력까지 즉시 물리 삭제하지 않�
 
 - `UNIQUE(workspace_id, user_id)`
 - Workspace에는 항상 최소 한 명의 ACTIVE OWNER가 존재해야 합니다.
+- ACTIVE OWNER 수를 바꾸는 요청은 해당 제작팀의 현재 ACTIVE OWNER와 요청자·변경 대상의 `workspace_members` 행을 같은 ID 순서로 잠그고 최신 상태로 변경 후 ACTIVE OWNER 수를 확인합니다. Project 관련 잠금은 멤버 행 잠금 이후에 획득합니다.
 - 복수 OWNER를 허용하며 OWNER만 다른 ACTIVE 멤버에게 OWNER 권한을 부여할 수 있습니다.
 - OWNER는 다른 ACTIVE OWNER가 있을 때만 자신의 권한을 ADMIN 또는 MEMBER로 변경할 수 있습니다.
 - ADMIN은 일반 MEMBER만 제외할 수 있으며 OWNER·ADMIN 권한 변경과 제외는 허용하지 않습니다.
@@ -254,7 +356,7 @@ Workspace 삭제 시 하위 업무 이력까지 즉시 물리 삭제하지 않�
 - 현재 사용자의 제작팀 나가기는 해당 Workspace Member를 LEFT로 변경하며, 관리자가 다른 멤버를 제외하는 REMOVED와 구분합니다.
 - 마지막 ACTIVE OWNER는 LEFT로 변경할 수 없습니다. 비삭제 Project를 소유한 멤버도 LEFT 또는 REMOVED로 변경할 수 없습니다.
 - 제외·탈퇴 영향 화면의 소유 Project, 활성 Project 참여와 미완료 Task 수는 현재 데이터를 집계한 파생 값이며 별도 컬럼으로 저장하지 않습니다.
-- #18 이전 Mock에서는 기존 Project Member 메타의 `incompleteTaskCount`를 샘플 영향 수로 사용합니다. 실제 Task 저장소 구현 후에는 `project_tasks.assignee_project_member_id`와 미완료 상태를 기준으로 집계하며 별도 중복 집계 컬럼을 추가하지 않습니다.
+- 미완료 Task 수는 대상 제작팀 멤버의 ACTIVE `project_members` 행을 담당자로 참조하는 `project_tasks` 중 상태가 COMPLETED가 아닌 행을 집계합니다.
 - Workspace Member 상태 변경과 대상의 ACTIVE Project Member 비활성화 및 Project Member 이력 추가는 하나의 트랜잭션에서 처리합니다.
 
 ## 5.3. workspace_invitations
@@ -265,17 +367,32 @@ Workspace 초대 흐름을 기록합니다.
 | --- | --- | --- | --- |
 | workspace_invitation_id | BIGINT | PK | 초대 ID |
 | workspace_id | BIGINT | FK → workspaces | 초대 대상 Workspace |
-| email | VARCHAR(255) | NOT NULL | 초대 이메일 |
+| email | VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin | NOT NULL | 정규화한 초대 이메일 |
 | invited_user_id | BIGINT | FK → users, NULL | 이미 가입된 사용자 또는 가입 후 연결된 사용자 |
 | invited_by_member_id | BIGINT | FK → workspace_members | 초대한 OWNER / ADMIN |
 | status | VARCHAR(20) | NOT NULL | PENDING / ACCEPTED / REJECTED / CANCELLED |
-| sent_at | DATETIME | NOT NULL | 발송 시각 |
+| sent_at | DATETIME | NOT NULL | 초대 생성 시각 |
 | expires_at | DATETIME | NULL | 초대 만료 시각 |
 | responded_at | DATETIME | NULL | 수락 / 거절 시각 |
 
-동일 Workspace / 정규화 이메일에 유효한 PENDING 초대가 중복 생성되지 않도록 애플리케이션에서 검증합니다. 만료 여부는 `status=PENDING`과 `expires_at`을 함께 사용해 판정하며 별도 EXPIRED 상태를 저장하지 않습니다.
+초대 생성 트랜잭션은 대상 `workspaces` 행을 잠근 뒤 발신 계정 키, 수신 이메일 키 순서대로 [초대 한도 잠금](#531-workspace_invitation_rate_locks)을 획득합니다. 잠금 후 최신 권한, ACTIVE 멤버 여부 및 같은 제작팀의 유효 PENDING 초대를 확인한 뒤 [4.10의 초대 한도](REST%20API%20명세.md#410-workspace-초대-생성)를 검사합니다.
+
+한도는 `sent_at`이 `(기준 시각 - 한도 기간, 기준 시각]`에 속하는 초대 행을 셉니다. 잠금 획득 후 초 단위 UTC 기준 시각을 한 번 읽고 새 초대의 `sent_at`에도 같은 값을 사용합니다. 발신 계정은 `invited_by_member_id`로 연결한 `workspace_members.user_id`를 기준으로, 수신 이메일은 `email`의 정확한 일치를 기준으로 집계합니다. `workspace_id`와 `status` 조건은 생략합니다. 각 한도의 해제 시각은 해당 집계에서 최신순으로 한도 번째 초대의 `sent_at`에 해당 기간을 더한 값입니다.
+
+조회 인덱스는 `workspace_invitations(invited_by_member_id, sent_at)`과 `workspace_invitations(email, sent_at)`을 사용합니다. 초대는 삭제 대신 상태를 갱신해 이력을 보존합니다. 기존 회원의 알림과 초대를 함께 커밋하고, 미가입자 메일은 초대 커밋 후 발송합니다.
+
+새 초대에는 `sent_at`부터 7일 후의 만료 시각을 기록합니다. PENDING 초대는 `expires_at`이 NULL이거나 현재보다 이후일 때 유효합니다. EXPIRED는 `status=PENDING AND expires_at <= now`에서 파생합니다.
 
 ACTIVE 멤버에게는 초대를 생성할 수 없지만 LEFT 또는 REMOVED 멤버는 다시 초대할 수 있습니다. 초대 수락 시 기존 `workspace_members` 행을 ACTIVE·MEMBER 상태로 복구합니다.
+
+### 5.3.1. workspace_invitation_rate_locks
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| scope | VARCHAR(9) | PK 일부, CHECK IN (`SENDER`, `RECIPIENT`) | 발신 계정 또는 수신 이메일 구분 |
+| key_hash | BINARY(32) | PK 일부 | `SENDER`는 발신 `user_id`를 10진수로 표현한 문자열, `RECIPIENT`는 정규화 이메일을 입력으로 하는 SHA-256. 입력을 UTF-8로 인코딩해 해시한 32바이트 |
+
+기본키는 `(scope, key_hash)`입니다. 초대 생성 트랜잭션 안에서 각 키에 `INSERT ... ON DUPLICATE KEY UPDATE`를 실행해 첫 요청의 키를 생성하고 기존 키는 값 변경 없이 잠급니다. 키 생성과 배타 잠금을 한 문장으로 처리해야 하므로 이 연산에는 MySQL 네이티브 SQL을 사용합니다. 잠금 행은 초대 이력과 함께 보존합니다.
 
 ## 5.4. channels
 
@@ -290,8 +407,6 @@ Workspace에서 관리하는 YouTube 채널입니다.
 | youtube_channel_url | VARCHAR(255) | NULL | 채널 URL |
 | description | VARCHAR(500) | NULL | 설명 |
 | integration_status | VARCHAR(20) | NOT NULL | MANUAL / CONNECTED / DISCONNECTED / ERROR |
-| long_form_rate | DECIMAL(12,6) | NOT NULL, DEFAULT 0 | 롱폼 조회수 1회당 기본 단가 |
-| short_form_rate | DECIMAL(12,6) | NOT NULL, DEFAULT 0 | 쇼츠 조회수 1회당 기본 단가 |
 | is_active | BOOLEAN | NOT NULL | 신규 Project에서 사용 가능 여부 |
 | created_by | BIGINT | NULL | 등록 사용자 |
 | created_at | DATETIME | NOT NULL | 등록 시각 |
@@ -305,8 +420,6 @@ Workspace에서 관리하는 YouTube 채널입니다.
 - ID나 URL을 참고 정보로 입력했더라도 실제 연동 절차가 완료되지 않았으면 `integration_status=MANUAL`을 유지합니다.
 - Project와 Channel을 직접 참조하는 비용·수익 등 업무 데이터에서 사용하지 않는 Channel만 물리 삭제할 수 있습니다.
 - 업무 데이터가 연결된 Channel은 삭제하지 않고 비활성화하며 기존 이력을 유지합니다.
-- 두 기본 단가는 0 이상, 소수점 여섯째 자리까지 저장하고 미입력 값은 0으로 정규화합니다.
-- Channel 기본 단가 변경은 기존 YouTubePublication의 `applied_revenue_per_view`를 자동 변경하지 않습니다.
 
 ---
 
@@ -354,6 +467,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 | content | TEXT | NULL | 기획 내용 |
 | default_video_type | VARCHAR(20) | NOT NULL | 새 VideoContent의 초기 LONG / SHORTS 값 |
 | status | VARCHAR(20) | NOT NULL | PLANNING / EDITING / REVIEW / UPLOADED / CANCELLED |
+| version | BIGINT | NOT NULL, DEFAULT 0 | 낙관적 잠금 버전 |
 | due_date | DATE | NULL | 제작 마감일 |
 | planned_upload_date | DATE | NULL | 업로드 예정일 |
 | created_by_member_id | BIGINT | FK → workspace_members | Project 최초 생성자 |
@@ -369,7 +483,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 - Project는 반드시 하나의 Channel에 속합니다.
 - ProjectGroup은 선택값이며 한 Project는 최대 하나의 ProjectGroup에만 속합니다.
 - ProjectGroup 연결 생성, 변경과 해제는 Workspace OWNER와 ADMIN만 수행합니다.
-- ProjectGroup을 변경하면 Project 직접 Expense, Revenue와 Task 지급 금액은 Project를 따라 새 그룹의 집계에 반영합니다. 해당 Project가 대표인 VideoContent의 콘텐츠 성과도 새 그룹으로 이동하므로 동기화된 성과 또는 계산 가능한 예상 플랫폼 수익이 있으면 변경 전에 영향을 확인합니다.
+- ProjectGroup을 변경하면 Project 직접 Expense, Revenue와 Task 지급 금액은 Project를 따라 새 그룹의 재무 집계에 반영합니다.
 - `workspace_id`는 Channel을 통해 유추할 수 있지만 tenant 범위 조회와 권한 검증을 위해 명시적으로 유지합니다.
 - 논리 삭제되지 않은 Project의 `owner_member_id`는 동일 Workspace의 ACTIVE 멤버여야 합니다. 논리 삭제 Project는 당시 소유자를 이력으로 유지하므로 LEFT 또는 REMOVED 멤버를 참조할 수 있습니다.
 - Owner는 `project_members`에도 EDIT 권한 참여자로 등록하는 것을 애플리케이션 규칙으로 둡니다.
@@ -382,7 +496,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 - 생성 시 status는 PLANNING 또는 EDITING만 허용하며 별도 입력이 없으면 PLANNING을 사용합니다.
 - `channel_id`와 `default_video_type`은 새 VideoContent 및 YouTubePublication 입력의 기본값이며 실제 결과물 유형이나 게시 Channel을 확정하지 않습니다.
 - UPLOADED / CANCELLED만 보관할 수 있고 활성 상태로 변경하면 `archived_by_member_id`와 `archived_at`을 null로 되돌립니다.
-- 삭제된 Project의 재무·정산 이력은 출처와 함께 보존합니다. 콘텐츠 성과와 예상 수익은 집계에서 제외합니다. SCR-12 재무 금액의 포함 기준은 [15장](#15-집계-및-파생-데이터-정책)을 따릅니다.
+- 삭제된 Project의 재무·정산 이력은 출처와 함께 보존합니다. SCR-12 재무 금액의 포함 기준은 [15장](#15-집계-및-파생-데이터-정책)을 따릅니다.
 
 ## 6.3. video_contents
 
@@ -392,7 +506,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 | --- | --- | --- | --- |
 | video_content_id | BIGINT | PK | 영상 결과물 ID |
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
-| primary_project_id | BIGINT | FK → video_projects | 콘텐츠 성과 집계 기준 대표 Project |
+| primary_project_id | BIGINT | FK → video_projects | 콘텐츠의 대표 Project |
 | title | VARCHAR(150) | NOT NULL | 영상 결과물 제목 |
 | video_type | VARCHAR(20) | NOT NULL | LONG / SHORTS |
 | version | BIGINT | NOT NULL, DEFAULT 0 | 낙관적 잠금 버전 |
@@ -403,11 +517,11 @@ Workspace에서 관리하는 YouTube 채널입니다.
 
 - VideoContent는 게시 전에도 생성할 수 있으며 하나 이상의 Project와 연결되어야 합니다.
 - `primary_project_id`는 `project_video_contents`에 연결된 Project 중 하나여야 하며 같은 Workspace에 속해야 합니다.
-- 연결된 모든 Project 상세에서 결과물과 공개 성과를 조회할 수 있지만 Project 및 ProjectGroup 집계에는 대표 Project만 사용합니다.
+- 연결된 모든 Project 상세에서 결과물과 게시물별 공개 지표를 조회할 수 있습니다.
 - 대표를 같은 ProjectGroup 안에서 변경하거나 양쪽 모두 그룹이 없으면 현재·새 Project를 모두 관리할 수 있는 프로젝트 소유자, EDIT 참여자와 Workspace 관리자가 변경할 수 있습니다. ProjectGroup 경계가 달라지는 변경은 OWNER와 ADMIN만 수행합니다.
 - 연결된 활성 Project 중 하나의 소유자 또는 ACTIVE EDIT 참여자와 Workspace OWNER·ADMIN은 공유 VideoContent의 제목과 영상 유형을 수정할 수 있습니다.
-- 제목·유형·Project 연결·대표 변경은 최신 `version`을 검증한 뒤 성공 시 증가시킵니다. 영상 유형 변경으로 DEFAULT 적용 단가가 실제로 달라지면 영향받는 YouTubePublication을 함께 잠그고 단가가 변경된 각 행의 `version`도 같은 트랜잭션에서 증가시킵니다. 그 밖의 하위 YouTubePublication 변경이나 파생 성과 재계산은 이 version을 증가시키지 않습니다.
-- Project 삭제 시 연결과 결과물 이력은 보존하되 삭제 Project를 집계 대상으로 사용하지 않습니다. 다른 활성 연결 Project가 있으면 사용자가 새 대표를 지정한 뒤 삭제하고, 없으면 기존 `primary_project_id`를 역사적 대표로 유지한 채 활성 집계에서 제외합니다.
+- 제목·유형·Project 연결·대표 변경은 최신 `version`을 검증한 뒤 변경 시 증가시킵니다. 하위 YouTubePublication은 자체 `version`을 사용합니다.
+- Project를 삭제할 때 연결과 결과물 이력을 보존합니다. 다른 활성 연결 Project가 있으면 사용자가 새 대표를 지정한 뒤 삭제하고, 연결된 활성 Project가 없으면 기존 `primary_project_id`를 역사적 대표로 유지합니다.
 - YouTubePublication이 한 건도 없고 Project 연결이 하나뿐인 VideoContent는 사용자 확인과 최신 version 검증 후 `video_content_primary_project_histories`, `project_video_contents`, `video_contents` 순서로 한 트랜잭션에서 물리 삭제합니다. 게시 이력이 있거나 여러 Project에 연결된 결과물은 삭제하지 않습니다.
 
 ## 6.4. project_video_contents
@@ -430,7 +544,7 @@ Project와 VideoContent의 다대다 관계를 관리합니다.
 
 ## 6.5. video_content_primary_project_histories
 
-VideoContent의 대표 Project와 ProjectGroup별 성과 귀속이 변경된 사건을 보존합니다.
+VideoContent의 대표 Project 변경 사건을 보존합니다.
 
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
@@ -445,7 +559,7 @@ VideoContent의 대표 Project와 ProjectGroup별 성과 귀속이 변경된 사
 | changed_by_member_id | BIGINT | FK → workspace_members | 변경 사용자 |
 | changed_at | DATETIME | NOT NULL | 변경 시각 |
 
-ProjectGroup ID는 현재 귀속을 다시 계산하기 위한 FK가 아니라 변경 당시 성과 이동 범위를 설명하는 스냅샷입니다. 대표 변경과 이력 추가는 같은 트랜잭션에서 수행합니다.
+ProjectGroup ID는 변경 당시 대표 Project가 속한 그룹을 기록한 스냅샷입니다. 대표 변경과 이력 추가는 같은 트랜잭션에서 수행합니다.
 
 ## 6.6. project_members
 
@@ -709,9 +823,7 @@ scope_type = PROJECT
 → project_id만 값 존재
 ```
 
-DB의 CHECK 제약과 서비스 계층 검증을 함께 사용합니다.
-
-Channel / ProjectGroup / Project가 `workspace_id`와 동일 Workspace에 속하는지도 서비스 계층에서 재검증합니다.
+`expenses`와 `revenues` 각각의 `CHECK` 제약은 위 네 가지 조합만 허용합니다. `workspace_id`와 선택한 대상의 ID는 FK로 검증합니다. 대상 ID의 FK는 MySQL 기본 참조 동작을 사용하여 `ON DELETE`·`ON UPDATE` 절을 생략합니다. 서비스는 같은 트랜잭션에서 대상이 `workspace_id`와 같은 Workspace에 속하는지 다시 확인합니다.
 
 ## 9.2. expenses
 
@@ -720,7 +832,7 @@ Channel / ProjectGroup / Project가 `workspace_id`와 동일 Workspace에 속하
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | expense_id | BIGINT | PK | Expense ID |
-| workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
+| workspace_id | BIGINT | NOT NULL, FK → workspaces | 소속 Workspace |
 | scope_type | VARCHAR(20) | NOT NULL | WORKSPACE / CHANNEL / PROJECT_GROUP / PROJECT |
 | channel_id | BIGINT | FK → channels, NULL | Channel 직접 귀속 시 사용 |
 | project_group_id | BIGINT | FK → project_groups, NULL | ProjectGroup 직접 귀속 시 사용 |
@@ -734,6 +846,7 @@ Channel / ProjectGroup / Project가 `workspace_id`와 동일 Workspace에 속하
 | updated_by_member_id | BIGINT | FK → workspace_members, NULL | 마지막 수정자 |
 | updated_at | DATETIME | NULL | 마지막 수정 시각 |
 | status | VARCHAR(20) | NOT NULL | ACTIVE / VOIDED |
+| version | BIGINT | NOT NULL, DEFAULT 0 | 낙관적 잠금 버전 |
 | voided_by_member_id | BIGINT | FK → workspace_members, NULL | 무효 처리 사용자 |
 | voided_at | DATETIME | NULL | 무효 처리 시각 |
 
@@ -750,7 +863,7 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | revenue_id | BIGINT | PK | Revenue ID |
-| workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
+| workspace_id | BIGINT | NOT NULL, FK → workspaces | 소속 Workspace |
 | scope_type | VARCHAR(20) | NOT NULL | WORKSPACE / CHANNEL / PROJECT_GROUP / PROJECT |
 | channel_id | BIGINT | FK → channels, NULL | Channel 직접 귀속 시 사용 |
 | project_group_id | BIGINT | FK → project_groups, NULL | ProjectGroup 직접 귀속 시 사용 |
@@ -764,14 +877,13 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 | updated_by_member_id | BIGINT | FK → workspace_members, NULL | 마지막 수정자 |
 | updated_at | DATETIME | NULL | 마지막 수정 시각 |
 | status | VARCHAR(20) | NOT NULL | ACTIVE / VOIDED |
+| version | BIGINT | NOT NULL, DEFAULT 0 | 낙관적 잠금 버전 |
 | voided_by_member_id | BIGINT | FK → workspace_members, NULL | 무효 처리 사용자 |
 | voided_at | DATETIME | NULL | 무효 처리 시각 |
 
 잘못 등록되었거나 취소된 실제 수익은 물리 삭제하지 않고 `VOIDED`로 무효 처리합니다. Project / ProjectGroup 실제 수익 집계에는 `ACTIVE` Revenue만 포함합니다.
 
-조회수 1회당 단가로 계산한 예상 플랫폼 수익은 이 테이블에 저장하지 않습니다.
-
-`revenues`에는 실제 재무 성과 계산에 사용할 금액만 기록합니다.
+`revenues`에는 사용자가 확인한 실제 금액을 기록합니다. 실제로 받은 플랫폼 수익은 `YOUTUBE_PLATFORM`으로 등록할 수 있습니다.
 
 ---
 
@@ -802,8 +914,8 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 
 - 생성과 재계산은 REST API 13.2·13.4의 후보 조건을 사용합니다. 재계산과 상태 전환이 성공할 때마다 버전을 증가시킵니다.
 - 생성·재계산·확정·초안 삭제는 헤더와 항목을 한 트랜잭션에서 변경합니다. 작업 점유 충돌 시 REST API 13장의 롤백 규칙을 따릅니다.
-- 확정은 최신 후보 전체 검증부터 스냅샷 저장과 상태 전환의 커밋까지, 같은 제작팀·작업자·기간의 후보를 바꾸는 변경과 직렬화합니다. 새 완료 작업의 유입, 작업 완료·취소·삭제·복원, 담당자·지급액·완료 일시 변경, 다른 정산의 작업 점유·해제를 포함합니다.
-- Mock은 응답 지연 이후 동일 저장소의 최신 상태를 검증하고 저장할 때까지 `await` 없는 동기 구간을 사용합니다. DB 잠금 구현은 백엔드 단계에서 결정합니다.
+- 정산 생성·재계산·확정·초안 삭제와 후보를 바꾸는 모든 쓰기는 해당 제작팀·작업자의 `workspace_members` 행을 `SELECT … FOR UPDATE`로 잠급니다. 후보가 비어 있어도 같은 행을 잠급니다. 작업 완료·취소·삭제·복원, 담당자·지급액·완료 일시 변경, 다른 정산의 점유·해제가 이 규칙을 따릅니다.
+- 담당자 변경은 이전·새 작업자의 멤버 행을 ID 오름차순으로 잠급니다. Workspace Member → Project → Project Member 순서를 지키고, 필요한 멤버 행을 잠근 뒤 최신 후보와 현재 담당자를 다시 확인합니다. 잠금을 준비한 사이에 필요한 멤버가 바뀌었으면 변경을 롤백하고 최신 상태를 조회합니다. 확정 트랜잭션은 커밋까지 잠금을 유지하면서 스냅샷 저장과 상태 전환을 마칩니다.
 
 ## 10.2. settlement_items
 
@@ -841,14 +953,13 @@ VideoContent가 YouTube에 실제로 게시된 개별 이력을 관리합니다.
 | --- | --- | --- | --- |
 | publication_id | BIGINT | PK | YouTube 게시물 ID |
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
-| video_content_id | BIGINT | FK → video_contents | 게시된 영상 결과물 |
-| channel_id | BIGINT | FK → channels | 실제 게시 Channel |
+| video_content_id | BIGINT | NOT NULL, FK → video_contents | 게시된 영상 결과물 |
+| channel_id | BIGINT | NOT NULL, FK → channels | 실제 게시 Channel |
 | youtube_video_id | VARCHAR(64) | NOT NULL | 정규화한 YouTube Video ID |
 | lifecycle_status | VARCHAR(20) | NOT NULL | CURRENT / SUPERSEDED / REMOVED |
+| current_channel_id | BIGINT | STORED 생성 컬럼, NULL 허용 | `CASE WHEN lifecycle_status = 'CURRENT' THEN channel_id ELSE NULL END` |
 | removal_reason | VARCHAR(20) | NULL | REMOVED 사유: UNAVAILABLE / INCORRECT |
 | superseded_by_publication_id | BIGINT | FK → youtube_publications, NULL | 이 게시물을 대체한 새 게시물 |
-| revenue_option | VARCHAR(20) | NOT NULL | DEFAULT / CUSTOM / DISABLED |
-| applied_revenue_per_view | DECIMAL(12,6) | NOT NULL | 게시물별 조회수 1회당 적용 단가 스냅샷 |
 | published_at | DATETIME | NULL | 실제 게시 일시 |
 | version | BIGINT | NOT NULL | 낙관적 잠금 버전 |
 | created_at | DATETIME | NOT NULL | 등록 시각 |
@@ -858,17 +969,15 @@ VideoContent가 YouTube에 실제로 게시된 개별 이력을 관리합니다.
 - `UNIQUE(workspace_id, youtube_video_id)`로 같은 Workspace의 중복 등록을 차단합니다.
 - 처음 등록할 때 대표 Project의 담당 Channel을 기본값으로 제안하지만 실제 `channel_id`는 사용자가 선택한 게시 Channel을 저장합니다.
 - 같은 VideoContent는 0개 이상의 YouTubePublication을 가질 수 있으며 재업로드는 기존 행 수정이 아닌 새 행 추가로 처리합니다.
-- 같은 `video_content_id`와 `channel_id` 조합에는 CURRENT 게시물을 최대 하나만 허용합니다. 조건부 UNIQUE를 지원하지 않는 데이터베이스에서는 같은 조합의 행을 잠근 뒤 서비스 계층에서 재검증하며 가능한 경우 생성 컬럼 또는 부분 UNIQUE 인덱스를 보조로 사용합니다.
+- `UNIQUE(video_content_id, current_channel_id)`로 같은 영상 결과물·채널의 CURRENT를 한 건으로 제한합니다. 등록·대체·종료·복원과 CURRENT의 채널 이동은 상위 `video_contents` 행을 먼저 잠근 뒤 관련 게시물 행을 ID 오름차순으로 잠그고 최신 상태와 버전을 검증합니다. 대체할 때는 기존 CURRENT를 먼저 SUPERSEDED로 저장하고 같은 트랜잭션에서 새 CURRENT를 반영합니다.
 - `superseded_by_publication_id`는 같은 Workspace, VideoContent와 Channel의 다른 게시물만 참조할 수 있고 자기 자신과 순환 관계를 허용하지 않습니다.
-- SUPERSEDED는 유효한 대체 게시물 관계가 있어야 합니다. 같은 Channel에 새 게시물을 추가해도 사용자가 대체를 명시하지 않으면 기존 CURRENT 상태를 자동 변경하지 않습니다.
-- REMOVED는 `removal_reason`이 필수이며 UNAVAILABLE은 누적 집계에 포함하고 INCORRECT는 모든 집계에서 제외합니다. CURRENT와 SUPERSEDED의 `removal_reason`은 NULL입니다.
+- SUPERSEDED에는 유효한 대체 게시물 관계가 필요합니다. CURRENT·REMOVED의 `superseded_by_publication_id`는 NULL입니다. 같은 Channel에 새 게시물을 추가해도 사용자가 대체를 명시하지 않으면 기존 CURRENT 상태를 자동 변경하지 않습니다.
+- REMOVED는 `removal_reason`이 필수입니다. CURRENT·SUPERSEDED의 `removal_reason`은 NULL입니다.
 - SUPERSEDED와 REMOVED는 명시적 복원으로 CURRENT가 될 수 있습니다. 다른 CURRENT가 있으면 교체 확인 후 상태, 대체 관계와 이력을 한 트랜잭션에서 갱신합니다.
-- `DEFAULT`는 게시 Channel과 VideoContent 영상 유형에 맞는 Channel 기본 단가를 스냅샷하고, `DISABLED`는 적용 단가를 0으로 저장합니다.
 - 일반 정보 수정은 CURRENT 게시물의 `channel_id`와 모든 상태의 `published_at`만 허용하고 `youtube_video_id`는 변경하지 않습니다. 대상 Channel에 다른 CURRENT가 있으면 명시적 대체 확인과 관련 행 잠금 후 한 트랜잭션으로 처리합니다.
-- CURRENT, SUPERSEDED와 REMOVED/UNAVAILABLE은 OWNER·ADMIN이 수익 설정을 바꿀 수 있고 REMOVED/INCORRECT는 설정 대상에서 제외합니다.
-- 일반 정보·생명주기·수익 설정은 최신 `version`을 검증하고 성공 시 증가시킵니다. VideoContent 영상 유형 변경으로 DEFAULT 적용 단가가 실제로 달라진 게시물도 `version`을 증가시키며 CUSTOM·DISABLED 또는 계산 결과가 같은 게시물은 유지합니다. 여러 게시물의 단가·상태를 함께 바꾸는 요청은 영향받는 각 게시물의 최신 version과 상태를 잠금 후 재검증하고 하나라도 충돌하면 전체 트랜잭션을 롤백합니다. version 충돌은 확인 토큰의 만료나 단가 영향 변경보다 먼저 판정하며 충돌 시 새 토큰을 발급하지 않습니다.
-- DEFAULT 단가 변경 확인 토큰은 요청자·대상·version·단가 영향과 만료 시각을 결합한 일회성 서버 확인 문맥입니다. 영속 업무 이력이 아니므로 별도 도메인 테이블에 보존하지 않고 만료 가능한 임시 저장소에서 관리합니다.
-- 실제 게시물 삭제나 공개 범위 변경과 YMS 내부 행의 물리 삭제를 동일하게 취급하지 않습니다. 외부 API 오류나 영상 없음 응답만으로 생명주기 상태를 자동 변경하지 않고 마지막 성공값을 유지합니다.
+- CURRENT의 실제 채널 변경 시 잠금 안에서 같은 채널의 SUPERSEDED 행 중 `superseded_by_publication_id`가 대상 게시물을 가리키는지 확인합니다. 참조가 있으면 `409 PUBLICATION_CHANNEL_CHANGE_HAS_PREDECESSORS`를 반환하고 채널·일시·상태·이력·버전을 유지합니다. 같은 채널로의 요청과 게시 일시만의 수정은 기존 일반 정보 수정 규칙을 따릅니다.
+- 일반 정보·생명주기 변경은 최신 `version`을 검증하고 실제 변경된 행의 버전을 증가시킵니다. 영향받는 행에 버전이나 상태 충돌이 하나라도 있으면 전체를 롤백합니다.
+- 외부 API 오류나 영상 없음 응답만으로 게시물의 내부 상태를 바꾸지 않습니다. 마지막 성공값의 수명은 [지표 보관 기간](#youtube-api-지표-보관-기간)을 따릅니다.
 
 ## 11.2. youtube_publication_status_histories
 
@@ -891,40 +1000,27 @@ VideoContent가 YouTube에 실제로 게시된 개별 이력을 관리합니다.
 
 ## 11.3. video_performances
 
-YouTube API에서 마지막으로 성공적으로 동기화한 YouTubePublication의 콘텐츠 성과를 저장합니다.
+YouTubePublication별 마지막 성공 공개 지표와 마지막 동기화 시도 결과를 저장합니다.
 
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | video_performance_id | BIGINT | PK | 성과 ID |
-| publication_id | BIGINT | FK → youtube_publications, UNIQUE | 연결 YouTube 게시물 |
-| view_count | BIGINT | NOT NULL | 최신 누적 조회수 |
-| like_count | BIGINT | NULL | 최신 좋아요 수 |
-| comment_count | BIGINT | NULL | 최신 댓글 수 |
+| publication_id | BIGINT | NOT NULL, FK → youtube_publications, UNIQUE | 연결 YouTube 게시물 |
+| view_count | BIGINT | NULL | 마지막 성공 조회수, 누락 시 NULL |
+| like_count | BIGINT | NULL | 마지막 성공 좋아요 수, 누락 시 NULL |
+| comment_count | BIGINT | NULL | 마지막 성공 댓글 수, 누락 시 NULL |
 | sync_status | VARCHAR(20) | NOT NULL | SUCCESS / ERROR |
-| last_attempted_at | DATETIME | NULL | 마지막 동기화 시도 시각 |
+| last_attempted_at | DATETIME | NULL | 마지막 동기화 작업의 첫 외부 호출 시작 시각 |
 | last_success_at | DATETIME | NULL | 마지막 성공 시각 |
 | last_error_message | VARCHAR(500) | NULL | 마지막 오류 요약 |
 
-예상 YouTube 플랫폼 수익은 다음 값으로 조회 시 계산합니다.
+- 외부 조회가 성공하면 제공된 값을 저장하고 누락된 지표는 NULL로 저장합니다. 외부에서 명시적으로 제공한 0은 그대로 저장합니다. `sync_status`를 SUCCESS로 갱신하고 `last_attempted_at`과 `last_success_at`을 기록하며 오류 요약을 비웁니다.
+- 외부 조회가 최종 실패하면 `sync_status`, `last_attempted_at`과 오류 요약만 갱신합니다. 보관 기간 내의 이전 성공 지표와 `last_success_at`을 유지합니다. 첫 시도가 실패했다면 지표와 `last_success_at`은 NULL입니다.
+- 같은 게시물의 성공 또는 실패 결과는 한 번 저장합니다. 저장 직전 게시물 행을 잠그고 [성과 동기화 계약](REST%20API%20명세.md#116-youtube-성과-동기화)에 따라 버전과 상태를 재검증합니다. 외부 호출은 저장 트랜잭션 밖에서 실행합니다.
 
-```text
-예상 YouTube 플랫폼 수익
-= video_performances.view_count
-× youtube_publications.applied_revenue_per_view
-```
+### YouTube API 지표 보관 기간
 
-따라서 기존 설계의 `calculated_revenue` 컬럼은 제거합니다.
-
-조회수 변화 이력 그래프가 필요해질 경우 초기 테이블을 비대하게 만들지 않고 향후 `video_performance_snapshots`를 별도로 추가합니다.
-
-집계 정책:
-
-- 현재 성과는 CURRENT 게시물의 마지막 성공값을 합산합니다.
-- 누적 게시 성과는 CURRENT, SUPERSEDED와 REMOVED / UNAVAILABLE의 마지막 성공값을 합산합니다.
-- REMOVED / INCORRECT는 모든 집계에서 제외합니다.
-- 성공한 성과 행이 없는 게시물은 0이 아니라 미집계로 취급합니다.
-- 예상 플랫폼 수익은 게시물별 `view_count × applied_revenue_per_view`를 계산한 뒤 합산합니다.
-- 합계와 함께 COMPLETE / PARTIAL / UNAVAILABLE 집계 상태, 포함·미집계 게시물 수와 게시물별 마지막 성공 시각을 제공합니다. 초기에는 마지막 성공 시각에 대한 임의의 만료 기간을 두지 않습니다.
+조회수·좋아요·댓글은 마지막 성공 조회부터 최대 30일 동안 보관합니다. 기간이 지난 지표는 조회 응답에서 NULL로 처리합니다. 앱 시작 시와 매일 만료 정리를 실행하며 29일이 지난 행은 `last_success_at` 기준으로 조건을 재검증해 세 지표와 `last_success_at`을 NULL로 바꿉니다. `last_attempted_at`, 게시물과 상태 이력은 보존합니다. 앱에서 발급한 작업 상태와 사용자 입력 데이터의 수명은 각 도메인 규칙을 따릅니다. [YouTube API 데이터 보관 정책](https://developers.google.com/youtube/terms/developer-policies#e-handling-youtube-data-and-content)
 
 ---
 
@@ -958,16 +1054,15 @@ YouTube API에서 마지막으로 성공적으로 동기화한 YouTubePublicatio
 - `task_types(workspace_id, name)`
 - `project_video_contents(project_id, video_content_id)`
 - `youtube_publications(workspace_id, youtube_video_id)`
+- `youtube_publications(video_content_id, current_channel_id)`
 - `project_members(project_id, workspace_member_id)`
 - `chat_room_reads.project_member_id`
 - `settlement_items.project_task_id`
 - `video_performances.publication_id`
 
-동일한 `video_content_id`, `channel_id` 조합에는 `lifecycle_status = 'CURRENT'`인 행을 최대 하나만 허용합니다. 지원 DBMS에서는 조건부 UNIQUE 인덱스로 강제하고, 그렇지 않으면 동일 조합을 잠근 뒤 서비스 계층에서 검증합니다.
-
 ## 12.3. 권장 조회 인덱스
 
-실제 쿼리 작성 단계에서 EXPLAIN으로 검증하는 것을 전제로 다음 인덱스를 우선 검토합니다.
+프로젝트·작업 목록, 정산 후보, 재무 집계의 대표 쿼리를 대표 데이터에서 `EXPLAIN`으로 확인하고 결과를 백엔드 도메인 구현 검증에 남깁니다. 다음 인덱스를 우선 검토합니다.
 
 - `workspace_members(workspace_id, status)`
 - `video_projects(workspace_id, status, archived_at)`
@@ -978,7 +1073,9 @@ YouTube API에서 마지막으로 성공적으로 동기화한 YouTubePublicatio
 - `video_content_primary_project_histories(video_content_id, changed_at)`
 - `youtube_publications(video_content_id, channel_id, lifecycle_status)`
 - `youtube_publications(channel_id, published_at)`
+- `youtube_publications(superseded_by_publication_id, channel_id, lifecycle_status)`
 - `youtube_publication_status_histories(publication_id, changed_at)`
+- `video_performances(last_success_at)`
 - `project_tasks(project_id, status)`
 - `project_tasks(project_id, deleted_at, status)`
 - `project_tasks(assignee_project_member_id, end_date, status)`
@@ -1015,6 +1112,12 @@ YouTube API에서 마지막으로 성공적으로 동기화한 YouTubePublicatio
 
 ```mermaid
 erDiagram
+    SIGNUP_TOKENS {
+        bigint signup_token_id PK
+    }
+    USERS ||--o{ AUTH_SESSIONS : authenticates
+    USERS ||--o| GOOGLE_IDENTITIES : links_google
+    AUTH_SESSIONS ||--o{ AUTH_ACCESS_TOKENS : issues
     USERS ||--o{ USER_ROLES : has
     USERS ||--o{ WORKSPACE_MEMBERS : joins
     WORKSPACES ||--o{ WORKSPACE_MEMBERS : contains
@@ -1087,11 +1190,42 @@ erDiagram
 
 ```mermaid
 erDiagram
+    SIGNUP_TOKENS {
+        bigint signup_token_id PK
+        varchar email
+        binary token_hash UK
+        datetime expires_at
+    }
+
+    AUTH_SESSIONS {
+        bigint auth_session_id PK
+        bigint user_id FK
+        binary session_token_hash UK
+        varchar auth_method
+        datetime last_activity_at
+        datetime revoked_at
+    }
+
+    AUTH_ACCESS_TOKENS {
+        bigint auth_access_token_id PK
+        bigint auth_session_id FK
+        binary token_hash UK
+        datetime expires_at
+    }
+
     USERS {
         bigint user_id PK
         varchar email UK
         varchar password_hash
         varchar name
+        datetime profile_setup_completed_at
+    }
+
+    GOOGLE_IDENTITIES {
+        bigint google_identity_id PK
+        bigint user_id FK
+        varchar issuer
+        varchar subject
     }
 
     USER_ROLES {
@@ -1129,6 +1263,9 @@ erDiagram
         datetime responded_at
     }
 
+    USERS ||--o{ AUTH_SESSIONS : authenticates
+    USERS ||--o| GOOGLE_IDENTITIES : links_google
+    AUTH_SESSIONS ||--o{ AUTH_ACCESS_TOKENS : issues
     USERS ||--o{ USER_ROLES : has
     USERS ||--o{ WORKSPACE_MEMBERS : joins
     WORKSPACES ||--o{ WORKSPACE_MEMBERS : contains
@@ -1158,8 +1295,6 @@ erDiagram
         varchar name
         varchar youtube_channel_id
         varchar integration_status
-        decimal long_form_rate
-        decimal short_form_rate
     }
 
     PROJECT_GROUPS {
@@ -1183,6 +1318,7 @@ erDiagram
         varchar title
         varchar default_video_type
         varchar status
+        bigint version
         date due_date
         date planned_upload_date
         datetime created_at
@@ -1433,6 +1569,7 @@ erDiagram
         bigint recorded_by_member_id FK
         bigint voided_by_member_id FK
         varchar status
+        bigint version
     }
 
     REVENUES {
@@ -1448,6 +1585,7 @@ erDiagram
         bigint recorded_by_member_id FK
         bigint voided_by_member_id FK
         varchar status
+        bigint version
     }
 
     SETTLEMENTS {
@@ -1526,10 +1664,9 @@ erDiagram
         bigint channel_id FK
         varchar youtube_video_id
         varchar lifecycle_status
+        bigint current_channel_id
         varchar removal_reason
         bigint superseded_by_publication_id FK
-        varchar revenue_option
-        decimal applied_revenue_per_view
         datetime published_at
         bigint version
     }
@@ -1574,6 +1711,10 @@ erDiagram
 
 다음 값은 중복 저장하지 않고 조회 또는 서비스 계층에서 계산합니다.
 
+## SCR-05 운영 집계
+
+[Dashboard API 6.1~6.1.1절](./REST%20API%20명세.md#61-dashboard-요약-카드-조회)의 요약과 운영 지표는 Project·Task와 담당자의 Workspace Member 관계에서 계산합니다.
+
 ## SCR-12 재무 집계
 
 ```text
@@ -1600,69 +1741,6 @@ ROI = (실제 수익 - 실제 비용) ÷ 실제 비용 × 100
 
 실제 비용이 0원이면 ROI와 수익/비용 배수를 계산하지 않습니다.
 
-## YouTube 콘텐츠 성과와 예상 플랫폼 수익
+## YouTube 게시물 공개 지표
 
-```text
-현재 성과
-= CURRENT 게시물의 마지막 성공 성과 합계
-
-누적 게시 성과
-= CURRENT 게시물의 마지막 성공 성과
-+ SUPERSEDED 게시물의 마지막 성공 성과
-+ REMOVED / UNAVAILABLE 게시물의 마지막 성공 성과
-
-현재 또는 누적 예상 플랫폼 수익
-= 집계 대상 게시물별 (
-    마지막 성공 view_count
-    × YouTubePublication의 applied_revenue_per_view
-  ) 합계
-```
-
-REMOVED / INCORRECT 게시물은 현재·누적 집계에서 모두 제외합니다. 한 번도 동기화에 성공하지 않은 게시물은 0이 아니라 미집계로 처리하고, 합계와 함께 COMPLETE / PARTIAL / UNAVAILABLE 상태 및 포함·미집계 게시물 수를 제공합니다. 마지막 성공값에는 임의의 만료 기간을 적용하지 않으며 마지막 성공 시각, 마지막 시도 시각과 오류를 함께 표시합니다.
-
-예상 플랫폼 수익은 실제 Revenue가 아니며 실제 ROI 계산에 포함하지 않습니다. 조회수, 좋아요, 댓글과 예상 플랫폼 수익은 같은 현재·누적 게시물 포함 기준을 사용합니다.
-
-Project 및 ProjectGroup별 콘텐츠 성과와 예상 플랫폼 수익은 `video_contents.primary_project_id`를 통해서만 집계합니다. 같은 VideoContent에 여러 Project가 연결되어 있어도 성과를 각 Project에 반복 합산하지 않습니다. 연결된 다른 Project 상세에서는 해당 결과물과 게시물의 성과를 참고 정보로 조회할 수 있습니다.
-
----
-
-# 16. 기존 설계에서의 주요 변경사항
-
-초기 블로그 설계와 비교한 핵심 변경은 다음과 같습니다.
-
-- `users → project` 중심 구조에서 **Workspace 중심 구조**로 변경
-- 개인별 수익 단가 설정을 제거하고 Channel별 롱폼·쇼츠 기본 단가로 이동
-- 제작 과정인 Project와 완성 영상 결과물인 `video_contents`, 실제 YouTube 업로드인 `youtube_publications`를 분리
-- Project와 VideoContent를 `project_video_contents` 다대다 관계로 변경하여 분할 제작과 합본 제작을 모두 표현
-- 재업로드는 기존 Video ID 교체가 아니라 동일 VideoContent의 새 YouTubePublication으로 보존
-- 실제 Channel 엔티티인 `channels` 추가
-- Workspace 권한을 위한 `workspace_members` 추가
-- 미가입 사용자 초대를 포함한 `workspace_invitations` 추가
-- ProjectGroup 1:N Project 구조의 `project_groups` 추가
-- Project에 `workspace_id`, `channel_id`, `project_group_id`, `owner_member_id` 추가
-- Project 보관과 삭제를 진행 상태와 분리
-- `project_assignments`를 실제 의미에 맞게 `project_tasks`로 변경
-- Task 담당 FK를 `user_id`에서 `project_member_id`로 변경
-- 고정 `task_type` 문자열 대신 Workspace별 `task_types` 추가
-- 채팅 발신자를 `project_member_id` 기준으로 변경
-- 알림 저장을 위한 `notifications` 추가
-- 작업자 지급액 이외의 제작비를 위한 `expenses` 추가
-- 협찬, 제휴, 상품 판매 등 실제 수익을 위한 `revenues` 추가
-- Expense / Revenue의 단일 귀속 규칙 확정
-- `settlements`를 Header로 재설계하고 `settlement_items` 추가
-- 정산 CONFIRMED 시 Task 지급액 스냅샷 보존
-- `video_performances.calculated_revenue` 제거
-- 조회수 1회당 단가를 `applied_revenue_per_view`로 명확화
-- 예상 수익은 파생값, 실제 Revenue와 분리
-- 모든 테이블에 일괄 적용하던 감사 / Soft Delete 컬럼 정책을 데이터 성격에 따라 분리
-- ProjectGroup / Project의 최초 생성자와 생성 시각을 업무 발생 정보로 보존
-- Project Owner와 Project Member의 정합성 및 소유권 이전 순서 명시
-- Project Member 참여·권한 감사 이력과 Project 소유권 이전 이력을 별도 append-only 테이블로 분리
-- Project Member 변경과 Workspace 이탈 경합을 막는 공통 잠금 순서 명시
-- Workspace 본인 탈퇴의 LEFT 전이, 마지막 OWNER·Project 소유권 제약과 영향 집계 기준 추가
-- YouTube Video ID 중복 범위를 `youtube_publications`의 Workspace 단위로 제한
-- Expense / Revenue는 물리 삭제 대신 ACTIVE / VOIDED 상태로 관리
-- Settlement 집계 기간의 기준을 Task `completed_at`으로 확정
-- 핵심 업무 FK의 기본 삭제 정책을 RESTRICT / NO ACTION으로 명시
-
-이 구조를 이후 REST API 명세와 JPA Entity 설계의 기준으로 사용합니다.
+출시 범위의 YouTube 지표는 [개별 게시물의 조회수·좋아요·댓글](#113-video_performances)입니다. API 지표를 이용한 콘텐츠·Project·ProjectGroup 통합 지표와 예상 플랫폼 수익은 승인된 사용 범위에서 후속 적용합니다.

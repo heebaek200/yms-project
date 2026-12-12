@@ -3,13 +3,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SCR-12 콘텐츠 성과 및 재무 분석</title>
+    <title>SCR-12 재무 분석</title>
     <link rel="stylesheet" href="./wireframe.css">
 </head>
 <body>
 <main class="wireframe-page">
     <header class="wireframe-header">
-        <h1>SCR-12. 콘텐츠 성과 및 재무 분석</h1>
+        <h1>SCR-12. 재무 분석</h1>
         <p>접근 권한: OWNER / ADMIN</p>
         <p><span class="badge">예시</span> ProjectGroup 모드 · Channel 필터 적용</p>
     </header>
@@ -72,11 +72,11 @@
         <div class="table-wrap">
             <table class="table">
                 <thead>
-                <tr><th>ProjectGroup</th><th>포함 Project 수</th><th>합계 포함 실제 비용</th><th>합계 포함 실제 수익</th><th>손익</th><th>누적 조회수</th><th>집계 상태</th></tr>
+                <tr><th>ProjectGroup</th><th>포함 Project 수</th><th>합계 포함 실제 비용</th><th>합계 포함 실제 수익</th><th>손익</th></tr>
                 </thead>
                 <tbody>
-                <tr><td>신제품 카메라 협찬</td><td>1개</td><td>1,000,000</td><td>450,000</td><td>-550,000</td><td>170,000</td><td><span class="badge">PARTIAL</span></td></tr>
-                <tr><td>장비 가이드</td><td>1개</td><td>500,000</td><td>0</td><td>-500,000</td><td>미집계</td><td><span class="badge">UNAVAILABLE</span></td></tr>
+                <tr><td>신제품 카메라 협찬</td><td>1개</td><td>1,000,000</td><td>450,000</td><td>-550,000</td></tr>
+                <tr><td>장비 가이드</td><td>1개</td><td>500,000</td><td>0</td><td>-500,000</td></tr>
                 </tbody>
             </table>
         </div>
@@ -121,39 +121,17 @@
         </div>
     </section>
 
-    <section class="panel" style="margin-top:16px;" aria-labelledby="content-performance-title">
-        <h2 id="content-performance-title" class="section-title">콘텐츠 성과</h2>
-        <p class="help-text">최신 동기화 성과입니다. 기간은 재무에만 적용됩니다.</p>
-        <div class="grid-2">
-            <article>
-                <h3>누적 게시 성과 <span class="badge">PARTIAL</span></h3>
-                <p>조회수 170,000 · 좋아요 11,100 · 댓글 590</p>
-                <p>예상 플랫폼 수익 480,000원</p>
-                <p>3개 포함 · 1개 미집계</p>
-            </article>
-            <article>
-                <h3>현재 성과 <span class="badge">PARTIAL</span></h3>
-                <p>조회수 50,000 · 좋아요 3,200 · 댓글 180</p>
-                <p>예상 플랫폼 수익 150,000원</p>
-                <p>1개 포함 · 1개 미집계</p>
-            </article>
-        </div>
-        <p><strong>카메라 롱폼 리뷰 · 동영상 abc123DEF45 · 확인 필요</strong></p>
-        <p>마지막 성공 2026-10-19 13:00 · 마지막 시도 2026-10-20 13:00</p>
-        <p class="error-text">YouTube API 할당량 제한으로 갱신하지 못했습니다.</p>
-    </section>
-
     <section class="panel" style="margin-top:16px;" aria-labelledby="project-progress-title">
         <h2 id="project-progress-title" class="section-title">프로젝트 현황</h2>
         <p class="help-text">포함 Project 수는 Channel 필터에 일치하고 삭제되지 않은 Project만 계산합니다.</p>
         <div class="table-wrap">
             <table class="table">
                 <thead>
-                <tr><th>그룹</th><th>프로젝트</th><th>담당 Channel</th><th>업무 상태</th><th>누적 조회수</th></tr>
+                <tr><th>그룹</th><th>프로젝트</th><th>담당 Channel</th><th>업무 상태</th></tr>
                 </thead>
                 <tbody>
-                <tr><td>신제품 카메라 협찬 · 1개</td><td>카메라 롱폼 리뷰</td><td>테크 리뷰</td><td>업로드 완료</td><td><meter aria-label="누적 조회수" min="0" max="170000" value="170000"></meter> 170,000 · 부분 집계</td></tr>
-                <tr><td>장비 가이드 · 1개</td><td>촬영 장비 소개</td><td>테크 리뷰</td><td>검수 중</td><td>미집계</td></tr>
+                <tr><td>신제품 카메라 협찬 · 1개</td><td>카메라 롱폼 리뷰</td><td>테크 리뷰</td><td>업로드 완료</td></tr>
+                <tr><td>장비 가이드 · 1개</td><td>촬영 장비 소개</td><td>테크 리뷰</td><td>검수 중</td></tr>
                 </tbody>
             </table>
         </div>

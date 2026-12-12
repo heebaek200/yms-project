@@ -11,12 +11,12 @@
         <!--
             SCR-01 로그인 / 회원가입 화면 와이어프레임
             실제 인증 로직이나 탭 전환 JavaScript는 구현하지 않습니다.
-            로그인 상태와 회원가입 상태를 한 페이지에서 동시에 비교하기 위한 정적 설계도입니다.
+            로그인, 가입 확인 메일 요청, 가입 완료 화면을 한 페이지에서 비교하는 정적 설계도입니다.
         -->
         <header class="wireframe-header">
             <h1>SCR-01. 로그인 / 회원가입</h1>
             <p>접근 권한: 비인증 사용자</p>
-            <p>목적: 이메일 기반 인증 진입점 제공</p>
+            <p>목적: 이메일과 Google 계정으로 로그인</p>
         </header>
 
         <section class="preview-grid">
@@ -61,8 +61,7 @@
                     <div class="divider"><span>또는</span></div>
 
                     <div class="social-placeholder">
-                        <button type="button" disabled>Google 로그인 — 추후 확장</button>
-                        <button type="button" disabled>기타 소셜 로그인 — 추후 확장</button>
+                        <button type="button">Google 로그인</button>
                     </div>
                 </div>
             </section>
@@ -93,6 +92,26 @@
                             <p class="help-text">이메일 형식 검증 메시지 영역</p>
                         </div>
 
+                        <button class="action-button" type="button">가입 확인 메일 요청</button>
+                        <p class="help-text">입력한 주소에서 가입 확인 메일을 확인해 주세요.</p>
+                    </form>
+                </div>
+            </section>
+
+            <section class="screen-frame">
+                <div class="screen-label">상태 C — 가입 완료</div>
+
+                <div class="auth-card">
+                    <form>
+                        <div class="form-group">
+                            <label for="signup-name">이름 / 닉네임</label>
+                            <input
+                                id="signup-name"
+                                type="text"
+                                placeholder="김편집"
+                            >
+                        </div>
+
                         <div class="form-group">
                             <label for="signup-password">비밀번호</label>
                             <input
@@ -111,24 +130,20 @@
                             >
                         </div>
 
-                        <div class="form-group">
-                            <label for="signup-name">이름 / 닉네임</label>
-                            <input
-                                id="signup-name"
-                                type="text"
-                                placeholder="김편집"
-                            >
-                        </div>
-
-                        <button class="action-button" type="button">회원가입</button>
+                        <button class="action-button" type="button">계정 활성화</button>
                     </form>
 
-                    <div class="divider"><span>또는</span></div>
+                    <p class="help-text">링크가 만료되면 가입 확인 메일을 다시 요청할 수 있습니다.</p>
+                </div>
+            </section>
 
-                    <div class="social-placeholder">
-                        <button type="button" disabled>Google 회원가입 — 추후 확장</button>
-                        <button type="button" disabled>기타 소셜 회원가입 — 추후 확장</button>
-                    </div>
+            <section class="screen-frame">
+                <div class="screen-label">상태 D — Google 이메일 확인</div>
+
+                <div class="auth-card">
+                    <p>Google 로그인을 시작한 브라우저에서 이메일을 확인해 주세요.</p>
+                    <button class="action-button" type="button">이메일 확인 및 가입</button>
+                    <p class="help-text">링크가 만료되거나 다른 브라우저에서 열었다면 Google 로그인을 다시 시작해 주세요.</p>
                 </div>
             </section>
         </section>
@@ -136,9 +151,8 @@
         <aside class="note-box">
             <strong>와이어프레임 검토 포인트</strong>
             <ul>
-                <li>전문 역할 선택과 조회수 1회당 수익 단가 설정은 SCR-02에서 처리합니다.</li>
+                <li>전문 역할 선택은 SCR-02에서 처리합니다.</li>
                 <li>회원가입 완료 후 SCR-02 프로필 설정으로 이동합니다.</li>
-                <li>실제 인증 API, 탭 전환 JavaScript, 소셜 로그인은 구현하지 않습니다.</li>
                 <li>768px 이하에서는 로그인/회원가입 미리보기 영역이 세로로 배치됩니다.</li>
             </ul>
         </aside>
