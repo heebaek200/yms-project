@@ -114,6 +114,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | auth_sessions | Transaction | 미적용 | 로그인 세션의 생성·활동·폐기 시각을 관리 |
 | auth_access_tokens | Transaction | 미적용 | 액세스 토큰의 만료 시각을 관리 |
 | auth_request_limits | 제한 상태 | 미적용 | 인증 요청의 집계 시각과 만료를 관리 |
+| user_policy_consents | Transaction | 미적용 | 정책 버전별 최초 동의 시각을 관리 |
 | workspaces | Master | 적용 | 조직 정보 및 관리 주체 변경 추적 필요 |
 | workspace_members | Master | 적용 | OWNER / ADMIN / MEMBER 권한 변경은 추적 가치가 큼 |
 | channels | Master | 적용 | 채널 ID 및 연동 상태 변경이 Project와 YouTube 연동에 영향 |
@@ -155,6 +156,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | 사용자 | auth_sessions | 브라우저 로그인 세션 |
 | 사용자 | auth_access_tokens | 세션에 연결된 액세스 토큰 |
 | 사용자 | auth_request_limits | 인증 요청 제한 키별 집계 시각과 만료 |
+| 사용자 | user_policy_consents | 사용자의 정책 버전별 동의 이력 |
 | Workspace | workspaces | 조직 / 팀 단위 최상위 업무 영역 |
 | Workspace | workspace_members | Workspace 참여자 및 권한 |
 | Workspace | workspace_invitations | 이메일 기반 Workspace 초대 |
@@ -194,7 +196,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | user_id | BIGINT | PK | 사용자 ID |
-| email | VARCHAR(255) | NOT NULL, UNIQUE | 로그인 이메일 |
+| email | VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin | NOT NULL, UNIQUE | 정규화한 로그인 이메일 |
 | password_hash | VARCHAR(255) | NULL 허용 | 단방향 비밀번호 해시. Google로 가입한 경우 NULL |
 | name | VARCHAR(50) | NOT NULL | 이름 / 닉네임 |
 | profile_setup_completed_at | DATETIME | NULL | 최초 프로필 설정 완료 시각, 가입 시 NULL |
@@ -204,6 +206,8 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | updated_at | DATETIME | NULL | 마지막 수정 시각 |
 
 비밀번호 해시가 NULL인 사용자와 대응하는 `google_identities` 행은 같은 트랜잭션에서 생성합니다.
+
+이메일 계정 식별에는 앞뒤 공백 제거 후 `Locale.ROOT` 소문자로 변환한 주소를 사용합니다. 정규화 결과가 255자를 넘으면 입력을 거부합니다. `users`, `signup_tokens`와 `workspace_invitations`는 정규화 결과를 저장하고 비교·중복 판정·토큰 소비에 `utf8mb4_0900_bin`을 사용합니다.
 
 최초 전문 역할 저장과 `profile_setup_completed_at` 기록을 한 트랜잭션에서 처리합니다. `profileSetupRequired`는 완료 시각이 NULL인지로 판단합니다.
 
@@ -237,7 +241,7 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
 | signup_token_id | BIGINT | PK | 가입 확인 요청 ID |
-| email | VARCHAR(255) | NOT NULL | 정규화된 가입 이메일 |
+| email | VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin | NOT NULL | 정규화된 가입 이메일 |
 | token_hash | BINARY(32) | NOT NULL, UNIQUE | 가입 토큰의 SHA-256 해시 |
 | created_at | DATETIME | NOT NULL | 발급 시각 |
 | expires_at | DATETIME | NOT NULL | 만료 시각 |
@@ -255,10 +259,11 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 | auth_session_id | BIGINT | PK | 브라우저 로그인 세션 ID |
 | user_id | BIGINT | NOT NULL, FK → users | 인증 사용자 |
 | session_token_hash | BINARY(32) | NOT NULL, UNIQUE | 세션 쿠키 값의 SHA-256 해시 |
+| session_context | BINARY(16) | NOT NULL, UNIQUE | 액세스 토큰 응답에 제공하는 비밀이 아닌 세션 구분값 |
 | auth_method | VARCHAR(20) | NOT NULL, CHECK | EMAIL_PASSWORD / GOOGLE |
 | created_at | DATETIME | NOT NULL | 최초 인증 시각 |
 | last_activity_at | DATETIME | NOT NULL | 마지막 활동 시각, 최초에는 최초 인증 시각 |
-| revoked_at | DATETIME | NULL | 로그아웃으로 폐기한 시각 |
+| revoked_at | DATETIME | NULL | 로그아웃 또는 새 브라우저 세션 발급으로 폐기한 시각 |
 
 `user_id`와 `created_at`에 인덱스를 둡니다. 세션 만료는 [인증 설계](인증%20설계.md#로그인-세션)의 기준으로 계산합니다. 만료 세션은 정리 대상입니다.
 
@@ -289,17 +294,29 @@ Transaction 테이블에는 일반 감사 컬럼을 기본 적용하지 않습�
 
 | 컬럼 | 타입 | 제약 | 설명 |
 | --- | --- | --- | --- |
-| scope | VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin | PK 일부, CHECK | `SIGNUP_EMAIL` / `LOGIN_IP` / `LOGIN_EMAIL_IP` / `SIGNUP_CONFIRM_IP` |
+| scope | VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin | PK 일부, CHECK | `SIGNUP_EMAIL` / `SIGNUP_MAIL_IP` / `SIGNUP_MAIL_DAILY` / `SMTP_MAIL_DAILY` / `LOGIN_IP` / `LOGIN_EMAIL_IP` / `SIGNUP_CONFIRM_IP` |
 | key_hash | BINARY(32) | PK 일부 | 제한 범위와 정규화한 키를 결합한 HMAC-SHA-256 |
-| event_times | JSON | NOT NULL, CHECK | 시간순으로 정렬한 UTC epoch 밀리초 정수 배열. 최대 30개 |
+| event_times | JSON | NOT NULL, CHECK | 시간순으로 정렬한 UTC epoch 밀리초 정수 배열. 최대 200개 |
 | expires_at | DATETIME(3) | NOT NULL | 마지막 집계 시각에 해당 범위의 제한 기간을 더한 UTC 시각 |
 
-기본키는 `(scope, key_hash)`, 만료 정리 인덱스는 `expires_at`입니다. `CHECK`는 `JSON_TYPE(event_times) = 'ARRAY' AND JSON_LENGTH(event_times) <= 30`을 적용합니다. 같은 밀리초에 기록된 다른 요청도 각각 보존합니다. [인증 요청 제한](인증%20설계.md#인증-요청-제한)의 범위별 한도를 적용합니다.
+기본키는 `(scope, key_hash)`, 만료 정리 인덱스는 `expires_at`입니다. `CHECK`는 `JSON_TYPE(event_times) = 'ARRAY' AND JSON_LENGTH(event_times) <= 200`을 적용합니다. 같은 밀리초에 기록된 다른 요청도 각각 보존합니다. [인증 요청 제한](인증%20설계.md#인증-요청-제한)과 [공용 SMTP 발송 예산](인증%20설계.md#공용-smtp-발송-예산)의 범위별 한도를 적용합니다.
 
 - 키 입력은 범위 문자열과 `SIGNUP_EMAIL`의 정규화 이메일, `LOGIN_IP`·`SIGNUP_CONFIRM_IP`의 정규화 IP, 또는 `LOGIN_EMAIL_IP`의 정규화 이메일과 정규화 IP입니다. 문자열은 UTF-8, IP는 네트워크 바이트 순서의 4바이트 또는 16바이트를 사용하며 IPv4 매핑 IPv6는 IPv4로 통일합니다. 각 값에 바이트 길이(2바이트 unsigned big-endian)를 앞세워 이어 붙인 뒤 `AUTH_RATE_LIMIT_HMAC_KEY`로 해시합니다. 키는 32바이트 난수의 패딩 포함 표준 Base64로 주입하고 재시작 후에도 같은 값을 사용합니다. 이메일·IP 원문은 이 테이블에 저장하지 않습니다.
+- `SIGNUP_MAIL_IP` 키에는 정규화 IPv4 또는 하위 64비트를 0으로 만든 IPv6 주소를 사용합니다. `SIGNUP_MAIL_DAILY`, `SMTP_MAIL_DAILY`는 각각 범위 문자열만으로 서비스 전체의 키 한 개를 생성합니다.
 - `INSERT ... ON DUPLICATE KEY UPDATE`로 키의 행을 없으면 생성하고 있으면 배타 잠금을 획득합니다. 새 행은 빈 배열과 현재 UTC 시각을 만료값으로 지정합니다. 로그인은 `LOGIN_IP` 다음 `LOGIN_EMAIL_IP` 순서로 잠급니다. 최초 키 생성과 잠금이 같은 SQL에 있어야 하므로 이 연산에는 MySQL 네이티브 SQL을 사용합니다. 첫 키 생성부터 판정·집계 갱신까지 한 트랜잭션으로 처리합니다. [MySQL 8.4 행 잠금](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html)
+- 가입 메일은 `SIGNUP_EMAIL` → `SIGNUP_MAIL_IP` → `SIGNUP_MAIL_DAILY` → `SMTP_MAIL_DAILY` 순서로 잠그고 접수 시각을 모두 기록합니다. 초대 생성은 기존 초대 잠금 뒤 `SMTP_MAIL_DAILY`를 잠그고, 예약 시각과 초대 생성을 같은 트랜잭션에서 기록합니다. 한도별로 가장 오래된 유효한 기록이 범위를 벗어나는 시각의 최댓값을 사용해 `Retry-After`를 계산합니다. 발송 전용 트랜잭션은 SMTP 입출력이나 가입 여부 확인을 포함하지 않습니다.
 - 잠금 이후 DB UTC 시각을 읽고 `(현재 시각 − 제한 기간, 현재 시각]`의 기록만 사용합니다. 가입 메일 요청은 접수 시각, 로그인·링크 확인은 해당 실패 판정 시각을 기록합니다. 실패 기록은 에러 응답을 반환하기 전에 확정합니다. 성공 요청은 유효한 실패 기록과 만료 시각을 유지합니다.
 - 앱 시작 후 매분 인덱스로 만료 행을 최대 500개씩 조회합니다. 삭제 트랜잭션은 한 기본키만 대상으로 하며 `expires_at <= 현재 UTC 시각` 조건을 다시 확인합니다. 조회에서 만료 기록은 즉시 제외하므로 정리 주기는 한도 해제 시점에 영향을 주지 않습니다.
+
+## 4.8. user_policy_consents
+
+| 컬럼 | 타입 | 제약 | 설명 |
+| --- | --- | --- | --- |
+| user_id | BIGINT | PK 일부, FK → users | 인증 사용자 ID |
+| policy_version | VARCHAR(32) CHARACTER SET ascii COLLATE ascii_bin | PK 일부 | 이용약관과 개인정보 처리방침의 공통 배포 버전 |
+| accepted_at | DATETIME(3) | NOT NULL | 해당 버전 최초 동의 시각(UTC) |
+
+`(user_id, policy_version)` 복합 PK를 사용합니다. 현재 버전의 행이 있을 때만 업무 기능에 접근할 수 있습니다. 동일 버전의 동의를 동시에 등록해도 한 행과 최초 시각을 유지합니다.
 
 ---
 
@@ -350,7 +367,7 @@ Workspace 삭제 시 하위 업무 이력까지 즉시 물리 삭제하지 않�
 - 복수 OWNER를 허용하며 OWNER만 다른 ACTIVE 멤버에게 OWNER 권한을 부여할 수 있습니다.
 - OWNER는 다른 ACTIVE OWNER가 있을 때만 자신의 권한을 ADMIN 또는 MEMBER로 변경할 수 있습니다.
 - ADMIN은 일반 MEMBER만 제외할 수 있으며 OWNER·ADMIN 권한 변경과 제외는 허용하지 않습니다.
-- `deleted_at IS NULL`인 Project를 소유한 멤버는 LEFT 또는 REMOVED로 변경할 수 없습니다. 보관 여부와 Project 상태는 이 검사에서 제외 조건이 아닙니다.
+- Project 생성·소유권 이전, Project Member 변경, Workspace 멤버 제외·탈퇴는 `workspace_members` → `video_projects` → `project_members` 순서로 필요한 행을 잠그고 커밋까지 유지합니다. 같은 종류의 여러 행은 ID 오름차순으로 잠급니다. 생성은 소유자가 될 멤버 행을 잠근 뒤 ACTIVE인지 확인합니다. 제외·탈퇴는 대상 멤버의 행을 잠근 뒤 `deleted_at IS NULL`인 소유 Project가 없는지 다시 확인합니다. 보관 Project도 확인 대상입니다.
 - 멤버를 LEFT 또는 REMOVED로 변경할 때 해당 멤버의 ACTIVE `project_members`를 같은 트랜잭션에서 비활성화하고 `left_at`을 기록합니다.
 - 재참여 시 중복 행을 만들지 않고 기존 멤버 상태를 ACTIVE, Workspace 권한을 MEMBER로 변경하지만 이전 Project 소유권과 `project_members` 상태를 자동 복구하지 않습니다.
 - 현재 사용자의 제작팀 나가기는 해당 Workspace Member를 LEFT로 변경하며, 관리자가 다른 멤버를 제외하는 REMOVED와 구분합니다.
@@ -375,7 +392,7 @@ Workspace 초대 흐름을 기록합니다.
 | expires_at | DATETIME | NULL | 초대 만료 시각 |
 | responded_at | DATETIME | NULL | 수락 / 거절 시각 |
 
-초대 생성 트랜잭션은 대상 `workspaces` 행을 잠근 뒤 발신 계정 키, 수신 이메일 키 순서대로 [초대 한도 잠금](#531-workspace_invitation_rate_locks)을 획득합니다. 잠금 후 최신 권한, ACTIVE 멤버 여부 및 같은 제작팀의 유효 PENDING 초대를 확인한 뒤 [4.10의 초대 한도](REST%20API%20명세.md#410-workspace-초대-생성)를 검사합니다.
+초대 생성 트랜잭션은 [초대 한도 잠금](#531-workspace_invitation_rate_locks)의 발신 계정 키와 수신 이메일 키를 차례로 잠근 뒤 요청자와 수신자의 기존 `workspace_members` 행을 ID 오름차순으로 잠급니다. 잠금 후 최신 권한, ACTIVE 멤버 여부 및 같은 제작팀의 유효 PENDING 초대를 확인한 뒤 [4.10의 초대 한도](REST%20API%20명세.md#410-workspace-초대-생성)를 검사하고 공용 SMTP 예약을 같은 트랜잭션에 기록합니다.
 
 한도는 `sent_at`이 `(기준 시각 - 한도 기간, 기준 시각]`에 속하는 초대 행을 셉니다. 잠금 획득 후 초 단위 UTC 기준 시각을 한 번 읽고 새 초대의 `sent_at`에도 같은 값을 사용합니다. 발신 계정은 `invited_by_member_id`로 연결한 `workspace_members.user_id`를 기준으로, 수신 이메일은 `email`의 정확한 일치를 기준으로 집계합니다. `workspace_id`와 `status` 조건은 생략합니다. 각 한도의 해제 시각은 해당 집계에서 최신순으로 한도 번째 초대의 `sent_at`에 해당 기간을 더한 값입니다.
 
@@ -383,7 +400,9 @@ Workspace 초대 흐름을 기록합니다.
 
 새 초대에는 `sent_at`부터 7일 후의 만료 시각을 기록합니다. PENDING 초대는 `expires_at`이 NULL이거나 현재보다 이후일 때 유효합니다. EXPIRED는 `status=PENDING AND expires_at <= now`에서 파생합니다.
 
-ACTIVE 멤버에게는 초대를 생성할 수 없지만 LEFT 또는 REMOVED 멤버는 다시 초대할 수 있습니다. 초대 수락 시 기존 `workspace_members` 행을 ACTIVE·MEMBER 상태로 복구합니다.
+수락·거절·취소는 대상의 수신 이메일 키, 요청자 또는 수신자의 기존 `workspace_members` 행(ID 오름차순), 대상 `workspace_invitations` 행 순으로 배타 잠금을 획득하고 커밋까지 유지합니다. 수신 이메일 키는 같은 이메일에 대한 초대 중복 검사와 멤버십 최초 생성을 직렬화합니다. 잠금 후 현재 권한, 수신자, `PENDING` 상태와 만료를 다시 검증합니다. `expires_at`이 잠금 후 확인한 UTC 시각과 같거나 그보다 이르면 만료로 처리합니다.
+
+수락은 새 멤버십 생성 또는 LEFT·REMOVED 멤버십의 ACTIVE·MEMBER 복구를 `ACCEPTED` 전이 및 `responded_at` 기록과 함께 한 트랜잭션에서 커밋합니다. 기존 ACTIVE 멤버에게 이미 부여된 권한은 유지하며 해당 수락을 거절합니다. 복구는 [5.2의 재참여 규칙](#52-workspace_members)을 따릅니다. 거절은 `REJECTED`와 `responded_at`만 기록하고 취소는 `CANCELLED`로 전이합니다. 검증이나 DB 변경에 실패하면 멤버십과 초대 상태를 모두 유지합니다.
 
 ### 5.3.1. workspace_invitation_rate_locks
 
@@ -403,7 +422,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 | channel_id | BIGINT | PK | Channel ID |
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
 | name | VARCHAR(150) | NOT NULL | 채널명 |
-| youtube_channel_id | VARCHAR(64) | NULL | YouTube Channel ID |
+| youtube_channel_id | VARCHAR(64) CHARACTER SET ascii COLLATE ascii_bin | NULL | 대소문자를 보존하는 YouTube Channel ID |
 | youtube_channel_url | VARCHAR(255) | NULL | 채널 URL |
 | description | VARCHAR(500) | NULL | 설명 |
 | integration_status | VARCHAR(20) | NOT NULL | MANUAL / CONNECTED / DISCONNECTED / ERROR |
@@ -415,7 +434,7 @@ Workspace에서 관리하는 YouTube 채널입니다.
 
 제약:
 
-- `UNIQUE(workspace_id, youtube_channel_id)` 적용을 기본으로 합니다.
+- `UNIQUE(workspace_id, youtube_channel_id)`를 적용합니다. 조회와 중복 검사는 `ascii_bin` 비교를 사용하며 대소문자 변환을 하지 않습니다.
 - 채널명만 필수이며 `youtube_channel_id`, `youtube_channel_url`과 `description`은 입력하지 않을 수 있습니다.
 - ID나 URL을 참고 정보로 입력했더라도 실제 연동 절차가 완료되지 않았으면 `integration_status=MANUAL`을 유지합니다.
 - Project와 Channel을 직접 참조하는 비용·수익 등 업무 데이터에서 사용하지 않는 Channel만 물리 삭제할 수 있습니다.
@@ -585,7 +604,7 @@ Project에 참여하는 Workspace Member와 프로젝트 권한을 관리합니�
 - 참여 종료 Project Member를 다시 추가할 때 `UNIQUE(project_id, workspace_member_id)`에 해당하는 기존 행을 재사용합니다. 새 권한과 `joined_at`을 기록하고 `left_at`을 NULL로 되돌리며 이전 권한은 자동 복구하지 않습니다.
 - EDIT에서 VIEW로 변경하거나 `is_active=false`로 전환해도 기존 `project_tasks.assignee_project_member_id` 참조는 이력으로 유지합니다.
 - ACTIVE EDIT로 재참여하면 여전히 해당 Project Member를 참조하는 미완료 Task의 담당 자격이 자동 회복됩니다. 별도 재지정 상태 컬럼은 두지 않고 Project Member의 현재 활성 상태와 권한으로 계산합니다.
-- Project Member 변경과 Workspace 멤버 제외·탈퇴는 관련 `workspace_members`, `video_projects`, `project_members` 순서로 잠그며 같은 종류의 여러 행은 ID 오름차순으로 잠급니다.
+- Project Member와 Workspace 멤버 변경은 [5.2의 잠금 규칙](#52-workspace_members)을 따릅니다.
 - 잠금 이후 최신 상태를 다시 검증하고 저장 직전에 현재 `video_projects.owner_member_id`에 해당하는 Project Member가 ACTIVE EDIT인지 확인합니다.
 
 ## 6.7. project_member_histories
@@ -794,6 +813,8 @@ Project Member별 마지막 읽음 위치를 관리합니다.
 
 `read_at IS NULL`이면 읽지 않은 알림으로 판단합니다. 하나의 사건에 수신자가 여러 명이면 `user_id`별 Notification 행을 생성하여 읽음 상태를 독립적으로 관리하고, 요청자와 수신자가 같은 자기 알림은 행을 생성하지 않습니다. 알림 조회와 읽음 처리는 인증 사용자의 `user_id` 범위에서만 수행합니다.
 
+알림 커서는 `created_at`과 `notification_id` 내림차순에 맞춰 두 값을 이어서 조회합니다. API 커서 시각은 UTC로 변환하여 저장 시각과 비교합니다. 미확인 수는 현재 사용자의 조회 범위 전체에서 계산합니다.
+
 ---
 
 # 9. 비용 및 수익 도메인
@@ -915,6 +936,7 @@ Task의 `worker_amount`는 이미 Project 비용에 포함되므로 동일 금�
 - 생성과 재계산은 REST API 13.2·13.4의 후보 조건을 사용합니다. 재계산과 상태 전환이 성공할 때마다 버전을 증가시킵니다.
 - 생성·재계산·확정·초안 삭제는 헤더와 항목을 한 트랜잭션에서 변경합니다. 작업 점유 충돌 시 REST API 13장의 롤백 규칙을 따릅니다.
 - 정산 생성·재계산·확정·초안 삭제와 후보를 바꾸는 모든 쓰기는 해당 제작팀·작업자의 `workspace_members` 행을 `SELECT … FOR UPDATE`로 잠급니다. 후보가 비어 있어도 같은 행을 잠급니다. 작업 완료·취소·삭제·복원, 담당자·지급액·완료 일시 변경, 다른 정산의 점유·해제가 이 규칙을 따릅니다.
+- 초안을 생성하거나 재계산할 때 잠금 후 최신 후보의 지급액을 `BigDecimal`로 정확히 합산합니다. `total_amount`에 저장할 수 있는 최댓값 `9999999999999.99`를 넘으면 헤더·항목을 변경하기 전에 트랜잭션을 중단합니다. 생성 시 업무 행과 작업 점유를 남기지 않으며 재계산 시 기존 초안·항목·합계·작업 점유·버전을 보존합니다.
 - 담당자 변경은 이전·새 작업자의 멤버 행을 ID 오름차순으로 잠급니다. Workspace Member → Project → Project Member 순서를 지키고, 필요한 멤버 행을 잠근 뒤 최신 후보와 현재 담당자를 다시 확인합니다. 잠금을 준비한 사이에 필요한 멤버가 바뀌었으면 변경을 롤백하고 최신 상태를 조회합니다. 확정 트랜잭션은 커밋까지 잠금을 유지하면서 스냅샷 저장과 상태 전환을 마칩니다.
 
 ## 10.2. settlement_items
@@ -955,7 +977,7 @@ VideoContent가 YouTube에 실제로 게시된 개별 이력을 관리합니다.
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
 | video_content_id | BIGINT | NOT NULL, FK → video_contents | 게시된 영상 결과물 |
 | channel_id | BIGINT | NOT NULL, FK → channels | 실제 게시 Channel |
-| youtube_video_id | VARCHAR(64) | NOT NULL | 정규화한 YouTube Video ID |
+| youtube_video_id | VARCHAR(11) CHARACTER SET ascii COLLATE ascii_bin | NOT NULL | 대소문자를 보존하는 YouTube Video ID |
 | lifecycle_status | VARCHAR(20) | NOT NULL | CURRENT / SUPERSEDED / REMOVED |
 | current_channel_id | BIGINT | STORED 생성 컬럼, NULL 허용 | `CASE WHEN lifecycle_status = 'CURRENT' THEN channel_id ELSE NULL END` |
 | removal_reason | VARCHAR(20) | NULL | REMOVED 사유: UNAVAILABLE / INCORRECT |
@@ -966,7 +988,7 @@ VideoContent가 YouTube에 실제로 게시된 개별 이력을 관리합니다.
 
 정책:
 
-- `UNIQUE(workspace_id, youtube_video_id)`로 같은 Workspace의 중복 등록을 차단합니다.
+- `UNIQUE(workspace_id, youtube_video_id)`로 같은 Workspace의 중복 등록을 차단합니다. 조회와 중복 검사는 `ascii_bin` 비교를 사용하며 대소문자 변환을 하지 않습니다.
 - 처음 등록할 때 대표 Project의 담당 Channel을 기본값으로 제안하지만 실제 `channel_id`는 사용자가 선택한 게시 Channel을 저장합니다.
 - 같은 VideoContent는 0개 이상의 YouTubePublication을 가질 수 있으며 재업로드는 기존 행 수정이 아닌 새 행 추가로 처리합니다.
 - `UNIQUE(video_content_id, current_channel_id)`로 같은 영상 결과물·채널의 CURRENT를 한 건으로 제한합니다. 등록·대체·종료·복원과 CURRENT의 채널 이동은 상위 `video_contents` 행을 먼저 잠근 뒤 관련 게시물 행을 ID 오름차순으로 잠그고 최신 상태와 버전을 검증합니다. 대체할 때는 기존 CURRENT를 먼저 SUPERSEDED로 저장하고 같은 트랜잭션에서 새 CURRENT를 반영합니다.
@@ -1082,6 +1104,7 @@ YouTubePublication별 마지막 성공 공개 지표와 마지막 동기화 시�
 - `project_task_histories(project_task_id, processed_at)`
 - `chat_messages(project_id, chat_message_id)`
 - `notifications(user_id, read_at, created_at)`
+- `notifications(user_id, created_at, notification_id)`
 - `notifications(project_task_id, created_at)`
 - `expenses(workspace_id, occurred_on, scope_type)`
 - `revenues(workspace_id, occurred_on, scope_type)`
@@ -1118,6 +1141,7 @@ erDiagram
     USERS ||--o{ AUTH_SESSIONS : authenticates
     USERS ||--o| GOOGLE_IDENTITIES : links_google
     AUTH_SESSIONS ||--o{ AUTH_ACCESS_TOKENS : issues
+    USERS ||--o{ USER_POLICY_CONSENTS : consents
     USERS ||--o{ USER_ROLES : has
     USERS ||--o{ WORKSPACE_MEMBERS : joins
     WORKSPACES ||--o{ WORKSPACE_MEMBERS : contains
@@ -1201,6 +1225,7 @@ erDiagram
         bigint auth_session_id PK
         bigint user_id FK
         binary session_token_hash UK
+        binary session_context UK
         varchar auth_method
         datetime last_activity_at
         datetime revoked_at
@@ -1211,6 +1236,12 @@ erDiagram
         bigint auth_session_id FK
         binary token_hash UK
         datetime expires_at
+    }
+
+    USER_POLICY_CONSENTS {
+        bigint user_id PK, FK
+        varchar policy_version PK
+        datetime accepted_at
     }
 
     USERS {
@@ -1266,6 +1297,7 @@ erDiagram
     USERS ||--o{ AUTH_SESSIONS : authenticates
     USERS ||--o| GOOGLE_IDENTITIES : links_google
     AUTH_SESSIONS ||--o{ AUTH_ACCESS_TOKENS : issues
+    USERS ||--o{ USER_POLICY_CONSENTS : consents
     USERS ||--o{ USER_ROLES : has
     USERS ||--o{ WORKSPACE_MEMBERS : joins
     WORKSPACES ||--o{ WORKSPACE_MEMBERS : contains

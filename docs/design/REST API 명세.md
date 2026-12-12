@@ -60,6 +60,8 @@ Access Token이 없거나 만료된 경우:
 - errorCode: UNAUTHORIZED_SESSION
 - 업무를 실행하기 전에 반환합니다.
 
+인증된 업무 REST 요청은 [현재 정책에 대한 동의](#36-정책-조회-및-동의)를 확인한 뒤 대상 리소스에 대한 권한을 검사합니다. 미동의·구버전 동의 상태는 `403 POLICY_CONSENT_REQUIRED`를 반환하며 업무 동작은 실행하지 않습니다. `/api/auth`의 인증·세션·동의 경로와 공개 약관·개인정보 처리방침은 동의 전에 이용할 수 있습니다. STOMP 연결·구독·전송도 같은 검사를 적용하며 미동의 상태에는 `ERROR`의 `errorCode`로 `POLICY_CONSENT_REQUIRED`를 보내고 연결을 종료합니다.
+
 ## 2.3. 날짜와 시간
 
 | 종류 | 형식 | 예 |
@@ -142,9 +144,9 @@ errors가 없는 경우 null을 반환합니다.
 
 이 장의 인증 POST 요청은 `Origin`이 배포 환경의 프론트엔드 출처와 일치해야 합니다. 값이 없거나 일치하지 않으면 `403 INVALID_AUTH_ORIGIN`을 반환합니다. 토큰 발급·폐기 응답은 `Cache-Control: no-store`를 적용합니다.
 
-[인증 요청 제한](인증%20설계.md#인증-요청-제한)에 도달하면 `429 AUTH_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 올림한 정수 초입니다.
+[인증 요청 제한](인증%20설계.md#인증-요청-제한)에 도달한 API 요청은 `429 AUTH_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 올림한 정수 초입니다. Google 브라우저 콜백의 메일 제한 응답은 [3.5.2](#352-google-인증-콜백)의 이동 규칙을 따릅니다.
 
-가입 완료와 로그인에 성공한 응답은 `Set-Cookie`로 서버 세션을 발급합니다. 쿠키 이름은 `yms_session`, 범위는 `Path=/api/auth`이며 `HttpOnly`·`Secure`·`SameSite=Lax`를 지정합니다. `Domain`은 생략합니다. 유효기간은 최초 인증부터 8시간입니다.
+가입 완료와 로그인에 성공한 응답은 `Set-Cookie`로 서버 세션을 발급합니다. 쿠키 이름은 `yms_session`, 범위는 `Path=/api/auth`이며 `HttpOnly`·`Secure`·`SameSite=Lax`를 지정합니다. `Domain`은 생략합니다. 유효기간은 최초 인증부터 8시간입니다. 기존 쿠키에 연결된 세션 교체는 [인증 설계](인증%20설계.md#로그인-세션)의 직렬화 규칙을 따릅니다. 이미 폐기된 세션을 동시에 교체하려는 POST는 `409 AUTH_SESSION_CHANGED`로 응답합니다.
 
 ## 3.1. 회원가입
 
@@ -156,7 +158,7 @@ POST /api/auth/signup
 | --- | --- | --- | --- |
 | email | String | Y | null 불가, 이메일 형식, 최대 255자 |
 
-가입·로그인·초대는 이메일 앞뒤 공백을 제거하고 대소문자를 무시해 계정을 식별합니다. 요청 화면의 메일 다시 보내기는 같은 API를 사용합니다. 가입된 주소와 신규 주소에 같은 응답을 반환하며 신규 주소에만 확인 메일을 보냅니다. 이 요청으로 계정이나 세션을 생성하지 않습니다.
+가입·로그인·초대는 [동일한 이메일 정규화와 비교 규칙](데이터베이스%20설계%20및%20ERD.md#41-users)을 사용합니다. 요청 화면의 메일 다시 보내기는 같은 API를 사용합니다. 가입된 주소와 신규 주소에 같은 접수·제한 응답을 반환하며 신규 주소에만 확인 메일을 보냅니다. 이 요청으로 계정이나 세션을 생성하지 않습니다.
 
 `202 Accepted` 응답은 `application/json`이며 `success: true`, `message: "입력한 주소에서 가입 확인 메일을 확인해 주세요."`, `data: null`을 반환합니다.
 
@@ -176,7 +178,7 @@ POST /api/auth/signup/confirm
 | name | String | Y | null 불가, trim 후 2~50자 |
 | password | String | Y | null 불가, 6자 이상 및 UTF-8 최대 72바이트 |
 
-성공 시 `201 Created`와 로그인 성공 응답을 반환하며 `roles`는 빈 배열, `profileSetupRequired`는 `true`입니다. 이메일은 토큰에 연결된 값을 사용합니다. 계정 생성과 토큰 소비는 한 트랜잭션에서 처리합니다.
+성공 시 `201 Created`와 로그인 성공 응답을 반환하며 `roles`는 빈 배열, `profileSetupRequired`는 `true`입니다. 이메일은 토큰에 연결된 값을 사용합니다. 계정 생성, 토큰 소비와 세션 발급·교체는 한 트랜잭션에서 처리합니다.
 
 오류는 필드 검증 실패 시 `400 INVALID_INPUT_VALUE`, 일반 이메일 가입용으로 사용할 수 없는 토큰 또는 이미 활성화된 주소이면 `400 INVALID_SIGNUP_TOKEN`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`입니다. 입력 오류 응답의 `errors`에는 비밀번호와 토큰의 값을 포함하지 않습니다.
 
@@ -203,10 +205,12 @@ POST /api/auth/login
     "email": "user@example.com",
     "name": "김편집",
     "roles": ["EDITOR"],
+    "sessionContext": "mX8Zcrsac7Zr9B7_fQx6dQ",
     "accessToken": "<opaque-access-token>",
     "tokenType": "Bearer",
     "accessTokenExpiresAt": "2026-09-21T14:45:00+09:00",
-    "profileSetupRequired": false
+    "profileSetupRequired": false,
+    "policyConsentRequired": false
   }
 }
 ~~~
@@ -221,10 +225,12 @@ POST /api/auth/login
 | email | String | 계정 이메일 |
 | name | String | 사용자 이름 |
 | roles | Array(String) | CREATOR / PLANNER / WRITER / VIDEOGRAPHER / EDITOR / THUMBNAILER, 역할이 없으면 빈 배열 |
+| sessionContext | String | 서버 세션 구분값. 16바이트 난수를 인코딩한 패딩 없는 Base64url 22자. 세션 인증에는 사용하지 않음 |
 | accessToken | String | 32바이트 난수를 인코딩한 패딩 없는 Base64url 43자 |
 | tokenType | String | Bearer |
 | accessTokenExpiresAt | String | 액세스 토큰 만료 일시, ISO-8601 |
 | profileSetupRequired | Boolean | 서버의 프로필 설정 필요 여부 |
+| policyConsentRequired | Boolean | 현재 정책 버전의 동의 필요 여부 |
 
 로그인 요청 형식 오류 시 `400 INVALID_INPUT_VALUE`, 인증 실패 시 `401 INVALID_CREDENTIALS`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`를 반환합니다.
 
@@ -245,7 +251,9 @@ POST /api/auth/login
 
 POST /api/auth/session
 
-서버 세션 쿠키로 인증합니다. 요청 본문은 없으며 `200 OK`에서 로그인 응답과 같은 `application/json` 형식으로 새 액세스 토큰을 발급합니다. 쿠키가 없거나 서버 세션이 만료·폐기됐으면 `401 UNAUTHORIZED_SESSION`을 반환합니다.
+서버 세션 쿠키로 인증합니다. 최초 로드에는 본문과 세션 구분 헤더 없이 요청합니다. 기존 토큰이 `401 UNAUTHORIZED_SESSION`으로 거부된 요청을 복구할 때에는 원래 토큰 발급 응답의 `sessionContext`를 `X-YMS-Session-Context` 헤더로 보냅니다. 헤더가 다른 세션을 가리키면 `409 AUTH_SESSION_CHANGED`를 반환하며 액세스 토큰을 발급하지 않습니다. 헤더 형식이 잘못됐으면 `400 INVALID_INPUT_VALUE`를 반환합니다.
+
+정상 복원 시 `200 OK`에서 로그인 응답과 같은 `application/json` 형식으로 동일 세션의 새 액세스 토큰을 발급합니다. 쿠키가 없거나 서버 세션이 만료·폐기됐으면 `401 UNAUTHORIZED_SESSION`을 반환합니다.
 
 ### 3.2.2. 로그아웃
 
@@ -313,12 +321,13 @@ GET /api/auth/google/callback
 | --- | --- | --- |
 | 기존 연결 로그인 또는 Google이 소유를 확인한 새 주소 가입 성공 | `/?google=signed_in` | 공통 `yms_session` 발급 |
 | Google이 소유를 확인할 수 없는 주소 | `/?google=verify_email` | `yms_google_signup` 발급 후 같은 브라우저에서 사용할 이메일 확인 링크를 발송 |
+| Google 외부 이메일 확인의 발송 한도 도달 | `/?google=verify_email&retryAfter={seconds}` | 새 토큰·쿠키를 발급하거나 발송하지 않음. `seconds`는 모든 관련 한도가 해제될 때까지 남은 양의 정수 초 |
 | Google이 소유를 확인한 주소에 기존 YMS 계정 존재 | `/?google=link_required` | 기존 계정은 로그인·연결 절차에서 처리 |
 | 로그인 취소 또는 실패 | `/?google=cancelled` 또는 `/?google=failed` | 취소·실패 안내 |
 | 기존 YMS 계정의 연결 성공·이미 동일하게 연결됨 | `/profile-setup?google=linked` | 현재 `yms_session` 유지 |
 | 기존 YMS 계정의 연결 취소·충돌·실패 | `/profile-setup?google=link_cancelled` 또는 `/profile-setup?google=link_failed` | 현재 유효한 `yms_session` 유지 |
 
-유효한 Google 이메일 확인 링크를 발송하는 경우 가입 상태와 무관하게 같은 확인 화면으로 이동합니다. 메일 요청에는 3.1의 주소별 재요청 간격을 적용합니다. 같은 브라우저가 같은 Google 계정의 메일을 다시 요청하면 유효한 확인 쿠키를 재사용합니다. 주소별 제한으로 발송할 수 없을 때도 확인 화면에서 기존 메일 확인 및 잠시 뒤 재요청 방법을 안내합니다.
+Google 외부 이메일 확인 메일 요청은 [3.1](#31-회원가입)과 같은 주소·출처·서비스 한도와 발송 예산을 합산 적용합니다. 같은 브라우저에서 같은 Google 계정의 메일을 다시 요청하면 유효한 확인 쿠키를 재사용합니다. 접수·제한 결과와 이동 주소는 YMS 가입 상태에 관계없이 같은 규칙을 적용합니다. 제한 시에는 이전 확인 링크·쿠키를 유지하고 확인 화면에서 재요청 가능 시간을 안내합니다.
 
 `/signup/google/confirm#token=<token>`의 링크는 화면 진입에 사용하며, 제출은 3.5.4에서 처리합니다. 토큰·인증 코드·계정 데이터는 YMS 화면으로 이동하는 쿼리에 넣지 않습니다. 시도 쿠키가 현재 요청과 일치하면 사용 후 폐기하며, 일치하지 않는 콜백은 진행 중인 다른 시도를 변경하지 않습니다.
 
@@ -334,9 +343,21 @@ POST /api/auth/google/confirm-email
 
 요청은 `application/json`이며 `token` (필수 문자열, null 불가, 패딩 없는 Base64url 43자)을 포함합니다. Google 인증을 시작한 브라우저에서 받은 `yms_google_signup` 쿠키가 필요합니다.
 
-성공 시 `201 Created`와 3.2의 로그인 성공 응답을 반환합니다. `roles`는 빈 배열, `profileSetupRequired`는 `true`이며 공통 `yms_session`을 발급하고 `yms_google_signup`을 삭제합니다. 확인 토큰 소비, 사용자 생성, Google 연결은 한 트랜잭션으로 처리합니다.
+성공 시 `201 Created`와 3.2의 로그인 성공 응답을 반환합니다. `roles`는 빈 배열, `profileSetupRequired`는 `true`이며 공통 `yms_session`을 발급하고 `yms_google_signup`을 삭제합니다. 확인 토큰 소비, 사용자 생성, Google 연결과 세션 발급·교체는 한 트랜잭션으로 처리합니다.
 
 필드 형식 오류는 `400 INVALID_INPUT_VALUE`, 링크 만료·재사용·브라우저 불일치는 `400 INVALID_SIGNUP_TOKEN`, 확인한 이메일에 기존 계정이 있는 경우는 `409 GOOGLE_LINK_REQUIRED`입니다. 새로운 YMS 세션이 시작되었거나 Google 연결이 먼저 완료된 경우 `409 GOOGLE_SIGNUP_CONFLICT`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`를 반환합니다. 잘못된 확인 요청으로는 다른 사용자의 최신 세션이나 남은 유효 링크를 변경하지 않습니다.
+
+## 3.6. 정책 조회 및 동의
+
+GET /api/auth/policy
+
+공개 조회이며 요청 파라미터와 본문은 없습니다. `200 OK` 응답의 `data`에는 현재 `policyVersion`(문자열), `termsPath`(`/terms`), `privacyPath`(`/privacy`)를 반환합니다. 각 공개 문서에는 같은 버전을 표시하고 `Cache-Control: no-store`를 적용합니다.
+
+POST /api/auth/policy/accept
+
+동일 서버 세션의 Bearer 토큰과 `yms_session` 쿠키로 인증합니다. `application/json` 본문 `policyVersion`은 필수이며 영문자 또는 숫자로 시작하는 1~32자의 ASCII 영문자·숫자·`.`·`_`·`-`를 허용합니다. 현재 버전에 대한 약관과 개인정보 처리방침을 확인하고 동의할 때 제출합니다.
+
+`200 OK` 응답 `data`에 `policyVersion`과 최초 동의 시각 `acceptedAt`(ISO-8601)을 반환합니다. 같은 버전의 요청을 다시 받아도 최초 동의 시각은 유지합니다. 형식 오류는 `400 INVALID_INPUT_VALUE`, 인증 실패는 `401 UNAUTHORIZED_SESSION`, 현재와 다른 버전은 `409 POLICY_VERSION_CHANGED`입니다. 버전 충돌 시 화면은 현재 문서를 다시 보여주고 동의를 받습니다. 정책 조회와 동의 응답에는 `Cache-Control: no-store`를 적용합니다.
 
 ---
 
@@ -501,7 +522,7 @@ DELETE /api/workspaces/{workspaceId}/members/{workspaceMemberId}
 
 대상 멤버가 논리 삭제되지 않은 Project를 하나라도 소유하면 `409 PROJECT_OWNERSHIP_TRANSFER_REQUIRED`를 반환합니다. 보관 Project도 포함하고 논리 삭제 Project는 제외합니다. 화면의 `ownedProjectCount`는 위험 확인 전 사전 안내에 사용하지만 최종 판단은 이 요청의 서버 검증을 기준으로 합니다.
 
-제외가 가능하면 Workspace Member를 REMOVED로 변경하면서 대상 멤버의 ACTIVE Project Member를 같은 트랜잭션에서 비활성화하고 참여 종료 시각을 기록합니다. 대상 Workspace Member와 소유 Project를 잠근 상태에서 재검증하여 소유권 이전 요청과의 경합을 차단합니다.
+제외가 가능하면 Workspace Member를 REMOVED로 변경하면서 대상 멤버의 ACTIVE Project Member를 같은 트랜잭션에서 비활성화하고 참여 종료 시각을 기록합니다. [멤버와 소유 Project의 공통 잠금 규칙](#project-member-변경-api-공통-동시성-규칙)에 따라 프로젝트 생성·소유권 이전과 직렬화합니다.
 
 ## 4.7.1. 현재 사용자 Workspace 탈퇴
 
@@ -509,7 +530,7 @@ DELETE /api/workspaces/{workspaceId}/members/me
 
 현재 인증 사용자의 ACTIVE Workspace Member를 LEFT로 변경합니다. 화면의 제작팀 이름 재입력은 오조작을 줄이는 확인 절차이며, API는 인증 사용자와 Workspace Member의 일치 여부를 기준으로 대상을 결정합니다.
 
-최종 처리 전에 다음 조건을 같은 트랜잭션에서 다시 검증합니다.
+최종 처리 전에 [멤버와 소유 Project의 공통 잠금 규칙](#project-member-변경-api-공통-동시성-규칙)에 따라 같은 트랜잭션에서 다음 조건을 다시 검증합니다.
 
 - 현재 사용자가 해당 Workspace의 ACTIVE 멤버인지
 - 마지막 ACTIVE OWNER가 아닌지
@@ -599,7 +620,7 @@ POST /api/workspaces/{workspaceId}/invitations
 
 유효한 요청에 발신 계정당 최근 1시간 20건, 정규화한 수신 이메일당 최근 24시간 3건의 생성 한도를 적용합니다. 두 한도 모두 제작팀 경계를 넘어서 인앱·메일 초대를 합산합니다. 커밋된 초대는 이후 취소·거절 또는 SMTP 실패 여부와 관계없이 집계합니다. 검증에서 거부되거나 저장이 롤백된 요청은 집계에서 제외합니다. 새 초대의 유효기간, 집계와 동시 생성은 [초대 DB 계약](데이터베이스%20설계%20및%20ERD.md#53-workspace_invitations)을 따릅니다.
 
-한도에 도달하면 초대와 알림을 만들기 전에 `429 WORKSPACE_INVITATION_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 초 단위로 올림한 양의 정수입니다. 응답은 공통 오류 Envelope를 사용하고 한도 종류와 타 제작팀의 집계 내역은 생략합니다.
+초대를 생성할 수 있는 요청은 수신 주소의 가입 여부에 관계없이 [공용 SMTP 발송 예산](인증%20설계.md#공용-smtp-발송-예산)도 예약합니다. 초대 한도나 공용 발송 예산에 도달하면 초대와 알림을 만들기 전에 `429 WORKSPACE_INVITATION_RATE_LIMITED`를 반환합니다. `Retry-After`는 해당 요청에 적용되는 모든 한도가 풀릴 때까지 남은 시간을 초 단위로 올림한 양의 정수입니다. 응답은 공통 오류 Envelope를 사용하고 한도 종류와 타 제작팀의 집계 내역은 생략합니다.
 
 `201 Created` 응답은 `application/json`이며 `success: true`, 필수 문자열 `message`와 다음 `data`를 반환합니다.
 
@@ -673,7 +694,7 @@ POST /api/workspace-invitations/{invitationId}/reject
 - WORKSPACE_INVITATION_EXPIRED → 409
 - ALREADY_WORKSPACE_MEMBER → 409
 
-초대 목록을 조회한 뒤 취소 또는 만료될 수 있으므로 수락과 거절 시점에 상태, 수신 사용자와 만료 시각을 서버에서 다시 검증합니다.
+수락·거절·취소는 [초대 처리 잠금 규칙](데이터베이스%20설계%20및%20ERD.md#53-workspace_invitations)을 사용합니다. 잠금 후 현재 수신자 또는 취소 권한을 확인하고 `PENDING` 상태와 만료를 검증합니다. 먼저 커밋된 요청만 상태를 변경합니다. 이미 처리한 초대에는 `409 WORKSPACE_INVITATION_NOT_PENDING`, 만료된 `PENDING` 초대에는 `409 WORKSPACE_INVITATION_EXPIRED`를 반환합니다. 수락이 성공할 때만 ACTIVE 멤버십 생성 또는 복구와 `ACCEPTED` 전이를 함께 커밋합니다.
 
 ## 4.12. Workspace 초대 취소
 
@@ -681,7 +702,7 @@ DELETE /api/workspace-invitations/{invitationId}
 
 해당 제작팀의 활성 OWNER·ADMIN이 호출합니다. 요청 본문은 없습니다. 유효한 `PENDING` 초대를 `CANCELLED`로 변경하고, `200 OK`의 `data`에 변경된 [4.9 발송 초대 항목](#49-workspace-발송-초대-목록)을 반환합니다.
 
-해당 제작팀에 초대가 없으면 `404 WORKSPACE_INVITATION_NOT_FOUND`, 활성 MEMBER는 `403 FORBIDDEN_WORKSPACE_ADMIN`, 이미 처리했거나 만료된 초대는 `409 WORKSPACE_INVITATION_NOT_PENDING`을 반환합니다.
+해당 제작팀에 초대가 없으면 `404 WORKSPACE_INVITATION_NOT_FOUND`, 활성 MEMBER는 `403 FORBIDDEN_WORKSPACE_ADMIN`을 반환합니다. 처리 경합과 만료 오류는 [4.11의 공통 전이 계약](#411-workspace-초대-수락--거절)을 따릅니다.
 
 ---
 
@@ -725,11 +746,11 @@ POST /api/workspaces/{workspaceId}/channels
 | 필드 | 타입 | 제약 |
 | --- | --- | --- |
 | `name` | String | 필수, 1~150자 |
-| `youtubeChannelId` | String 또는 null | 선택, 최대 64자 |
+| `youtubeChannelId` | String 또는 null | 선택, `[A-Za-z0-9_-]{1,64}` |
 | `youtubeChannelUrl` | String 또는 null | 선택, 최대 255자 |
 | `description` | String 또는 null | 선택, 최대 500자 |
 
-선택 정보 3개는 생략·null·빈 문자열을 null로 저장합니다. 이름으로만 생성할 수 있으며 초기 값은 `active=true`, `integrationStatus=MANUAL`입니다.
+선택 정보 3개는 생략·null·빈 문자열을 null로 저장합니다. `youtubeChannelId`는 대소문자를 보존해 반환하며 저장과 중복 검사에 같은 비교 규칙을 적용합니다. 이름으로만 생성할 수 있으며 초기 값은 `active=true`, `integrationStatus=MANUAL`입니다.
 
 `201 Created`의 `data`는 [5.1 채널 항목](#51-channel-목록)입니다. 입력 제약 위반은 `400 INVALID_INPUT_VALUE`, 활성 MEMBER는 `403 FORBIDDEN_WORKSPACE_ADMIN`, 활성 멤버십이 없으면 `403 FORBIDDEN_WORKSPACE_ACCESS`, 같은 제작팀에 동일한 비어 있지 않은 YouTube 채널 ID가 있으면 `409 DUPLICATE_YOUTUBE_CHANNEL_ID`를 반환합니다.
 
@@ -877,13 +898,14 @@ Query:
 | `startDate` | Y | `YYYY-MM-DD`, 조회 시작일 포함 |
 | `endDate` | Y | `YYYY-MM-DD`, 조회 종료일 포함 |
 | `status` | N | `ALL`(기본), `PLANNING`, `EDITING`, `REVIEW`, `UPLOADED`, `CANCELLED` |
-| `role` | N | `ALL`(기본), `MY_TASK`, `CREATOR`, `PLANNER`, `WRITER`, `VIDEOGRAPHER`, `EDITOR`, `THUMBNAILER` |
+| `role` | N | `ALL`(기본), `CREATOR`, `PLANNER`, `WRITER`, `VIDEOGRAPHER`, `EDITOR`, `THUMBNAILER` |
+| `mineOnly` | N | Boolean. 기본값은 `false`. `true`이면 현재 사용자에게 배정된 작업만 포함 |
 | `channelId` | N | 양의 정수. 지정 채널에 연결된 프로젝트로 제한 |
 | `keyword` | N | 최대 50자. 공백을 제거한 후 프로젝트 제목, 작업 종류 이름, 작업 내용, 담당자 이름의 대소문자 무관 부분 일치 |
 
 논리 삭제·보관 Project와 논리 삭제 Task는 제외합니다. `CANCELLED` Project는 `status=CANCELLED`인 경우에만 포함합니다. 전문 역할은 작업 담당자의 활성 전문 역할 중 하나와 일치하면 포함합니다. 날짜 누락·형식 오류·역전은 `400 INVALID_DATE_RANGE`, 다른 쿼리 제약 위반은 `400 INVALID_INPUT_VALUE`를 반환합니다.
 
-사용자 식별자와 제작팀 권한은 인증 세션 및 제작팀 멤버십에서 결정합니다. OWNER와 ADMIN은 현재 제작팀의 관리 가능 일정을 조회하고 MEMBER는 자신이 참여한 Project와 접근 가능한 Task 일정만 조회합니다. `role=MY_TASK`는 권한 범위를 확장하지 않으며 허용된 일정 중 현재 사용자에게 배정된 Task만 반환합니다. Workspace, 권한, 날짜 범위와 모든 필터를 적용한 뒤 `calendarEvents`와 `todayDeadlines`를 같은 기준으로 생성합니다.
+사용자 식별자와 제작팀 권한은 인증 세션 및 제작팀 멤버십에서 결정합니다. OWNER와 ADMIN은 현재 제작팀의 관리 가능 일정을 조회하고 MEMBER는 자신이 참여한 Project와 접근 가능한 Task 일정만 조회합니다. `role`과 `mineOnly`는 독립된 조건이며 둘 다 설정하면 권한이 있는 일정 중 두 조건을 모두 만족하는 작업을 반환합니다. Workspace, 권한, 날짜 범위와 모든 필터를 적용한 뒤 `calendarEvents`와 `todayDeadlines`를 같은 기준으로 생성합니다.
 
 `calendarEvents.workerAmount`는 Workspace OWNER·ADMIN과 해당 Project의 Owner·ACTIVE EDIT 참여자 응답에 포함합니다. VIEW 참여자에게는 자신이 담당자인 작업의 금액만 포함하고 다른 작업에서는 필드를 제거합니다. 제작팀 전체 재무 정보와 개인 정산 정보의 기존 접근 권한은 그대로 유지합니다.
 
@@ -925,18 +947,25 @@ Query:
 | `workspaceId` | 정수 | 선택. 양의 정수. 생략하면 제작팀 미지정 알림을 포함한 전체 알림 |
 | `unreadOnly` | Boolean | 선택. 기본 `true`. `false`이면 읽음·미확인 모두 포함 |
 | `limit` | 정수 | 선택. 범위 1~100, 기본 20 |
+| `beforeTimestamp` | 문자열 | 선택. 시간대 오프셋이 포함된 ISO-8601 알림 시각. `beforeNotificationId`와 함께 지정 |
+| `beforeNotificationId` | 정수 | 선택. 마지막으로 받은 알림의 양의 정수 ID. `beforeTimestamp`와 함께 지정 |
 
-제약을 벗어난 Query는 `400 INVALID_INPUT_VALUE`를 반환합니다. 요청 본문은 없습니다.
+커서 필드 중 하나만 지정하거나 Query 제약을 벗어나면 `400 INVALID_INPUT_VALUE`를 반환합니다. 요청 본문은 없습니다.
 
 수신 사용자는 Query Parameter로 받지 않고 인증 세션에서 결정합니다. 응답과 `unreadCount`는 항상 현재 인증 사용자의 알림으로 제한하며, `workspaceId`는 이 범위를 넓히지 않고 자신의 알림을 관련 Workspace 기준으로만 좁힙니다. 수신자 식별자는 서버 내부 소유권 검증에 사용하고 응답에는 노출하지 않습니다.
 
-`200 OK`의 `unreadCount`는 `unreadOnly`와 `limit` 적용 전의 현재 범위에서 계산한 음이 아닌 정수입니다. `notifications`는 `timestamp` 내림차순, 같은 시각은 `notificationId` 내림차순이며 대상이 없으면 빈 배열입니다.
+`notifications`는 `timestamp`, `notificationId` 내림차순입니다. 커서가 있으면 커서보다 이른 시각 또는 같은 시각에서 ID가 작은 항목으로 제한합니다. 다음 페이지는 같은 `workspaceId`와 `unreadOnly` 조건을 유지하고, 이전 응답의 `nextCursor.timestamp`와 `nextCursor.notificationId`를 각각 `beforeTimestamp`, `beforeNotificationId`로 전달합니다.
+
+`200 OK`의 `unreadCount`는 현재 사용자와 선택한 제작팀 범위의 전체 미확인 수이며 `unreadOnly`, 커서와 `limit`을 적용하기 전에 계산합니다. `notifications`에는 최대 `limit`개를 반환하고, 대상이 없으면 빈 배열을 반환합니다. `nextCursor`는 같은 조회 범위에 더 오래된 항목이 있으면 마지막으로 반환한 알림의 `timestamp`와 `notificationId`를 담은 객체이며, 마지막 페이지와 빈 페이지에서는 `null`입니다.
+
+`limit=1` 응답 예:
 
 ~~~json
 {
   "success": true,
   "data": {
     "unreadCount": 2,
+    "nextCursor": { "timestamp": "2026-09-21T08:31:00+09:00", "notificationId": 501 },
     "notifications": [
       {
         "notificationId": 501,
@@ -1013,7 +1042,7 @@ WebSocket / STOMP
 
 이벤트는 [6.3의 알림 객체](#63-알림-조회)에서 `read`를 제외하고 `success: true`를 포함한 JSON입니다. 저장된 알림은 수신자의 구독에만 전달합니다.
 
-업무 변경으로 생성하는 알림은 해당 업무 데이터와 같은 트랜잭션에 수신자별로 저장합니다. 변경과 알림 저장이 함께 커밋된 후에만 해당 수신자에게 STOMP 이벤트를 전송합니다. 발행 실패로 커밋된 업무나 알림을 롤백하지 않습니다. 연결을 복구하면 6.3의 REST 조회로 알림 목록과 미확인 수를 갱신하고, 대기 이벤트와 조회 결과를 `notificationId`로 중복 제거합니다. 채팅 메시지 누락은 10.5의 과거 메시지 조회로 복구합니다.
+업무 변경으로 생성하는 알림은 해당 업무 데이터와 같은 트랜잭션에 수신자별로 저장합니다. 변경과 알림 저장이 함께 커밋된 후에만 해당 수신자에게 STOMP 이벤트를 전송합니다. 발행 실패로 커밋된 업무나 알림을 롤백하지 않습니다. 연결을 복구하면 [6.3의 첫 페이지](#63-알림-조회)로 알림 목록과 미확인 수를 갱신하고, 대기 이벤트와 조회 결과를 `notificationId`로 중복 제거합니다. 채팅 메시지 누락은 [10.2의 과거 메시지 조회](#102-과거-메시지-조회)로 복구합니다.
 
 ---
 
@@ -1247,7 +1276,7 @@ POST /api/workspaces/{workspaceId}/projects
 - 요청한 PLANNING 또는 EDITING 상태를 저장하고 최초 상태 이력을 기록
 - VideoContent와 YouTubePublication은 자동 생성하지 않음
 
-`201 Created`의 `data`는 [8.3의 상세 객체](#83-project-상세)입니다. 초기 `version`은 `0`, `myPermission`은 `EDIT`입니다. Project, 생성자의 참여와 최초 상태 이력을 함께 커밋합니다.
+`201 Created`의 `data`는 [8.3의 상세 객체](#83-project-상세)입니다. 초기 `version`은 `0`, `myPermission`은 `EDIT`입니다. [공통 잠금 규칙](#project-member-변경-api-공통-동시성-규칙)에 따라 생성자의 Workspace Member 행을 먼저 잠그고 ACTIVE 상태를 확인합니다. Project, 생성자의 참여와 최초 상태 이력을 같은 트랜잭션에서 커밋합니다.
 
 - INVALID_INPUT_VALUE → 400 (필드 형식·기간·채널 비활성)
 - FORBIDDEN_WORKSPACE_ACCESS → 403 (활성 멤버십 없음)
@@ -1446,9 +1475,9 @@ Project Owner와 Workspace OWNER·ADMIN이 호출합니다. 종료된 참여자�
 
 ### Project Member 변경 API 공통 동시성 규칙
 
-Project Member 추가·재참여·권한 변경·제외·소유권 이전과 Workspace 멤버 제외·탈퇴는 Workspace 단위 직렬화 경계에서 처리합니다. 실제 데이터베이스에서는 관련 `workspace_members`를 ID 오름차순으로 잠그고 `video_projects`, `project_members`를 각각 ID 오름차순으로 잠급니다.
+Project 생성과 Project Member 추가·재참여·권한 변경·제외·소유권 이전 및 Workspace 멤버 제외·탈퇴는 [멤버와 소유 Project의 DB 잠금 순서](데이터베이스%20설계%20및%20ERD.md#52-workspace_members)를 사용합니다. Project 생성이 먼저 완료되면 같은 제작팀의 제외·탈퇴는 소유 Project를 다시 확인하여 `409 PROJECT_OWNERSHIP_TRANSFER_REQUIRED`를 반환합니다. 제외·탈퇴가 먼저 완료되면 생성은 `403 FORBIDDEN_WORKSPACE_ACCESS`를 반환합니다.
 
-각 요청은 잠금 이후 요청자 권한, Workspace Member 상태, Project 보관·삭제 상태와 Project Member의 최신 상태를 다시 검증합니다. 저장 직전에는 `video_projects.owner_member_id`와 동일한 `workspace_member_id`를 가진 해당 Project의 참여자가 ACTIVE EDIT인지 확인합니다. 참여·소유자 조건이 달라졌으면 현재 요청 전체를 롤백하고 `409 PROJECT_MEMBER_STATE_CHANGED`를 반환합니다. 화면은 최신 참여 목록을 다시 조회합니다.
+각 요청은 잠금 이후 해당 요청에 필요한 권한, 멤버십과 Project의 최신 상태를 다시 검증합니다. Project 참여·소유권을 변경할 때는 저장 직전에 `video_projects.owner_member_id`와 동일한 `workspace_member_id`를 가진 해당 Project의 참여자가 ACTIVE EDIT인지 확인합니다. 참여·소유자 조건이 달라졌으면 현재 요청 전체를 롤백하고 `409 PROJECT_MEMBER_STATE_CHANGED`를 반환합니다. 화면은 최신 참여 목록을 다시 조회합니다.
 
 Mock API는 같은 규칙을 Workspace 단위 변경 큐로 구현합니다. 큐 안에서 최신 저장 상태를 다시 읽고 추가 비동기 대기 없이 한 번에 검증·변경하며, 비동기 조회 전에 읽은 Project 전체 객체로 최신 상태를 덮어쓰지 않습니다.
 
@@ -1812,11 +1841,11 @@ GET /api/projects/{projectId}/tasks/{taskId}/histories
 
 제어 구독의 `READY`를 받은 뒤 필요한 데이터 구독을 요청합니다. 권한 거절 시 등록을 생략하고 `REJECTED`를 보내며, 해당 채팅방·제작팀 접근은 10장의 규칙에 따라 정리합니다. 제어 구독을 등록할 수 없거나 요청의 `id` 또는 `destination`으로 응답을 식별할 수 없으면 STOMP `ERROR` 후 연결을 종료합니다. 클라이언트는 요청한 구독의 응답이 10초 동안 없으면 현재 연결을 닫고 재연결합니다.
 
-이 절의 STOMP `ERROR` 본문은 JSON입니다. `errorCode`는 인증 실패의 `UNAUTHORIZED_SESSION` 또는 구독 요청 형식 오류의 `INVALID_INPUT_VALUE`이며, `message`는 사용자 안내 문자열입니다.
+이 절의 STOMP `ERROR` 본문은 JSON입니다. `errorCode`는 인증 실패의 `UNAUTHORIZED_SESSION`, [현재 정책 미동의](#36-정책-조회-및-동의)의 `POLICY_CONSENT_REQUIRED` 또는 구독 요청 형식 오류의 `INVALID_INPUT_VALUE`이며, `message`는 사용자 안내 문자열입니다.
 
 ### 데이터 복구
 
-클라이언트는 데이터 구독 요청 전부터 이벤트 수신을 준비합니다. 대상 구독의 `READY`를 받은 뒤 6.3의 알림 목록·미확인 수, 10.1의 현재 조건 목록·활성 방 요약과 10.5의 대화를 REST로 복구합니다. 복구 중 받은 이벤트는 조회 결과와 병합할 때까지 보관합니다. 이전 연결이나 이전 제작팀·채팅방의 늦은 응답과 이벤트는 폐기합니다. 누락 메시지를 복구하는 동안 해당 방의 전송과 읽음 갱신을 일시 중지합니다.
+클라이언트는 데이터 구독 요청 전부터 이벤트 수신을 준비합니다. 대상 구독의 `READY`를 받은 뒤 6.3의 알림 첫 페이지·미확인 수, 10.1의 현재 조건 목록·활성 방 요약과 [10.2의 과거 메시지](#102-과거-메시지-조회)를 REST로 복구합니다. 복구 중 받은 이벤트는 조회 결과와 병합할 때까지 보관합니다. 이전 연결이나 이전 제작팀·채팅방의 늦은 응답과 이벤트는 폐기합니다. 누락 메시지를 복구하는 동안 해당 방의 전송과 읽음 갱신을 일시 중지합니다.
 
 ## 10.1. 참여 Project 채팅방 목록
 
@@ -2155,7 +2184,7 @@ POST /api/video-contents/{videoContentId}/youtube-publications
 }
 ~~~
 
-HTTP·HTTPS의 `youtube.com`, `www.youtube.com`, `m.youtube.com`, `music.youtube.com`, `youtu.be` 호스트에서 제공되는 `watch`, `shorts`, 단축 URL 또는 11자리 Video ID를 받아 정규화한 ID를 저장합니다. 호스트 이름은 정확히 일치해야 하며 YouTube가 아닌 호스트에서 같은 형식의 ID를 제공해도 `INVALID_YOUTUBE_VIDEO`로 거부합니다. 동일 Workspace 안에서 이미 등록된 YouTube Video ID는 다시 등록할 수 없습니다. channelId를 생략하면 대표 Project의 담당 Channel을 기본값으로 사용합니다.
+HTTP·HTTPS의 `youtube.com`, `www.youtube.com`, `m.youtube.com`, `music.youtube.com`, `youtu.be` 호스트에서 제공되는 `watch`, `shorts`, 단축 URL 또는 직접 입력한 Video ID를 받습니다. 입력의 앞뒤 공백을 제거하고, 추출하거나 직접 입력한 ID가 `[A-Za-z0-9_-]{11}`에 맞는지 검사합니다. 호스트 또는 ID 형식이 올바르지 않으면 `400 INVALID_YOUTUBE_VIDEO`를 반환합니다. ID의 대소문자를 보존하며 외부 조회, 중복 검사, 응답에 동일한 값을 사용합니다. 같은 Workspace 안에서 대소문자까지 일치하는 ID를 이미 등록했으면 `409 DUPLICATE_YOUTUBE_VIDEO`를 반환합니다. `channelId`를 생략하면 대표 Project의 담당 Channel을 기본값으로 사용합니다.
 
 수정 권한은 11.1.1과 같습니다. `channelId`를 지정하면 같은 Workspace의 활성 채널이어야 하며, 기본 채널에도 같은 제약을 적용합니다. 일치하는 활성 채널이 없으면 `404 CHANNEL_NOT_FOUND`입니다. `publishedAt`은 오프셋이 포함된 ISO 8601 일시, 생략 또는 null입니다.
 
@@ -2427,7 +2456,9 @@ ProjectGroup 상세 화면에서 Expense / Revenue를 등록·수정할 때는 `
 
 재계산·초안 삭제·확정·지급 완료 요청의 JSON 본문은 `expectedVersion`(양의 정수)을 필수로 받습니다. 값이 없거나 잘못된 경우 `400 INVALID_INPUT_VALUE`를 반환합니다. 권한·존재 여부와 허용 상태를 검증한 뒤 저장 버전과 비교합니다. 버전이 다르면 변경 없이 `409 SETTLEMENT_VERSION_CONFLICT`를 반환합니다.
 
-생성·재계산 시 후보 검증 이후 다른 정산이 작업을 선점하거나 작업 ID 유일 제약 충돌이 발생하면 전체를 롤백하고 `409 SETTLEMENT_TASK_CONFLICT`를 반환합니다. 재계산 실패 시 기존 초안의 항목·합계·버전을 유지합니다.
+생성·재계산 시 후보 확정 후 정산 데이터를 저장하기 전에 [정산 DB 정책](데이터베이스%20설계%20및%20ERD.md#101-settlements)에 따라 합계를 검증합니다. 합계가 `9999999999999.99`를 넘으면 `400 INVALID_INPUT_VALUE`와 `정산 합계가 허용 범위를 초과합니다. 정산 기간을 나눠 주세요.`를 반환합니다. 이 경우 새 초안과 작업 점유는 생성하지 않으며 재계산 시 기존 초안·항목·합계·작업 점유·버전을 유지합니다.
+
+후보 검증 이후 다른 정산이 작업을 선점하거나 작업 ID 유일 제약 충돌이 발생하면 전체를 롤백하고 `409 SETTLEMENT_TASK_CONFLICT`를 반환합니다. 재계산 실패 시 기존 초안의 항목·합계·버전을 유지합니다.
 
 날짜는 실제 달력에 존재하는 `YYYY-MM-DD` 값이어야 하며 시작일은 종료일보다 늦을 수 없습니다. 생성과 후보 조회에서 두 날짜는 필수입니다. 날짜 형식이나 범위가 올바르지 않으면 `400 INVALID_SETTLEMENT_PERIOD`를 반환합니다.
 
@@ -2471,7 +2502,7 @@ DRAFT 생성 후보:
 
 GET /api/workspaces/{workspaceId}/settlement-candidates
 
-Query는 `periodStart`, `periodEnd`를 필수로 받습니다. 생성 후보가 있는 작업자의 배열을 `data`에 반환합니다. 각 항목은 `workerMemberId`, `workerName`, `memberStatus`(ACTIVE / LEFT / REMOVED), `taskCount`, `totalAmount`를 포함합니다. 조회 결과는 작업을 예약하지 않습니다.
+Query는 `periodStart`, `periodEnd`를 필수로 받습니다. 생성 후보가 있는 작업자의 배열을 `data`에 반환합니다. 각 항목은 `workerMemberId`, `workerName`, `memberStatus`(ACTIVE / LEFT / REMOVED), `taskCount`, `totalAmount`를 포함합니다. 조회 결과는 작업을 예약하지 않습니다. `totalAmount`는 정산 저장 한도를 넘는 경우에도 조회한 작업의 합계를 소수점 둘째 자리까지 정확한 문자열로 반환합니다.
 
 ## 13.3. Settlement 상세
 
@@ -2609,6 +2640,9 @@ GET /api/workspaces/{workspaceId}/analytics
 | INVALID_CREDENTIALS | 401 | 로그인 실패 |
 | UNAUTHORIZED_SESSION | 401 | 인증 누락 / 만료 |
 | INVALID_AUTH_ORIGIN | 403 | 인증 POST 요청의 출처 불일치 |
+| POLICY_CONSENT_REQUIRED | 403 | 현재 이용약관·개인정보 처리방침에 동의하지 않음 |
+| AUTH_SESSION_CHANGED | 409 | 복원 대상 또는 교체할 서버 세션이 달라짐 |
+| POLICY_VERSION_CHANGED | 409 | 제출한 동의 버전이 현재 정책 버전과 다름 |
 | INVALID_SIGNUP_TOKEN | 400 | 가입 확인 토큰 만료·재사용·부재 또는 가입 완료 |
 | AUTH_RATE_LIMITED | 429 | 인증 요청 횟수 제한 초과 |
 | WORKSPACE_INVITATION_RATE_LIMITED | 429 | 제작팀 초대 생성 한도 도달 |
@@ -2695,6 +2729,8 @@ POST /api/auth/logout
 GET  /api/auth/google/start
 GET  /api/auth/google/callback
 POST /api/auth/google/confirm-email
+GET  /api/auth/policy
+POST /api/auth/policy/accept
 ~~~
 
 ## SCR-02 프로필 설정

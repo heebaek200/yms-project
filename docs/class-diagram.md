@@ -39,6 +39,7 @@ classDiagram
 classDiagram
     User "1" -- "0..*" AuthSession : 로그인 세션
     User "1" -- "0..1" GoogleIdentity : Google 계정
+    User "1" -- "0..*" UserPolicyConsent : 정책 버전별 동의
     AuthSession "1" -- "0..*" AuthAccessToken : 액세스 토큰
     User "1" -- "0..*" WorkspaceMember : 제작팀 멤버십
     Workspace "1" -- "0..*" WorkspaceMember : 멤버
