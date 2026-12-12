@@ -4,6 +4,7 @@ export type NotificationSelectionFeedback = {
 };
 
 export type NotificationSelectionSnapshot = {
+    owner: NotificationSelectionOwner | null;
     pendingNotificationId: number | null;
     feedback: NotificationSelectionFeedback | undefined;
 };
@@ -16,6 +17,7 @@ export type NotificationSelectionIntent = {
 };
 
 const EMPTY_SNAPSHOT: NotificationSelectionSnapshot = {
+    owner: null,
     pendingNotificationId: null,
     feedback: undefined
 };
@@ -23,7 +25,6 @@ const EMPTY_SNAPSHOT: NotificationSelectionSnapshot = {
 const listeners = new Set<() => void>();
 let snapshot = EMPTY_SNAPSHOT;
 let activeIntent: NotificationSelectionIntent | null = null;
-let visibleOwner: NotificationSelectionOwner | null = null;
 
 /** 한 알림 진입점의 요청과 안내를 다른 hook 인스턴스와 구분할 소유 토큰을 만듭니다. */
 export function createNotificationSelectionOwner(): NotificationSelectionOwner {
@@ -56,8 +57,8 @@ export function beginNotificationSelection(
         notificationId
     };
     activeIntent = intent;
-    visibleOwner = owner;
     publish({
+        owner,
         pendingNotificationId: notificationId,
         feedback: undefined
     });
@@ -80,6 +81,7 @@ export function reportNotificationSelection(
     if (!isNotificationSelectionCurrent(intent)) return;
 
     publish({
+        owner: intent.owner,
         pendingNotificationId: intent.notificationId,
         feedback: {
             message,
@@ -98,7 +100,6 @@ export function finishNotificationSelection(intent: NotificationSelectionIntent)
         return;
     }
 
-    visibleOwner = null;
     publish(EMPTY_SNAPSHOT);
 }
 
@@ -108,9 +109,8 @@ export function finishNotificationSelection(intent: NotificationSelectionIntent)
  */
 export function cancelNotificationSelection(owner: NotificationSelectionOwner): void {
     if (activeIntent?.owner === owner) activeIntent = null;
-    if (visibleOwner !== owner) return;
+    if (snapshot.owner !== owner) return;
 
-    visibleOwner = null;
     publish(EMPTY_SNAPSHOT);
 }
 

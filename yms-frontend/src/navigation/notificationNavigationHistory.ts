@@ -139,6 +139,19 @@ export function replaceNotificationHistoryState(
     return next;
 }
 
+/**
+ * URL이 이미 안전한 POP 항목은 Router 내비게이션 없이 현재 Workspace 소속으로 다시 표시합니다.
+ * Router의 key/index와 다른 사용자 state를 유지하고 이전 알림 목적지 포커스만 제거합니다.
+ */
+export function replaceNotificationHistoryWorkspace(workspaceId: number): void {
+    if (typeof window === 'undefined') return;
+    const current = asStateRecord(window.history.state);
+    window.history.replaceState({
+        ...current,
+        usr: replaceNotificationHistoryState(current.usr, workspaceId)
+    }, '');
+}
+
 /** 이식 가능한 Query만 원래 순서로 복사합니다. */
 function retainQuery(params: URLSearchParams, allowed: readonly string[]): URLSearchParams {
     const next = new URLSearchParams();

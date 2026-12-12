@@ -8,7 +8,8 @@ import {
     isNotificationPushPending,
     readNotificationHistoryWorkspaceId,
     rememberNotificationHistoryWorkspace,
-    replaceNotificationHistoryState
+    replaceNotificationHistoryState,
+    replaceNotificationHistoryWorkspace
 } from '../navigation/notificationNavigationHistory';
 
 import './AppLayout.css';
@@ -52,6 +53,13 @@ function NotificationHistoryBoundary({ children }: { children: ReactNode }) {
         && currentWorkspace !== null
         && historyWorkspaceId !== null
         && historyWorkspaceId !== currentWorkspace.workspaceId;
+    const destination = getNotificationHistoryDestination(
+        location.pathname,
+        location.search
+    );
+    const keepsCurrentUrl = destination.pathname === location.pathname
+        && destination.search === new URLSearchParams(location.search).toString();
+    const shouldSuspend = shouldNormalize && !keepsCurrentUrl;
 
     useLayoutEffect(() => {
         previousLocationKey.current = location.key;
@@ -61,11 +69,13 @@ function NotificationHistoryBoundary({ children }: { children: ReactNode }) {
     useLayoutEffect(() => {
         if (!shouldNormalize || !currentWorkspace) return;
 
-        const destination = getNotificationHistoryDestination(
-            location.pathname,
-            location.search
-        );
-        navigate(destination, {
+        // URL 정리가 필요 없는 POP은 Router key와 scroll을 바꾸지 않아 열린 폼 상태를 보존합니다.
+        if (keepsCurrentUrl) {
+            replaceNotificationHistoryWorkspace(currentWorkspace.workspaceId);
+            return;
+        }
+
+        navigate({ pathname: destination.pathname, search: destination.search }, {
             replace: true,
             state: replaceNotificationHistoryState(
                 location.state,
@@ -74,6 +84,9 @@ function NotificationHistoryBoundary({ children }: { children: ReactNode }) {
         });
     }, [
         currentWorkspace,
+        destination.pathname,
+        destination.search,
+        keepsCurrentUrl,
         location.pathname,
         location.search,
         location.state,
@@ -83,8 +96,8 @@ function NotificationHistoryBoundary({ children }: { children: ReactNode }) {
         shouldNormalize
     ]);
 
-    // 이전 Workspace ID로 하위 화면이 조회를 시작하지 않도록 URL 정리가 끝날 때까지 렌더링을 보류합니다.
-    return shouldNormalize ? null : children;
+    // 이전 Workspace의 ID·필터를 제거해야 할 때만 하위 화면 조회를 URL 정리 완료까지 보류합니다.
+    return shouldSuspend ? null : children;
 }
 
 export default AppLayout;

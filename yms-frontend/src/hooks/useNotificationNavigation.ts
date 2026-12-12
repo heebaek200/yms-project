@@ -111,6 +111,7 @@ export function useNotificationNavigation() {
         open,
         cancel,
         feedback: selection.feedback,
+        ownsSelection: selection.owner === owner,
         pendingNotificationId: selection.pendingNotificationId
     };
 }

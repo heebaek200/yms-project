@@ -30,7 +30,9 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
         isLoading,
         updatingNotificationIds,
         isReadingAll,
-        errorMessage,
+        loadErrorMessage,
+        readAllError,
+        readAllNotifications,
         refreshNotifications
     } = useNotifications();
 
@@ -49,9 +51,9 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
         [workspaceUnreadNotifications]
     );
 
-    /** 처리 중 비활성화되거나 읽음 성공으로 사라진 행의 포커스를 다음 조작점으로 복구합니다. */
+    /** 대시보드에서 선택한 알림의 행이 비활성화되거나 사라지면 포커스를 복구합니다. */
     useLayoutEffect(() => {
-        if (lastSelectedNotificationId === null) return;
+        if (!notificationNavigation.ownsSelection || lastSelectedNotificationId === null) return;
 
         const isSelectedNotificationVisible = visibleNotifications.some(
             notification => notification.notificationId === lastSelectedNotificationId
@@ -60,12 +62,12 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
             notificationNavigation.pendingNotificationId === lastSelectedNotificationId;
         if (isSelectedNotificationVisible && !isSelectedNotificationPending) return;
 
-        const activeElement = document.activeElement;
-        if (activeElement instanceof HTMLElement
-            && activeElement !== document.body
-            && activeElement.isConnected) return;
-
         const frame = window.requestAnimationFrame(() => {
+            const activeElement = document.activeElement;
+            if (activeElement instanceof HTMLElement
+                && activeElement !== document.body
+                && activeElement.isConnected) return;
+
             const nextNotification = feedRef.current?.querySelector<HTMLButtonElement>(
                 '.notification-list__button:not(:disabled)'
             );
@@ -74,6 +76,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
         return () => window.cancelAnimationFrame(frame);
     }, [
         lastSelectedNotificationId,
+        notificationNavigation.ownsSelection,
         notificationNavigation.pendingNotificationId,
         visibleNotifications
     ]);
@@ -88,7 +91,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
 
     const isSelecting = notificationNavigation.pendingNotificationId !== null;
     const navigationError = notificationNavigation.feedback?.message;
-    const visibleError = isSelecting ? null : navigationError ?? errorMessage;
+    const visibleError = isSelecting ? null : navigationError ?? readAllError?.message ?? loadErrorMessage;
     const retryNotification = findNotificationForRetry(
         notifications,
         notificationNavigation.feedback?.retryNotificationId
@@ -118,6 +121,8 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
                             onClick={() => {
                                 if (retryNotification) {
                                     void handleNotificationSelect(retryNotification);
+                                } else if (readAllError) {
+                                    void readAllNotifications(readAllError.workspaceId);
                                 } else {
                                     void refreshNotifications();
                                 }
@@ -128,7 +133,7 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
                     )}
                 </div>
             )}
-            {!isLoading && !errorMessage && (
+            {!isLoading && !loadErrorMessage && (
                 <p className="dashboard-notification-feed__summary">
                     현재 제작팀의 읽지 않은 알림이{' '}
                     <strong>{workspaceUnreadNotifications.length}개</strong> 있습니다.

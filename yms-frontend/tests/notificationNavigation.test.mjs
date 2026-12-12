@@ -19,7 +19,8 @@ const {
     getNotificationHistoryDestination,
     isNotificationPushPending,
     markNotificationNavigationSource,
-    rememberNotificationHistoryWorkspace
+    rememberNotificationHistoryWorkspace,
+    replaceNotificationHistoryWorkspace
 } = await vite.ssrLoadModule('/src/navigation/notificationNavigationHistory.ts');
 const { resolveNotificationDestination } = await vite.ssrLoadModule('/src/api/notifications/notificationTargets.ts');
 const notifications = await vite.ssrLoadModule('/src/api/notifications/notifications.ts');
@@ -239,19 +240,33 @@ test('shares pending rows across both entry points without cancelling the other 
     const first = beginNotificationSelection(dashboard, 501);
     assert.equal(dashboardSnapshots.at(-1), drawerSnapshots.at(-1));
     assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 501);
+    assert.equal(getNotificationSelectionSnapshot().owner, dashboard);
     assert.equal(beginNotificationSelection(drawer, 501), null);
     cancelNotificationSelection(drawer);
     assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 501);
 
-    const latest = beginNotificationSelection(drawer, 505);
+    reportNotificationSelection(first, '최종 대상 확인 실패', true);
+    finishNotificationSelection(first);
+    assert.equal(getNotificationSelectionSnapshot().owner, dashboard);
+    assert.equal(getNotificationSelectionSnapshot().feedback.retryNotificationId, 501);
+
+    const retry = beginNotificationSelection(drawer, 501);
     cancelNotificationSelection(dashboard);
     reportNotificationSelection(first, '이전 알림 오류', true);
     finishNotificationSelection(first);
+    assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 501);
+    assert.equal(getNotificationSelectionSnapshot().owner, drawer);
+    const latest = beginNotificationSelection(dashboard, 505);
+    cancelNotificationSelection(drawer);
+    reportNotificationSelection(retry, '이전 재시도 오류', true);
+    finishNotificationSelection(retry);
     assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, 505);
+    assert.equal(getNotificationSelectionSnapshot().owner, dashboard);
     reportNotificationSelection(latest, '새 알림 일시 실패', true);
     finishNotificationSelection(latest);
     assert.equal(dashboardSnapshots.at(-1), drawerSnapshots.at(-1));
     assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, null);
+    assert.equal(getNotificationSelectionSnapshot().owner, dashboard);
     assert.equal(getNotificationSelectionSnapshot().feedback.retryNotificationId, 505);
 });
 
@@ -268,6 +283,8 @@ test('normalizes old team history without carrying over team-specific filters or
     );
     assert.deepEqual(getNotificationHistoryDestination('/messenger', '?projectId=11'),
         { pathname: '/messenger', search: '' });
+    assert.deepEqual(getNotificationHistoryDestination('/workspace/settings', '?tab=channels'),
+        { pathname: '/workspace/settings', search: 'tab=channels' });
 });
 
 test('records earlier workspace entries and releases only the latest cross-team push guard', t => {
@@ -294,4 +311,41 @@ test('records earlier workspace entries and releases only the latest cross-team 
     latestPush();
     assert.equal(isNotificationPushPending(), false);
     assert.equal(history.state.usr.notificationWorkspaceId, 2);
+});
+
+test('reassigns a safe same-URL history entry while preserving Router key, URL, and scroll state', t => {
+    const history = {
+        state: {
+            key: 'restored',
+            idx: 4,
+            scroll: { x: 10, y: 240 },
+            usr: {
+                filter: 'keep',
+                focusFromNotification: true,
+                notificationWorkspaceId: 1
+            }
+        },
+        replaceState(state, title, url) {
+            this.state = state;
+            this.title = title;
+            this.url = url;
+        }
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { history } });
+    t.after(() => {
+        if (original) Object.defineProperty(globalThis, 'window', original);
+        else delete globalThis.window;
+    });
+
+    replaceNotificationHistoryWorkspace(2);
+
+    assert.deepEqual(history.state, {
+        key: 'restored',
+        idx: 4,
+        scroll: { x: 10, y: 240 },
+        usr: { filter: 'keep', notificationWorkspaceId: 2 }
+    });
+    assert.equal(history.title, '');
+    assert.equal(history.url, undefined);
 });

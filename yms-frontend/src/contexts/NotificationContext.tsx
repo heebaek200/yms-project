@@ -14,7 +14,10 @@ import {
     type NotificationItem
 } from '../api/notifications/notifications';
 import { useAuth } from './AuthContext';
-import { NotificationContext } from './notificationContextStore';
+import {
+    NotificationContext,
+    type NotificationReadAllError
+} from './notificationContextStore';
 
 type NotificationProviderProps = {
     children: ReactNode;
@@ -38,7 +41,9 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
     const [updatingNotificationIds, setUpdatingNotificationIds] =
         useState<Set<number>>(() => new Set());
     const [isReadingAll, setIsReadingAll] = useState(false);
-    const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const [loadErrorMessage, setLoadErrorMessage] = useState<string | null>(null);
+    const [readAllError, setReadAllError] =
+        useState<NotificationReadAllError | null>(null);
     const latestRefresh = useRef(0);
     const pendingReads = useRef(new Map<number, Promise<boolean>>());
 
@@ -55,7 +60,7 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
         }
         try {
             setIsLoading(true);
-            setErrorMessage(null);
+            setLoadErrorMessage(null);
 
             const response = await getNotifications(userId, {
                 unreadOnly: false,
@@ -65,7 +70,7 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
 
             if (!response.success) {
                 setNotifications([]);
-                setErrorMessage(response.message);
+                setLoadErrorMessage(response.message);
                 return;
             }
 
@@ -80,7 +85,7 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
             if (request !== latestRefresh.current) return;
             console.error(error);
             setNotifications([]);
-            setErrorMessage('알림 정보를 불러오지 못했습니다.');
+            setLoadErrorMessage('알림 정보를 불러오지 못했습니다.');
         } finally {
             if (request === latestRefresh.current) setIsLoading(false);
         }
@@ -108,7 +113,6 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
         if (currentRequest) return currentRequest;
 
         setUpdatingNotificationIds(currentIds => new Set(currentIds).add(notificationId));
-        setErrorMessage(null);
         const request = markNotificationAsRead(userId, notificationId).then(response => {
             if (!response.success) return false;
             // 두 화면이 같은 객체 변경을 감지하도록 새 배열과 새 항목을 생성합니다.
@@ -143,12 +147,12 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
         if (userId === undefined) return false;
         try {
             setIsReadingAll(true);
-            setErrorMessage(null);
+            setReadAllError(null);
 
             const response = await markAllNotificationsAsRead(userId, workspaceId);
 
             if (!response.success) {
-                setErrorMessage(response.message);
+                setReadAllError({ message: response.message, workspaceId });
                 return false;
             }
 
@@ -167,7 +171,10 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
             return true;
         } catch (error) {
             console.error(error);
-            setErrorMessage('알림을 모두 읽음 처리하지 못했습니다.');
+            setReadAllError({
+                message: '알림을 모두 읽음 처리하지 못했습니다.',
+                workspaceId
+            });
             return false;
         } finally {
             setIsReadingAll(false);
@@ -188,7 +195,8 @@ function UserNotifications({ userId, children }: NotificationProviderProps & { u
                 isLoading,
                 updatingNotificationIds,
                 isReadingAll,
-                errorMessage,
+                loadErrorMessage,
+                readAllError,
                 refreshNotifications,
                 readNotification,
                 readAllNotifications
