@@ -8,25 +8,36 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.yms.auth.service.SessionGrant;
 import com.yms.auth.service.SessionIssuanceService;
 import com.yms.auth.service.SessionService;
+import com.yms.projectgroup.service.ProjectGroupService;
+import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.hibernate.autoconfigure.HibernatePropertiesCustomizer;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.jdbc.Sql;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -34,7 +45,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "yms.test.api=ledger-inbox")
-@Import(MysqlFoundationTest.Database.class)
+@Import({MysqlFoundationTest.Database.class, NotificationFinanceApiTest.LockInspectionConfiguration.class})
 @Sql(scripts = "/db/fixtures/foundation.sql", executionPhase = Sql.ExecutionPhase.BEFORE_TEST_CLASS)
 class NotificationFinanceApiTest {
     private static final String ROOT = "/api/workspaces/201";
@@ -56,6 +67,12 @@ class NotificationFinanceApiTest {
     private SessionIssuanceService issuances;
     @Autowired
     private JsonMapper json;
+    @Autowired
+    private PlatformTransactionManager transactions;
+    @Autowired
+    private ProjectGroupService projectGroups;
+    @Autowired
+    private GroupLockProbe groupLockProbe;
     @LocalServerPort
     private int port;
 
@@ -178,6 +195,70 @@ class NotificationFinanceApiTest {
         }
     }
 
+    @Test
+    void movesExpenseToGroupWhileAnotherAdminAttachesItsOriginalProject() throws Exception {
+        jdbc.update("""
+                INSERT INTO workspace_members (workspace_id, user_id, workspace_role, status, joined_at, created_at)
+                VALUES (201, 103, 'ADMIN', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        SessionGrant owner = session(101);
+        SessionGrant admin = session(103);
+        try (HttpClient client = HttpClient.newHttpClient(); ExecutorService pool = Executors.newSingleThreadExecutor()) {
+            long projectId = call(client, owner, "POST", ROOT + "/projects", """
+                    {"title":"Lock order project","channelId":401,"defaultVideoType":"LONG"}
+                    """, 201).path("data").path("projectInfo").path("projectId").longValue();
+            long groupId = call(client, owner, "POST", ROOT + "/project-groups", """
+                    {"name":"Lock order group"}
+                    """, 201).path("data").path("projectGroupId").longValue();
+            long expenseId = call(client, admin, "POST", ROOT + "/expenses",
+                    EXPENSE.replace("501", Long.toString(projectId)), 201).path("data").path("expenseId").longValue();
+            String target = """
+                    {"expectedVersion":0,"scopeType":"PROJECT_GROUP","projectGroupId":%d,
+                     "expenseType":"STUDIO","amount":"100.2","occurredOn":"2026-01-10"}
+                    """.formatted(groupId);
+
+            TransactionTemplate attachment = new TransactionTemplate(transactions);
+            attachment.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+            CountDownLatch lookingUpGroup = groupLockProbe.observeNextReadLock();
+            Future<HttpResponse<String>> change;
+            try {
+                change = attachment.execute(status -> {
+                    jdbc.queryForObject("SELECT project_group_id FROM project_groups WHERE project_group_id = ? FOR UPDATE",
+                            Long.class, groupId);
+                    Future<HttpResponse<String>> editing = pool.submit(
+                            () -> send(client, admin, "PATCH", ROOT + "/expenses/" + expenseId, target));
+                    assertThat(await(lookingUpGroup)).isTrue();
+                    projectGroups.attach(101, 201, groupId, Map.of(projectId, 0L));
+                    return editing;
+                });
+            } finally {
+                groupLockProbe.disarm();
+            }
+            assertThat(change).isNotNull();
+            HttpResponse<String> response = change.get(10, TimeUnit.SECONDS);
+            assertThat(response.statusCode()).as("expense response: %s", response.body()).isEqualTo(200);
+            JsonNode result = json.readTree(response.body()).path("data");
+            assertThat(result.path("projectGroupId").longValue()).isEqualTo(groupId);
+            assertThat(result.path("version").longValue()).isEqualTo(1);
+            assertThat(jdbc.queryForObject("SELECT project_group_id FROM video_projects WHERE project_id = ?",
+                    Long.class, projectId)).isEqualTo(groupId);
+        } finally {
+            jdbc.update("""
+                    UPDATE workspace_members SET status = 'REMOVED', left_at = CURRENT_TIMESTAMP
+                    WHERE workspace_id = 201 AND user_id = 103
+                    """);
+        }
+    }
+
+    private static boolean await(CountDownLatch signal) {
+        try {
+            return signal.await(5, TimeUnit.SECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(e);
+        }
+    }
+
     private void verifyCompetingEdits(HttpClient client, ExecutorService pool, SessionGrant owner, String collection,
             String idField, String conflictCode, String body) throws Exception {
         long id = call(client, owner, "POST", collection, body, 201).path("data").path(idField).longValue();
@@ -240,5 +321,44 @@ class NotificationFinanceApiTest {
         return client.send(request.method(method,
                 body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofString(body)).build(),
                 HttpResponse.BodyHandlers.ofString());
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class LockInspectionConfiguration {
+        @Bean
+        GroupLockProbe groupLockProbe() {
+            return new GroupLockProbe();
+        }
+
+        @Bean
+        HibernatePropertiesCustomizer groupLockInspection(GroupLockProbe probe) {
+            return properties -> properties.put("hibernate.session_factory.statement_inspector", probe);
+        }
+    }
+
+    static final class GroupLockProbe implements StatementInspector {
+        private final transient AtomicReference<CountDownLatch> pending = new AtomicReference<>();
+
+        CountDownLatch observeNextReadLock() {
+            CountDownLatch signal = new CountDownLatch(1);
+            pending.set(signal);
+            return signal;
+        }
+
+        void disarm() {
+            pending.set(null);
+        }
+
+        @Override
+        public String inspect(String sql) {
+            String query = sql.toLowerCase(Locale.ROOT);
+            if (query.contains(" from project_groups ") && query.contains(" for share")) {
+                CountDownLatch signal = pending.getAndSet(null);
+                if (signal != null) {
+                    signal.countDown();
+                }
+            }
+            return sql;
+        }
     }
 }

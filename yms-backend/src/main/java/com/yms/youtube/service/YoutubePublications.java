@@ -56,6 +56,15 @@ public class YoutubePublications {
                 .findFirst().orElseThrow(() -> new ApiException(ApiErrorCode.PUBLICATION_NOT_FOUND));
     }
 
+    /** 외부 검증 전에 영상 결과물과 채널의 현재 게시물을 조회합니다. */
+    public Optional<YoutubePublication> currentForChannel(long contentId, long channelId) {
+        return entities.createQuery("""
+                SELECT p FROM YoutubePublication p
+                WHERE p.videoContentId = :content AND p.currentChannelId = :channel
+                """, YoutubePublication.class).setParameter("content", contentId).setParameter("channel", channelId)
+                .getResultList().stream().findFirst();
+    }
+
     /** 상위 콘텐츠 잠금 후 그 콘텐츠의 게시물 행 전부를 ID 오름차순으로 잠급니다. */
     public List<YoutubePublication> lockForContent(long contentId) {
         return entities.createQuery("""

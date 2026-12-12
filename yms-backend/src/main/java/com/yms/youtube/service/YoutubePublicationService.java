@@ -72,6 +72,7 @@ public class YoutubePublicationService {
             long channelId = input.channelId() == null ? primaryChannel(scope) : input.channelId();
             posts.activeChannel(workspaceId, channelId, false);
             posts.rejectDuplicate(userId, workspaceId, input.videoId());
+            replacement(posts.currentForChannel(contentId, channelId).orElse(null), channelId, input.replacement());
             return new ChannelPreview(workspaceId, channelId);
         });
         provider.requirePublicVideo(input.videoId());
@@ -195,6 +196,10 @@ public class YoutubePublicationService {
     private YoutubePublication replacement(List<YoutubePublication> locked, long channelId, Long excluded, Replacement choice) {
         YoutubePublication current = locked.stream().filter(p -> p.getChannelId() == channelId
                 && "CURRENT".equals(p.getLifecycleStatus()) && !p.getPublicationId().equals(excluded)).findFirst().orElse(null);
+        return replacement(current, channelId, choice);
+    }
+
+    private YoutubePublication replacement(YoutubePublication current, long channelId, Replacement choice) {
         if (choice == null && current != null) {
             throw ApiException.withData(ApiErrorCode.CURRENT_PUBLICATION_EXISTS, new CurrentPublication(
                     current.getPublicationId(), current.getVersion(), channelId,

@@ -31,7 +31,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -211,6 +213,65 @@ class VideoYoutubeApiTest {
     }
 
     @Test
+    void checksReplacementBeforeExternalLookupAndAgainWhenSaving() throws Exception {
+        Account owner = account();
+        Team team = team(owner);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            long projectId = project(client, owner, team, "Replacement validation");
+            JsonNode created = data(send(client, owner, "POST", projectPath(projectId) + "/video-contents",
+                    withPublication(WATCH_ID)), 201);
+            long publicationId = created.path("publications").path(0).path("publicationId").longValue();
+            String endpoint = contentPath(created.path("videoContentId").longValue()) + "/youtube-publications";
+            String confirmed = """
+                    {"youtubeVideo":"%s","supersedesPublicationId":%d,"supersedesPublicationVersion":%d}
+                    """;
+            doThrow(new ApiException(ApiErrorCode.YOUTUBE_API_UNAVAILABLE)).when(youtube).requirePublicVideo(OTHER_ID);
+
+            JsonNode conflict = error(send(client, owner, "POST", endpoint, "{\"youtubeVideo\":\"" + OTHER_ID + "\"}"),
+                    409, "CURRENT_PUBLICATION_EXISTS").path("data");
+            assertThat(conflict.size()).isEqualTo(5);
+            assertThat(conflict.path("publicationId").longValue()).isEqualTo(publicationId);
+            assertThat(conflict.path("version").longValue()).isZero();
+            assertThat(conflict.path("channelId").longValue()).isEqualTo(team.channel());
+            assertThat(conflict.path("channelName").stringValue()).isEqualTo("Main channel");
+            assertThat(conflict.path("youtubeVideoId").stringValue()).isEqualTo(WATCH_ID);
+            error(send(client, owner, "POST", endpoint, confirmed.formatted(OTHER_ID, publicationId + 1, 0)),
+                    409, "INVALID_PUBLICATION_REPLACEMENT");
+            error(send(client, owner, "POST", endpoint, confirmed.formatted(OTHER_ID, publicationId, 1)),
+                    409, "YOUTUBE_PUBLICATION_VERSION_CONFLICT");
+            verify(youtube, never()).requirePublicVideo(OTHER_ID);
+
+            String validConfirmation = confirmed.formatted(OTHER_ID, publicationId, 0);
+            error(send(client, owner, "POST", endpoint, validConfirmation), 503, "YOUTUBE_API_UNAVAILABLE");
+            verify(youtube).requirePublicVideo(OTHER_ID);
+
+            CountDownLatch checking = new CountDownLatch(1);
+            CountDownLatch resume = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                checking.countDown();
+                assertThat(resume.await(8, TimeUnit.SECONDS)).isTrue();
+                return null;
+            }).when(youtube).requirePublicVideo(OTHER_ID);
+            CompletableFuture<HttpResponse<String>> replacement = async(client, owner, "POST", endpoint, validConfirmation);
+            assertThat(checking.await(8, TimeUnit.SECONDS)).isTrue();
+            try {
+                data(send(client, owner, "PATCH", postPath(publicationId),
+                        "{\"expectedVersion\":0,\"publishedAt\":null}"), 200);
+            } finally {
+                resume.countDown();
+            }
+            error(replacement.get(10, TimeUnit.SECONDS), 409, "YOUTUBE_PUBLICATION_VERSION_CONFLICT");
+
+            JsonNode publications = data(send(client, owner, "GET", projectPath(projectId), null), 200)
+                    .path("videoContents").path(0).path("publications");
+            assertThat(publications.size()).isOne();
+            assertThat(publications.path(0).path("lifecycleStatus").stringValue()).isEqualTo("CURRENT");
+            assertThat(publications.path(0).path("version").longValue()).isOne();
+            assertThat(publications.path(0).path("statusHistory").size()).isOne();
+        }
+    }
+
+    @Test
     void syncSharesProviderCallRetainsFailureHistoryRejectsStaleAndPurgesMetrics() throws Exception {
         Account owner = account();
         Team team = team(owner);
@@ -250,7 +311,7 @@ class VideoYoutubeApiTest {
             assertThat(live.path("performance").path("syncStatus").stringValue()).isEqualTo("ERROR");
             CountDownLatch staleCalled = new CountDownLatch(1);
             CountDownLatch staleRelease = new CountDownLatch(1);
-            org.mockito.Mockito.doAnswer(invocation -> {
+            doAnswer(invocation -> {
                 staleCalled.countDown();
                 assertThat(staleRelease.await(8, TimeUnit.SECONDS)).isTrue();
                 return new Metrics(900L, 10L, 5L);

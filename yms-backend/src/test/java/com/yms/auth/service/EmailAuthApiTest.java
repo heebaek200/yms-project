@@ -10,6 +10,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -23,14 +27,22 @@ import org.springframework.boot.testcontainers.service.connection.ServiceConnect
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.core.task.TaskExecutor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.mysql.MySQLContainer;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 
 @ActiveProfiles("test")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
@@ -59,6 +71,15 @@ class EmailAuthApiTest {
 
     @Autowired
     private SignupTokenService signupTokens;
+
+    @Autowired
+    private PlatformTransactionManager transactions;
+
+    @MockitoSpyBean
+    private AuthRateLimitService limits;
+
+    @MockitoSpyBean(name = "verificationMailExecutor")
+    private TaskExecutor mailTasks;
 
     @Test
     void acceptsAnAddressPrivatelyThenCreatesAnAccountAndConsumesEverySignupLink() throws Exception {
@@ -167,6 +188,52 @@ class EmailAuthApiTest {
     }
 
     @Test
+    void acceptedMailCreatesNoLinkWhenTheAddressIsRegisteredDuringDispatch() throws Exception {
+        String email = "mail-registration-race@example.test";
+        signupTokens.issueEmail(email);
+        BlockingQueue<Runnable> queued = new LinkedBlockingQueue<>();
+        doAnswer(invocation -> {
+            queued.add(invocation.getArgument(0));
+            return null;
+        }).when(mailTasks).execute(any(Runnable.class));
+
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            assertThat(post(client, "/signup", Map.of("email", email), null).statusCode()).isEqualTo(202);
+        }
+        Runnable dispatch = queued.poll(5, TimeUnit.SECONDS);
+        assertThat(dispatch).isNotNull();
+
+        CountDownLatch dispatcherLock = new CountDownLatch(1);
+        Thread registrar = Thread.currentThread();
+        AuthRateLimitService spy = AopTestUtils.getUltimateTargetObject(limits);
+        doAnswer(invocation -> {
+            if (Thread.currentThread() != registrar) {
+                dispatcherLock.countDown();
+            }
+            return invocation.callRealMethod();
+        }).when(spy).lockSignupAddress(email);
+
+        try (ExecutorService worker = Executors.newSingleThreadExecutor()) {
+            TransactionTemplate registration = new TransactionTemplate(transactions);
+            registration.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+            Future<?> delivery = registration.execute(status -> {
+                limits.lockSignupAddress(email);
+                addAccount(email, null);
+                signupTokens.consumeAddress(email);
+                Future<?> pending = worker.submit(dispatch);
+                awaitMailLock(dispatcherLock);
+                return pending;
+            });
+            assertThat(delivery).isNotNull();
+            delivery.get(10, TimeUnit.SECONDS);
+        }
+
+        assertThat(accountCount(email)).isOne();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM signup_tokens WHERE email = ?", Long.class, email)).isZero();
+        assertThat(mail.deliveries).noneMatch(delivery -> delivery.recipient().equals(email));
+    }
+
+    @Test
     void verifiesAnExistingPasswordWithoutTrimmingAndDoesNotReuseAnIssuance() throws Exception {
         String email = "legacy@example.test";
         String password = " abc ";
@@ -259,6 +326,15 @@ class EmailAuthApiTest {
 
     private long accountCount(String email) {
         return jdbc.queryForObject("SELECT COUNT(*) FROM users WHERE email = ?", Long.class, email);
+    }
+
+    private static void awaitMailLock(CountDownLatch dispatcherLock) {
+        try {
+            assertThat(dispatcherLock.await(10, TimeUnit.SECONDS)).as("mail reaches the signup address lock").isTrue();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new AssertionError("Interrupted while waiting for mail dispatch", interrupted);
+        }
     }
 
     private HttpResponse<String> post(HttpClient client, String path, Object body, String issuance) throws Exception {

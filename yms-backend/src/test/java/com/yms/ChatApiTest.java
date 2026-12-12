@@ -87,7 +87,7 @@ class ChatApiTest {
                 INSERT INTO project_members (project_member_id, project_id, workspace_member_id, permission_level,
                     is_active, joined_at) VALUES (90601, 90501, 301, 'EDIT', TRUE, CURRENT_TIMESTAMP),
                     (90602, 90501, 302, 'VIEW', TRUE, CURRENT_TIMESTAMP),
-                    (90603, 90501, 303, 'LEGACY', TRUE, CURRENT_TIMESTAMP)
+                    (90603, 90501, 303, 'edit', TRUE, CURRENT_TIMESTAMP)
                 """);
         jdbc.update("""
                 INSERT INTO chat_messages (chat_message_id, project_id, sender_project_member_id, client_message_id,
@@ -148,6 +148,17 @@ class ChatApiTest {
             assertThat(request(client, worker, "PATCH", READ_MESSAGES + "/read", "{\"lastReadMessageId\":90998}", 400)
                     .path("errorCode").stringValue()).isEqualTo("INVALID_INPUT_VALUE");
             assertThat(markRead(client, 90008L).path("unreadCount").longValue()).isZero();
+        }
+    }
+
+    @Test
+    void deniesTopicSubscriptionForNoncanonicalProjectPermission() throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient(); StompSocket subscriber = socket(client, adminOutsideRoom)) {
+            String id = UUID.randomUUID().toString();
+            subscriber.send("SUBSCRIBE\nid:" + id + "\ndestination:" + LIVE_PROJECT_TOPIC + "\n\n\0");
+            JsonNode acknowledgement = body(subscriber.frames.next());
+            assertThat(acknowledgement.path("subscriptionId").stringValue()).isEqualTo(id);
+            assertThat(acknowledgement.path("errorCode").stringValue()).isEqualTo("FORBIDDEN_CHAT_ACCESS");
         }
     }
 

@@ -3,8 +3,12 @@ package com.yms.finance.service;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.stream.Stream;
 
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
@@ -80,8 +84,8 @@ public class FinancialEntryService {
     /** 유효한 귀속과 관리자 행위자를 검증하여 새 장부 항목을 기록한다. */
     @Transactional
     public Entry create(long userId, long workspaceId, Kind kind, FinancialEntryValues value) {
-        long actor = members.requireFinanceManagerForWrite(userId, workspaceId);
-        validateTarget(workspaceId, value);
+        long actor = lockWriter(userId, workspaceId);
+        validateTargets(workspaceId, null, value);
         FinancialEntry entry = kind == Kind.EXPENSE
                 ? new Expense(workspaceId, actor, value, now()) : new Revenue(workspaceId, actor, value, now());
         entities.persist(entry);
@@ -92,13 +96,9 @@ public class FinancialEntryService {
     /** 요청 버전의 유효한 항목에 귀속과 발생 정보를 한 번에 변경한다. */
     @Transactional
     public Entry edit(long userId, long workspaceId, Kind kind, long id, long version, FinancialEntryValues value) {
-        long actor = members.requireFinanceManagerForWrite(userId, workspaceId);
+        long actor = lockWriter(userId, workspaceId);
         FinancialEntry entry = forWrite(workspaceId, kind, id, version);
-        Long originalProject = entry.getProjectId();
-        if (originalProject != null && lockProject(workspaceId, originalProject).getDeletedAt() != null) {
-            throw new ApiException(ApiErrorCode.INVALID_RESOURCE_STATE);
-        }
-        validateTarget(workspaceId, value);
+        validateTargets(workspaceId, entry.getProjectId(), value);
         entry.edit(value, actor, now());
         entities.flush();
         return readItem(workspaceId, kind, id);
@@ -107,7 +107,7 @@ public class FinancialEntryService {
     /** 현재 금액과 귀속 이력을 보존하고 유효한 항목만 무효화한다. */
     @Transactional
     public Entry markVoided(long userId, long workspaceId, Kind kind, long id, long version) {
-        long actor = members.requireFinanceManagerForWrite(userId, workspaceId);
+        long actor = lockWriter(userId, workspaceId);
         FinancialEntry entry = forWrite(workspaceId, kind, id, version);
         entry.markVoided(actor, now());
         entities.flush();
@@ -129,8 +129,22 @@ public class FinancialEntryService {
         return entry;
     }
 
-    private void validateTarget(long workspaceId, FinancialEntryValues value) {
-        switch (value.scopeType()) {
+    private long lockWriter(long userId, long workspaceId) {
+        long actor = members.requireFinanceManagerForWrite(userId, workspaceId);
+        // 그룹 변경과 같이 제작팀 FK 행을 하위 귀속 행보다 먼저 잠근다.
+        boolean exists = !entities.createQuery("""
+                SELECT w.workspaceId FROM Workspace w WHERE w.workspaceId = :workspaceId AND w.isDeleted = false
+                """, Long.class).setParameter("workspaceId", workspaceId).setLockMode(LockModeType.PESSIMISTIC_READ)
+                .getResultList().isEmpty();
+        if (!exists) {
+            throw new ApiException(ApiErrorCode.FORBIDDEN_WORKSPACE_ACCESS);
+        }
+        return actor;
+    }
+
+    private void validateTargets(long workspaceId, Long originalProjectId, FinancialEntryValues value) {
+        // 프로젝트 연결 변경과 같은 순서로 그룹·채널을 먼저 잠그고, 프로젝트는 ID 순으로 처리한다.
+        boolean targetExists = switch (value.scopeType()) {
             case "CHANNEL" -> lockTarget("""
                     SELECT c.channelId FROM Channel c WHERE c.workspaceId = :workspaceId AND c.channelId = :id
                     """, workspaceId, value.channelId());
@@ -138,20 +152,26 @@ public class FinancialEntryService {
                     SELECT g.projectGroupId FROM ProjectGroup g
                      WHERE g.workspaceId = :workspaceId AND g.projectGroupId = :id
                     """, workspaceId, value.projectGroupId());
-            case "PROJECT" -> {
-                if (lockProject(workspaceId, value.projectId()).getDeletedAt() != null) {
-                    throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
-                }
-            }
-            default -> { }
+            default -> true;
+        };
+        Long targetProjectId = value.projectId();
+        Map<Long, VideoProject> projects = new HashMap<>();
+        Stream.of(originalProjectId, targetProjectId).filter(Objects::nonNull).distinct().sorted()
+                .forEach(id -> projects.put(id, lockProject(workspaceId, id)));
+        VideoProject original = projects.get(originalProjectId);
+        if (original != null && original.getDeletedAt() != null) {
+            throw new ApiException(ApiErrorCode.INVALID_RESOURCE_STATE);
+        }
+        VideoProject target = projects.get(targetProjectId);
+        if (!targetExists || (originalProjectId != null && original == null)
+                || (targetProjectId != null && (target == null || target.getDeletedAt() != null))) {
+            throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
         }
     }
 
-    private void lockTarget(String jpql, long workspaceId, long id) {
-        if (entities.createQuery(jpql, Long.class).setParameter("workspaceId", workspaceId).setParameter("id", id)
-                .setLockMode(LockModeType.PESSIMISTIC_READ).getResultList().isEmpty()) {
-            throw new ApiException(ApiErrorCode.INVALID_INPUT_VALUE);
-        }
+    private boolean lockTarget(String jpql, long workspaceId, long id) {
+        return !entities.createQuery(jpql, Long.class).setParameter("workspaceId", workspaceId).setParameter("id", id)
+                .setLockMode(LockModeType.PESSIMISTIC_READ).getResultList().isEmpty();
     }
 
     private VideoProject lockProject(long workspaceId, long id) {
@@ -159,7 +179,7 @@ public class FinancialEntryService {
                 SELECT p FROM VideoProject p WHERE p.workspaceId = :workspaceId AND p.projectId = :id
                 """, VideoProject.class).setParameter("workspaceId", workspaceId).setParameter("id", id)
                 .setLockMode(LockModeType.PESSIMISTIC_READ).getResultList().stream().findFirst()
-                .orElseThrow(() -> new ApiException(ApiErrorCode.INVALID_INPUT_VALUE));
+                .orElse(null);
     }
 
     private Entry readItem(long workspaceId, Kind kind, long id) {

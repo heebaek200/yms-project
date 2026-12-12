@@ -2,9 +2,11 @@ package com.yms.auth.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -15,15 +17,21 @@ import static org.mockito.Mockito.when;
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
 import com.yms.auth.service.SignupMailService.ReservedMail;
+import com.yms.integration.google.GoogleIdentity;
 import com.yms.integration.mail.MailGateway;
 import com.yms.user.service.UserLookupService;
 import java.net.InetAddress;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Queue;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 
 class SignupMailServiceTest {
 
@@ -36,9 +44,15 @@ class SignupMailServiceTest {
     private final UserLookupService users = mock(UserLookupService.class);
     private final MailGateway mail = mock(MailGateway.class);
     private final ApplicationEventPublisher events = mock(ApplicationEventPublisher.class);
+    private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final Queue<Runnable> mailbox = new ArrayDeque<>();
     private final SignupMailService service = new SignupMailService(limits, tokens, mock(GoogleSignupCookie.class),
-            mock(SessionService.class), users, mail, events, mailbox::add, ORIGIN, Clock.systemUTC());
+            mock(SessionService.class), users, mail, events, mailbox::add, ORIGIN, Clock.systemUTC(), transactions);
+
+    @BeforeEach
+    void openTokenTransaction() {
+        when(transactions.getTransaction(any())).thenAnswer(invocation -> new SimpleTransactionStatus());
+    }
 
     @Test
     void bothAddressesHaveTheSameAdmissionPathBeforePrivateMailDispatch() {
@@ -60,11 +74,38 @@ class SignupMailServiceTest {
 
         mailbox.remove().run();
         mailbox.remove().run();
-        verify(users).existsByEmail(REGISTERED);
-        verify(users).existsByEmail(NEW_ADDRESS);
-        verify(tokens).issueEmail(NEW_ADDRESS);
-        verify(mail).deliver(eq(NEW_ADDRESS), eq("YMS 가입 이메일 확인"), contains(ORIGIN + "/signup/confirm#token=test-link-token"));
+        InOrder delivery = inOrder(transactions, limits, users, tokens, mail);
+        delivery.verify(transactions).getTransaction(any());
+        delivery.verify(limits).lockSignupAddress(REGISTERED);
+        delivery.verify(users).existsByEmail(REGISTERED);
+        delivery.verify(transactions).commit(any());
+        delivery.verify(transactions).getTransaction(any());
+        delivery.verify(limits).lockSignupAddress(NEW_ADDRESS);
+        delivery.verify(users).existsByEmail(NEW_ADDRESS);
+        delivery.verify(tokens).issueEmail(NEW_ADDRESS);
+        delivery.verify(transactions).commit(any());
+        delivery.verify(mail).deliver(eq(NEW_ADDRESS), eq("YMS 가입 이메일 확인"),
+                contains(ORIGIN + "/signup/confirm#token=test-link-token"));
         verifyNoMoreInteractions(tokens, mail);
+    }
+
+    @Test
+    void googleMailSharesTheAddressLockAndCommitsItsTokenBeforeSmtp() {
+        GoogleIdentity google = new GoogleIdentity("https://accounts.google.com", "subject", NEW_ADDRESS, "New", false);
+        Instant reserved = Instant.parse("2026-12-12T07:00:00Z");
+        when(tokens.issueGoogle(google, "cookie", "revision", reserved)).thenReturn("google-link-token");
+
+        service.afterCommit(new ReservedMail(NEW_ADDRESS, google, "cookie", "revision", reserved));
+        mailbox.remove().run();
+
+        InOrder delivery = inOrder(transactions, limits, users, tokens, mail);
+        delivery.verify(transactions).getTransaction(any());
+        delivery.verify(limits).lockSignupAddress(NEW_ADDRESS);
+        delivery.verify(users).existsByEmail(NEW_ADDRESS);
+        delivery.verify(tokens).issueGoogle(google, "cookie", "revision", reserved);
+        delivery.verify(transactions).commit(any());
+        delivery.verify(mail).deliver(eq(NEW_ADDRESS), eq("YMS 가입 이메일 확인"),
+                contains(ORIGIN + "/signup/google/confirm#token=google-link-token"));
     }
 
     @Test
@@ -81,6 +122,7 @@ class SignupMailServiceTest {
         assertThatCode(mailbox.remove()::run).doesNotThrowAnyException();
         assertThat(mailbox).isEmpty();
         verify(limits).reserveSignupMail(NEW_ADDRESS, SOURCE);
+        verify(limits).lockSignupAddress(NEW_ADDRESS);
         verify(tokens).issueEmail(NEW_ADDRESS);
         verify(mail).deliver(eq(NEW_ADDRESS), eq("YMS 가입 이메일 확인"), contains("test-link-token"));
         verifyNoMoreInteractions(limits, tokens, mail);
