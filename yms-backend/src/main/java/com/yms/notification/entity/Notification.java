@@ -92,6 +92,27 @@ public class Notification {
     protected Notification() {
     }
 
+    private Notification(long userId, Long workspaceId, String notificationType, Long actorUserId, Long projectId,
+            Long projectTaskId, Long settlementId, Long workspaceInvitationId, String messageSummary, Instant createdAt) {
+        this.userId = userId;
+        this.workspaceId = workspaceId;
+        this.notificationType = notificationType;
+        this.actorUserId = actorUserId;
+        this.projectId = projectId;
+        this.projectTaskId = projectTaskId;
+        this.settlementId = settlementId;
+        this.workspaceInvitationId = workspaceInvitationId;
+        this.messageSummary = messageSummary;
+        this.createdAt = createdAt;
+    }
+
+    /** 기존 사용자에게 발송한 제작팀 초대의 알림을 만듭니다. */
+    public static Notification workspaceInvitation(long userId, long workspaceId, long invitationId,
+            long actorUserId, String message, Instant now) {
+        return new Notification(userId, workspaceId, "WORKSPACE_INVITATION", actorUserId, null, null, null,
+                invitationId, message, now);
+    }
+
     /**
      * 알림 ID 값을 반환합니다.
      *

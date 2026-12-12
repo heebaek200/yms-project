@@ -52,6 +52,12 @@ public class ProjectMember {
     protected ProjectMember() {
     }
 
+    /** 기존 담당자 및 참여 이력의 참조를 유지하고 참여 자격만 종료합니다. */
+    public void endParticipation(Instant now) {
+        isActive = false;
+        leftAt = now;
+    }
+
     /**
      * Project 참여자 ID 값을 반환합니다.
      *

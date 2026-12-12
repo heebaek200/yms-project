@@ -49,6 +49,27 @@ public class Workspace {
     protected Workspace() {
     }
 
+    /** 활성 제작팀을 처음 개설합니다. */
+    public Workspace(String name, String description, long actorUserId, Instant now) {
+        this.name = name;
+        this.description = description;
+        createdBy = actorUserId;
+        createdAt = now;
+    }
+
+    /** 제출한 이름과 설명만 변경하고 수정자를 기록합니다. */
+    public void edit(String nextName, boolean descriptionProvided, String nextDescription, long actorUserId,
+            Instant now) {
+        if (nextName != null) {
+            name = nextName;
+        }
+        if (descriptionProvided) {
+            description = nextDescription;
+        }
+        updatedBy = actorUserId;
+        updatedAt = now;
+    }
+
     /**
      * Workspace ID 값을 반환합니다.
      *

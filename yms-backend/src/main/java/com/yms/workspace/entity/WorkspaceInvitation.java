@@ -10,6 +10,7 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.time.Duration;
 import java.time.Instant;
 
 /** 제작팀의 이메일 초대입니다. */
@@ -60,6 +61,35 @@ public class WorkspaceInvitation {
 
     /** JPA가 저장된 상태를 복원할 때 사용합니다. */
     protected WorkspaceInvitation() {
+    }
+
+    /** 최신 권한과 초대 한도를 확인한 뒤 7일 동안 유효한 대기 초대를 생성합니다. */
+    public WorkspaceInvitation(long workspaceId, String email, Long invitedUserId, long invitedByMemberId, Instant now) {
+        this.workspaceId = workspaceId;
+        this.email = email;
+        this.invitedUserId = invitedUserId;
+        this.invitedByMemberId = invitedByMemberId;
+        this.sentAt = now;
+        this.expiresAt = now.plus(Duration.ofDays(7));
+        this.status = "PENDING";
+    }
+
+    /** 수락한 계정을 초대에 연결하고 수락 결과를 보존합니다. */
+    public void accept(long userId, Instant now) {
+        this.invitedUserId = userId;
+        this.status = "ACCEPTED";
+        this.respondedAt = now;
+    }
+
+    /** 유효한 대기 초대의 거절과 응답 시각을 기록합니다. */
+    public void reject(Instant now) {
+        this.status = "REJECTED";
+        this.respondedAt = now;
+    }
+
+    /** 관리자의 취소를 기록합니다. 수신자의 응답 시각은 변경하지 않습니다. */
+    public void cancel() {
+        this.status = "CANCELLED";
     }
 
     /**

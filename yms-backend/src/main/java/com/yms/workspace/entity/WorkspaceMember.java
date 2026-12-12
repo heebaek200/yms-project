@@ -64,6 +64,43 @@ public class WorkspaceMember {
     protected WorkspaceMember() {
     }
 
+    /** 제작팀에 처음 참여하는 활성 멤버십을 작성합니다. */
+    public WorkspaceMember(long workspaceId, long userId, String workspaceRole, long actorUserId, Instant now) {
+        this.workspaceId = workspaceId;
+        this.userId = userId;
+        this.workspaceRole = workspaceRole;
+        status = "ACTIVE";
+        joinedAt = now;
+        createdBy = actorUserId;
+        createdAt = now;
+    }
+
+    /** 재초대 수락 시 기존 조직 이력을 유지하며 일반 멤버로 복귀합니다. */
+    public void restore(long actorUserId, Instant now) {
+        workspaceRole = "MEMBER";
+        status = "ACTIVE";
+        leftAt = null;
+        recordUpdate(actorUserId, now);
+    }
+
+    /** 활성 멤버의 조직 권한을 변경합니다. */
+    public void changeRole(String nextRole, long actorUserId, Instant now) {
+        workspaceRole = nextRole;
+        recordUpdate(actorUserId, now);
+    }
+
+    /** 본인 탈퇴와 관리자의 제외 상태를 구분하고 접근 종료 시각을 남깁니다. */
+    public void depart(boolean voluntary, long actorUserId, Instant now) {
+        status = voluntary ? "LEFT" : "REMOVED";
+        leftAt = now;
+        recordUpdate(actorUserId, now);
+    }
+
+    private void recordUpdate(long actorUserId, Instant now) {
+        updatedBy = actorUserId;
+        updatedAt = now;
+    }
+
     /**
      * Workspace 멤버 ID 값을 반환합니다.
      *

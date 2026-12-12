@@ -61,6 +61,21 @@ public class ProjectMemberHistory {
     protected ProjectMemberHistory() {
     }
 
+    /** 멤버의 제작팀 접근 종료에 따른 프로젝트 참여 종료 이력을 작성합니다. */
+    public static ProjectMemberHistory workspaceDeparture(ProjectMember member, long actorMemberId, Instant now) {
+        ProjectMemberHistory history = new ProjectMemberHistory();
+        history.projectMemberId = member.getProjectMemberId();
+        history.eventType = "LEFT";
+        history.fromPermissionLevel = member.getPermissionLevel();
+        history.toPermissionLevel = member.getPermissionLevel();
+        history.fromIsActive = true;
+        history.toIsActive = false;
+        history.changeSource = "WORKSPACE_MEMBERSHIP";
+        history.changedByMemberId = actorMemberId;
+        history.changedAt = now;
+        return history;
+    }
+
     /**
      * Project Member 이력 ID 값을 반환합니다.
      *
