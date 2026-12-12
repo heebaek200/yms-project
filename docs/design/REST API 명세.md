@@ -449,7 +449,7 @@ Query:
 | --- | --- | --- |
 | status | N | PENDING / ACCEPTED / REJECTED / CANCELLED / ALL, 기본 PENDING |
 
-`status=PENDING` 조회에서는 현재 시각을 기준으로 만료되지 않은 초대만 반환합니다.
+`status=PENDING`은 만료되지 않은 대기 초대만 반환합니다. `status=ALL`은 인증 사용자의 모든 수신 초대를 반환하며, 만료된 대기 초대에도 저장된 `status=PENDING`과 `expiresAt`을 제공합니다.
 결과는 `sentAt` 내림차순으로 정렬합니다.
 
 응답 예:
@@ -805,6 +805,8 @@ Query:
         "workspaceId": 1,
         "projectId": 12,
         "taskId": 111,
+        "settlementId": null,
+        "workspaceInvitationId": null,
         "projectTitle": "카메라 리뷰",
         "senderName": "김편집",
         "messageSummary": "종합 편집 작업이 검수 요청 상태로 변경되었습니다.",
@@ -816,12 +818,16 @@ Query:
 }
 ~~~
 
-알림 유형 예:
+각 알림은 `workspaceId`, `projectId`, `taskId`, `settlementId`, `workspaceInvitationId`를 모두 포함합니다. 대상 ID는 양의 정수 또는 null이며, 사용하지 않는 ID는 null로 반환합니다.
 
-- TASK_UPDATE
-- NEW_CHAT
-- WORKSPACE_INVITATION
-- SETTLEMENT_UPDATE — 응답에 대상 제작팀의 `workspaceId`와 해당 정산의 `settlementId`를 필수로 포함합니다. 읽음 요청에는 `notificationId`를 사용합니다.
+| notificationType | 유효 대상 ID |
+| --- | --- |
+| TASK_UPDATE | `workspaceId`, `projectId` 필수. `taskId`는 대상 작업이 있으면 포함하고 없으면 null |
+| NEW_CHAT | `workspaceId`, `projectId` 필수 |
+| WORKSPACE_INVITATION | `workspaceInvitationId` 필수. `workspaceId`는 null 허용 |
+| SETTLEMENT_UPDATE | `workspaceId`, `settlementId` 필수 |
+
+알림 선택, 대상 유효성 확인, 읽음 처리와 화면 이동 순서는 [화면 설계의 공통 알림 Drawer](./화면%20설계.md#공통-알림-drawer)를 따릅니다. 읽음 요청에는 `notificationId`를 사용합니다.
 
 ## 6.4. 알림 읽음 처리
 
@@ -854,12 +860,17 @@ CONNECT 단계에서 Access Token 인증이 필요합니다.
   "notificationType": "NEW_CHAT",
   "workspaceId": 1,
   "projectId": 12,
+  "taskId": null,
+  "settlementId": null,
+  "workspaceInvitationId": null,
   "projectTitle": "카메라 리뷰",
   "senderName": "김편집",
   "messageSummary": "초안 업로드했습니다.",
   "timestamp": "2026-09-21T08:45:10+09:00"
 }
 ~~~
+
+실시간 이벤트의 대상 ID는 6.3의 nullable 필드와 유형별 유효 대상 ID 계약을 동일하게 적용합니다.
 
 ---
 
@@ -1296,9 +1307,9 @@ GET /api/projects/{projectId}/tasks/{taskId}
 
 논리 삭제 여부와 관계없이 현재 Project에서 조회 가능한 Task 한 건을 반환합니다. 금액 필드와 변경 가능 액션은 9장의 공통 권한 규칙에 따라 마스킹합니다.
 
-대시보드·캘린더·알림에서 `taskId`로 진입하면 클라이언트는 먼저 단건 조회로 접근 가능 여부와 삭제 상태를 확인합니다. 활성 작업이면 `deletedState=ACTIVE`, 삭제된 작업이면 `deletedState=DELETED`와 `anchorTaskId`를 사용해 목록을 조회합니다. 삭제된 작업이면 접이식 영역을 자동으로 엽니다.
+대시보드·캘린더에서 `taskId`로 직접 진입하면 클라이언트는 먼저 단건 조회로 접근 가능 여부와 삭제 상태를 확인합니다. 활성 작업이면 `deletedState=ACTIVE`, 삭제된 작업이면 `deletedState=DELETED`와 `anchorTaskId`를 사용해 목록을 조회합니다. 삭제된 작업이면 접이식 영역을 자동으로 엽니다. 알림 선택의 사전 확인과 이동은 [화면 설계의 공통 알림 Drawer](./화면%20설계.md#공통-알림-drawer)를 따릅니다.
 
-Task가 존재하지 않거나 요청한 Project에 속하지 않거나 현재 사용자가 조회할 수 없으면 리소스 존재 여부를 구분하지 않고 `TASK_NOT_FOUND`를 반환합니다. 화면은 현재 작업 관리 화면을 유지하고 `요청한 작업을 확인할 수 없습니다.`라고 안내합니다.
+Task가 존재하지 않거나 요청한 Project에 속하지 않거나 현재 사용자가 조회할 수 없으면 리소스 존재 여부를 구분하지 않고 `TASK_NOT_FOUND`를 반환합니다. 작업 관리 화면에서 이 응답을 받으면 현재 화면에서 `요청한 작업을 확인할 수 없습니다.`라고 안내합니다.
 
 ## 9.2. Task 생성
 
@@ -2135,12 +2146,14 @@ CONFIRMED → PAID
 
 ## 13.7. 내 정산 조회
 
-두 API 모두 `workspaceId`가 필수입니다. 서버는 인증된 사용자의 해당 Workspace 내 ACTIVE MEMBER 자격을 확인하고 그 멤버에게 귀속된 정산만 조회합니다. 사용자·작업자 식별자는 요청으로 받지 않습니다. 인증·권한 실패는 공통 401·403 규칙을 따릅니다.
+두 API 모두 `workspaceId`를 필수 Query Parameter로 받습니다. 서버는 인증된 사용자의 해당 Workspace 내 ACTIVE MEMBER 자격을 확인하고 그 멤버에게 귀속된 정산만 조회합니다. 사용자·작업자 식별자는 요청으로 받지 않습니다. 인증·권한 실패는 공통 401·403 규칙을 따릅니다.
 
-| 메서드와 경로 | 추가 Query | 성공 응답의 `data` |
+`SETTLEMENT_UPDATE` 알림의 이동 전 조회에는 알림의 대상 `workspaceId`를 전달합니다. 확인과 전환 순서는 [화면 설계의 공통 알림 Drawer](./화면%20설계.md#공통-알림-drawer)를 따릅니다.
+
+| 메서드와 경로 | Query | 성공 응답의 `data` |
 | --- | --- | --- |
-| `GET /api/users/me/settlements` | `periodStart`, `periodEnd`, `status`, `page`, `size` (선택) | `items`, `totalCount`, `page`, `size`. 기간은 13.1의 겹침 기준을 적용하며 건수는 필터에 맞는 본인 정산만 셉니다. |
-| `GET /api/users/me/settlements/{settlementId}` | 없음 | 목록 필터·페이지와 독립적으로 조회한 본인 정산 한 건 |
+| `GET /api/users/me/settlements` | `workspaceId` (필수), `periodStart`, `periodEnd`, `status`, `page`, `size` (선택) | `items`, `totalCount`, `page`, `size`. 기간은 13.1의 겹침 기준을 적용하며 건수는 필터에 맞는 본인 정산만 셉니다. |
+| `GET /api/users/me/settlements/{settlementId}` | `workspaceId` (필수) | 목록 필터·페이지와 독립적으로 조회한 본인 정산 한 건 |
 
 - 목록 항목은 `settlementId`, `periodStart`, `periodEnd`, `status`(DRAFT / CONFIRMED / PAID), `taskCount`, `totalAmount`를 반환합니다.
 - 목록은 `periodEnd` 내림차순, 같은 종료일에는 `settlementId` 내림차순으로 정렬한 뒤 페이징합니다. `size`는 기본 20, 범위 1~100입니다. `page`는 기본 1이며 1부터 마지막 페이지까지로 보정합니다. 결과가 없으면 `page=1`, `items=[]`를 반환합니다.

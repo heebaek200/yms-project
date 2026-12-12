@@ -125,10 +125,10 @@ let mockNotifications: StoredNotification[] = [
         taskId: null,
         projectTitle: null,
         settlementId: null,
-        workspaceInvitationId: 71,
-        senderName: '최크리에이터',
+        workspaceInvitationId: 41,
+        senderName: '박관리자',
         messageSummary: '새 제작팀에 초대했습니다.',
-        timestamp: '2026-09-28T14:30:00+09:00',
+        timestamp: '2026-10-15T09:30:00+09:00',
         read: false
     },
     {

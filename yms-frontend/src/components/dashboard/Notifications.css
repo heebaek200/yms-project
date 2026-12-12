@@ -3,6 +3,50 @@
     gap: 10px;
 }
 
+.dashboard-notification-feed:focus {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 4px;
+}
+
+/* 공통 알림 선택의 진행·실패 상태를 목록과 가까운 위치에서 즉시 안내합니다. */
+.dashboard-notification-feed__feedback {
+    margin: 0;
+    padding: 10px 12px;
+
+    color: var(--color-text-muted);
+    font-size: 13px;
+
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-sm);
+}
+
+.dashboard-notification-feed__feedback--error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+
+    color: var(--color-primary);
+}
+
+.dashboard-notification-feed__feedback--error p {
+    margin: 0;
+}
+
+.dashboard-notification-feed__feedback--error button {
+    flex: 0 0 auto;
+    padding: 5px 8px;
+
+    color: var(--color-primary);
+    font-size: 12px;
+    font-weight: 700;
+
+    background: var(--color-background);
+    border: 1px solid currentcolor;
+    border-radius: 4px;
+}
+
 .dashboard-notification-feed__summary {
     margin: 0;
     color: var(--color-text-muted);

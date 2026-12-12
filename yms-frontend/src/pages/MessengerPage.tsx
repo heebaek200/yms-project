@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { getProjectMembers } from '../api/projects/projectMembers';
 import ChatConversation from '../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../chat/chatContext';
 import type { ChatSession } from '../chat/chatSession';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import './MessengerPage.css';
 
 type RoomPage = { ids: number[]; page: number; size: number; totalCount: number };
@@ -21,6 +22,7 @@ export default function MessengerPage() {
 
 /** URL은 선택한 방을, 현재 화면은 목록 검색과 페이지를 관리합니다. */
 function Messenger({ session }: { session: ChatSession }) {
+    const location = useLocation();
     const navigate = useNavigate();
     const [params] = useSearchParams();
     const rawSelection = params.get('projectId');
@@ -82,6 +84,9 @@ function Messenger({ session }: { session: ChatSession }) {
 
     const current = result?.query === query ? result : undefined;
     const page = current?.page;
+    const notificationFocusKey = shouldFocusNotificationTarget(location.state)
+        ? location.key
+        : undefined;
 
     return <section className="messenger-page" aria-labelledby="messenger-heading">
         <h1 id="messenger-heading" ref={listHeading} tabIndex={-1}>메신저</h1>
@@ -108,6 +113,7 @@ function Messenger({ session }: { session: ChatSession }) {
                 </nav>}
             </section>
             {projectId ? <ChatConversation key={projectId} session={session} projectId={projectId} mode="messenger"
+                notificationFocusKey={notificationFocusKey}
                 onClose={() => { void navigate('/messenger'); listHeading.current?.focus(); }}
                 members={<ChatMembers projectId={projectId} />} /> : <p className="messenger-placeholder">채팅방을 선택해 주세요</p>}
         </div>

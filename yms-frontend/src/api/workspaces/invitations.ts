@@ -1,6 +1,7 @@
 import type { AuthUser } from '../../types/auth';
 import type {
     WorkspaceInvitation,
+    WorkspaceInvitationStatus,
     WorkspaceSummary
 } from '../../types/workspace';
 import type {
@@ -16,6 +17,10 @@ import {
 
 export type WorkspaceInvitationListResponse =
     ApiSuccessResponse<WorkspaceInvitation[]>;
+
+export type WorkspaceInvitationListRequest = {
+    status?: WorkspaceInvitationStatus | 'ALL';
+};
 
 export type AcceptWorkspaceInvitationData = {
     invitationId: number;
@@ -60,23 +65,41 @@ function toWorkspaceSummary(
     };
 }
 
+/** PENDING 초대의 만료 시각을 저장 상태와 분리해 화면 파생 상태로 판정합니다. */
+export function isWorkspaceInvitationExpired(
+    invitation: Pick<WorkspaceInvitation, 'status' | 'expiresAt'>,
+    now = Date.now()
+): boolean {
+    if (invitation.status !== 'PENDING') return false;
+    if (invitation.expiresAt === null) return true;
+
+    const expiresAt = Date.parse(invitation.expiresAt);
+    return !Number.isFinite(expiresAt) || expiresAt <= now;
+}
+
 /**
- * 현재 로그인 사용자의 이메일로 도착한 유효한 PENDING 초대를 조회합니다.
- * 발송 관리 API와 같은 저장소를 사용해 취소·수락·거절 상태가 양쪽에 즉시 반영됩니다.
+ * 인증 사용자의 수신 초대를 상태별로 조회합니다.
+ * ALL은 만료된 PENDING을 포함하되 상태를 EXPIRED로 변환하지 않아 저장 계약을 유지합니다.
  */
-export async function getPendingWorkspaceInvitations(
-    userEmail: string
+export async function getWorkspaceInvitations(
+    userEmail: string,
+    request: WorkspaceInvitationListRequest = {}
 ): Promise<WorkspaceInvitationListResponse> {
     await new Promise(resolve => setTimeout(resolve, 250));
 
     const normalizedEmail = normalizeAccountEmail(userEmail);
+    const status = request.status ?? 'PENDING';
     const now = Date.now();
     const invitations = getMockWorkspaceInvitationStore()
         .filter(invitation => (
             normalizeAccountEmail(invitation.email) === normalizedEmail
         ))
-        .filter(invitation => invitation.status === 'PENDING')
-        .filter(invitation => Date.parse(invitation.expiresAt) > now)
+        .filter(invitation => {
+            if (status === 'ALL') return true;
+            if (invitation.status !== status) return false;
+            return status !== 'PENDING'
+                || !isWorkspaceInvitationExpired(invitation, now);
+        })
         .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt))
         .map(toWorkspaceInvitation);
 
@@ -84,6 +107,16 @@ export async function getPendingWorkspaceInvitations(
         success: true,
         data: invitations
     };
+}
+
+/**
+ * 현재 로그인 사용자의 이메일로 도착한 유효한 PENDING 초대를 조회합니다.
+ * 발송 관리 API와 같은 저장소를 사용해 취소·수락·거절 상태가 양쪽에 즉시 반영됩니다.
+ */
+export async function getPendingWorkspaceInvitations(
+    userEmail: string
+): Promise<WorkspaceInvitationListResponse> {
+    return getWorkspaceInvitations(userEmail, { status: 'PENDING' });
 }
 
 /**
@@ -127,7 +160,7 @@ function findActionableInvitation(
         };
     }
 
-    if (Date.parse(invitation.expiresAt) <= Date.now()) {
+    if (isWorkspaceInvitationExpired(invitation)) {
         return {
             success: false,
             errorCode: 'WORKSPACE_INVITATION_EXPIRED',

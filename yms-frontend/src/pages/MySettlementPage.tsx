@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router';
+import { useLocation, useSearchParams } from 'react-router';
 import { getMySettlement, listMySettlements, type MySettlementDetail, type MySettlementPageData } from '../api/settlements/mySettlements';
 import type { ApiResponse } from '../api/types';
 import FilterResetButton from '../components/common/FilterResetButton';
 import { SettlementItems, SettlementStatusBadge } from '../components/settlements/SettlementDetails';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import { readSettlementId, readSettlementQuery } from '../routes/settlementQuery';
 import { formatMoney } from '../utils/decimal';
 import './ProjectGroupPage.css';
@@ -24,9 +25,13 @@ export default function MySettlementPage() {
 
 /** 목록 필터와 상세 선택을 독립된 URL 상태로 복원합니다. */
 function MySettlements({ workspaceId }: { workspaceId: number }) {
+    const location = useLocation();
     const [params, setParams] = useSearchParams();
     const { status, periodStart, periodEnd, page } = readSettlementQuery(params);
     const selected = params.get('settlementId');
+    const notificationFocusKey = shouldFocusNotificationTarget(location.state)
+        ? location.key
+        : undefined;
     function update(key: string, value: string, resetPage = false) {
         setParams(current => {
             const next = new URLSearchParams(current);
@@ -55,7 +60,8 @@ function MySettlements({ workspaceId }: { workspaceId: number }) {
         </div>
         <MyList key={JSON.stringify([periodStart, periodEnd, status, page])} workspaceId={workspaceId} query={{ periodStart, periodEnd, status, page }}
             selectedId={readSettlementId(params, 'settlementId')} onSelect={id => update('settlementId', String(id))} onPage={n => update('page', String(n))} />
-        {selected !== null && <MyDetail key={selected} workspaceId={workspaceId} id={readSettlementId(params, 'settlementId')} close={() => update('settlementId', '')} />}
+        {selected !== null && <MyDetail key={selected} workspaceId={workspaceId} id={readSettlementId(params, 'settlementId')}
+            notificationFocusKey={notificationFocusKey} close={() => update('settlementId', '')} />}
     </section>;
 }
 
@@ -96,11 +102,20 @@ function MyList({ workspaceId, query, selectedId, onSelect, onPage }: {
 }
 
 /** 알림·직접 링크에서 진입한 정산의 상태와 작업별 금액을 표시합니다. */
-function MyDetail({ workspaceId, id, close }: { workspaceId: number; id?: number; close: () => void }) {
+function MyDetail({ workspaceId, id, notificationFocusKey, close }: {
+    workspaceId: number;
+    id?: number;
+    notificationFocusKey?: string;
+    close: () => void;
+}) {
     const [result, setResult] = useState<ApiResponse<MySettlementDetail>>();
     const [revision, retry] = useState(0);
     const heading = useRef<HTMLHeadingElement>(null);
     useEffect(() => { heading.current?.focus(); }, []);
+    // 같은 정산을 다시 연 알림은 상세 스냅샷을 다시 조회하지 않고 제목 포커스만 복원합니다.
+    useEffect(() => {
+        if (notificationFocusKey) heading.current?.focus();
+    }, [notificationFocusKey]);
     useEffect(() => {
         if (!id) return;
         let active = true;

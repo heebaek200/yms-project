@@ -235,6 +235,11 @@
     box-shadow: 0 0 0 3px rgba(238, 68, 83, 0.11);
 }
 
+.project-task-card:focus {
+    outline: 2px solid var(--color-primary, #ef444e);
+    outline-offset: 3px;
+}
+
 .project-task-card--deleted h2,
 .project-task-card--deleted .project-task-card__main > p {
     text-decoration: line-through;

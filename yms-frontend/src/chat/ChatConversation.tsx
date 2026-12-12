@@ -10,10 +10,11 @@ type Props = {
     onClose: () => void;
     mode?: 'panel' | 'messenger';
     members?: ReactNode;
+    notificationFocusKey?: string;
 };
 
 /** 프로젝트 상세와 통합 메신저에서 재사용하는 방 대화 UI입니다. */
-export default function ChatConversation({ session, projectId, onClose, mode = 'panel', members }: Props) {
+export default function ChatConversation({ session, projectId, onClose, mode = 'panel', members, notificationFocusKey }: Props) {
     const state = useChatRoom(session, projectId);
     const [draft, setDraft] = useState('');
     const composing = useRef(false);
@@ -28,6 +29,10 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
 
     useLayoutEffect(() => session.openRoom(projectId, mode === 'messenger'), [projectId, session, mode]);
     useEffect(() => { heading.current?.focus(); }, []);
+    // 같은 방을 가리키는 새 알림 이력은 대화를 재마운트하지 않고 제목 포커스만 복원합니다.
+    useEffect(() => {
+        if (notificationFocusKey) heading.current?.focus();
+    }, [notificationFocusKey]);
     useLayoutEffect(() => {
         if (!canSend) composing.current = false;
     }, [canSend]);

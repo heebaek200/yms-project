@@ -47,6 +47,20 @@ function AppHeader() {
         }
     ].filter(group => group.items.length > 0);
 
+    /** 알림 이동 성공이나 다른 Header 조작에서는 새 목적지의 포커스를 보존하며 Drawer만 닫습니다. */
+    const closeNotificationDrawerWithoutFocus = useCallback(() => {
+        setIsNotificationDrawerOpen(false);
+    }, []);
+
+    /** 닫기 조작으로 Drawer를 해제하면 DOM 제거 뒤 알림 버튼으로 포커스를 복원합니다. */
+    const handleNotificationDrawerDismiss = useCallback(() => {
+        setIsNotificationDrawerOpen(false);
+
+        window.requestAnimationFrame(() => {
+            notificationButtonRef.current?.focus();
+        });
+    }, []);
+
     /**
      * Route가 바뀌면 현재 활성 메뉴를 가로 내비게이션의 보이는 영역에 배치합니다.
      * 모바일에서 메뉴 순서와 직접 선택 방식을 유지하면서도 현재 위치를 놓치지 않게 합니다.
@@ -68,22 +82,27 @@ function AppHeader() {
         });
     }, [location.pathname]);
 
-    /**
-     * Drawer의 닫기 버튼, 배경 또는 Escape 입력으로 알림 창을 닫습니다.
-     * Drawer가 DOM에서 제거된 다음 Header 알림 버튼으로 포커스를 복원합니다.
-     * 사용자가 알림 버튼이나 사용자 메뉴를 직접 누른 경우에는 기존 포커스를 유지합니다.
-     */
-    const handleNotificationDrawerClose = useCallback(() => {
-        setIsNotificationDrawerOpen(false);
-
-        window.requestAnimationFrame(() => {
-            notificationButtonRef.current?.focus();
-        });
-    }, []);
+    /** Route 또는 현재 제작팀이 바뀌면 열린 Header UI를 목적지 포커스를 빼앗지 않고 정리합니다. */
+    useEffect(() => {
+        closeNotificationDrawerWithoutFocus();
+        setIsUserMenuOpen(false);
+    }, [closeNotificationDrawerWithoutFocus, currentWorkspace?.workspaceId, location.key]);
 
     return (
         <>
-            <header className="app-header">
+            <header
+                className="app-header"
+                onClickCapture={event => {
+                    const control = event.target instanceof Element
+                        ? event.target.closest('a, button')
+                        : null;
+                    if (isNotificationDrawerOpen
+                        && control
+                        && control !== notificationButtonRef.current) {
+                        closeNotificationDrawerWithoutFocus();
+                    }
+                }}
+            >
                 <div className="app-header__inner">
 
                 <NavLink
@@ -227,7 +246,8 @@ function AppHeader() {
             {/* Header의 backdrop-filter가 fixed Drawer의 기준 영역을 제한하지 않도록 형제로 렌더링합니다. */}
             {isNotificationDrawerOpen && (
                 <NotificationDrawer
-                    onClose={handleNotificationDrawerClose}
+                    onDismiss={handleNotificationDrawerDismiss}
+                    onNavigationSuccess={closeNotificationDrawerWithoutFocus}
                 />
             )}
         </>

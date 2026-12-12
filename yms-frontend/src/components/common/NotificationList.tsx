@@ -9,6 +9,7 @@ type NotificationListProps = {
     notifications: NotificationItem[];
     isLoading?: boolean;
     updatingNotificationIds?: ReadonlySet<number>;
+    pendingNotificationId?: number | null;
     isReadingAll?: boolean;
     errorMessage?: string | null;
     emptyMessage?: string;
@@ -73,6 +74,7 @@ function NotificationList({
     notifications,
     isLoading = false,
     updatingNotificationIds = EMPTY_UPDATING_NOTIFICATION_IDS,
+    pendingNotificationId = null,
     isReadingAll = false,
     errorMessage = null,
     emptyMessage = '표시할 알림이 없습니다.',
@@ -100,6 +102,7 @@ function NotificationList({
             {notifications.map(notification => {
                 const presentation =
                     NOTIFICATION_PRESENTATION[notification.notificationType];
+                const isPending = pendingNotificationId === notification.notificationId;
 
                 return (
                     <li
@@ -114,10 +117,15 @@ function NotificationList({
                             className="notification-list__button"
                             disabled={
                                 isReadingAll
+                                || isPending
                                 || updatingNotificationIds.has(notification.notificationId)
                             }
-                            onClick={() => onNotificationSelect(notification)}
-                            aria-label={`${presentation.label}: ${notification.messageSummary}`}
+                            onClick={() => {
+                                void onNotificationSelect(notification);
+                            }}
+                            aria-busy={isPending || undefined}
+                            aria-label={`${presentation.label}: ${notification.messageSummary}${isPending ? ', 처리 중' : ''}`}
+                            data-notification-id={notification.notificationId}
                         >
                             <span
                                 className={`notification-list__icon notification-list__icon--${notification.notificationType.toLowerCase()}`}

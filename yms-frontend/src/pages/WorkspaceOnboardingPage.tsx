@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
 
 import {
     createWorkspace,
@@ -54,6 +54,13 @@ const EMPTY_CREATE_FIELD_ERRORS: CreateFieldErrors = {
     description: ''
 };
 
+/** URL의 초대 ID를 양의 정수로만 해석합니다. */
+function readPositiveId(value: string | null): number | null {
+    if (!value || !/^\d+$/.test(value)) return null;
+    const id = Number(value);
+    return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
 /**
  * SCR-03에서 참여 Workspace 선택, 새 Workspace 생성과 수신 초대 처리를 제공합니다.
  * WorkspaceContext 목록과 선택 상태를 갱신하고 명시적 입장 또는 생성 후 Dashboard로 이동합니다.
@@ -61,6 +68,7 @@ const EMPTY_CREATE_FIELD_ERRORS: CreateFieldErrors = {
  */
 function WorkspaceOnboardingPage() {
     const navigate = useNavigate();
+    const [searchParams, setSearchParams] = useSearchParams();
     const { user } = useAuth();
     const {
         workspaces,
@@ -97,6 +105,19 @@ function WorkspaceOnboardingPage() {
     const [isLeaving, setIsLeaving] = useState(false);
     const [isOpeningDepartureProject, setIsOpeningDepartureProject] =
         useState(false);
+    const invitationQuery = searchParams.get('invitationId');
+    const invitationTargetId = readPositiveId(invitationQuery);
+
+    /** 처리되었거나 유효하지 않은 초대 목적지만 현재 이력 항목에서 제거합니다. */
+    const clearInvitationTarget = useCallback((message?: string) => {
+        if (message) {
+            setFeedback(current => current ?? { type: 'warning', message });
+        }
+        if (!searchParams.has('invitationId')) return;
+        const next = new URLSearchParams(searchParams);
+        next.delete('invitationId');
+        setSearchParams(next, { replace: true });
+    }, [searchParams, setSearchParams]);
 
     /**
      * 현재 사용자에게 도착한 유효한 PENDING 초대를 다시 조회합니다.
@@ -124,6 +145,36 @@ function WorkspaceOnboardingPage() {
             setIsInvitationLoading(false);
         }
     }, [user]);
+
+    /** 유효한 알림 목적지 카드를 화면에 맞추고 키보드 포커스를 전달합니다. */
+    useEffect(() => {
+        if (invitationQuery === null) return;
+        if (invitationTargetId === null) {
+            clearInvitationTarget('요청한 초대를 확인할 수 없습니다.');
+            return;
+        }
+        if (isInvitationLoading || invitationLoadError) return;
+        if (!invitations.some(invitation => invitation.invitationId === invitationTargetId)) {
+            clearInvitationTarget('요청한 초대를 확인할 수 없습니다.');
+            return;
+        }
+
+        const frame = window.requestAnimationFrame(() => {
+            const target = document.getElementById(
+                `workspace-invitation-${invitationTargetId}`
+            );
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        });
+        return () => window.cancelAnimationFrame(frame);
+    }, [
+        clearInvitationTarget,
+        invitationLoadError,
+        invitationQuery,
+        invitationTargetId,
+        invitations,
+        isInvitationLoading
+    ]);
 
     useEffect(() => {
         void loadInvitations();
@@ -386,6 +437,7 @@ function WorkspaceOnboardingPage() {
                 return;
             }
 
+            if (invitationTargetId === invitationId) clearInvitationTarget();
             setInvitations(currentInvitations => currentInvitations.filter(
                 invitation => invitation.invitationId !== invitationId
             ));
@@ -427,6 +479,7 @@ function WorkspaceOnboardingPage() {
                 return;
             }
 
+            if (invitationTargetId === invitationId) clearInvitationTarget();
             setInvitations(currentInvitations => currentInvitations.filter(
                 invitation => invitation.invitationId !== invitationId
             ));
