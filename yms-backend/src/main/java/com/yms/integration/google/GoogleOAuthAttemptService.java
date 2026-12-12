@@ -44,8 +44,18 @@ public class GoogleOAuthAttemptService {
         return start(null, userId, Objects.requireNonNull(sessionContext));
     }
 
-    /** Consumes the callback state once, returning a link result or staging the verified identity for login. */
-    public CallbackResult acceptCallback(String browserCookie, String state, String code, String error) {
+    /**
+     * Consumes one callback state and stages the login identity only when the account can proceed.
+     *
+     * @param browserCookie private OAuth attempt cookie
+     * @param state provider redirect state
+     * @param code authorization code on success
+     * @param error provider error on failure
+     * @param classifyLogin account disposition for a verified anonymous login result
+     * @return the link, login or failure outcome for a browser redirect
+     */
+    public CallbackResult acceptCallback(String browserCookie, String state, String code, String error,
+            Function<GoogleIdentity, LoginDisposition> classifyLogin) {
         Attempt attempt = find(browserCookie);
         if (state == null || state.isBlank() || (code == null) == (error == null)
                 || (code != null && code.isBlank()) || (error != null && error.isBlank())) {
@@ -61,14 +71,27 @@ public class GoogleOAuthAttemptService {
         if (error != null) {
             return new Cancelled(attempt.linkedUserId != null, "access_denied".equals(error));
         }
-        GoogleIdentity identity = oidc.authenticate(attempt.request, code, state);
+        GoogleIdentity identity;
+        try {
+            identity = oidc.authenticate(attempt.request, code, state);
+        } catch (ApiException failure) {
+            return new Cancelled(attempt.linkedUserId != null, false);
+        }
         synchronized (attempt) {
-            requireLive(attempt);
+            if (!attempt.expiresAt.isAfter(clock.instant())) {
+                return new Cancelled(attempt.linkedUserId != null, false);
+            }
             if (attempt.linkedUserId != null) {
                 return new LinkReady(attempt.linkedUserId, attempt.linkSessionContext, identity);
             }
-            attempt.identity = identity;
-            return new LoginReady();
+            return switch (classifyLogin.apply(identity)) {
+                case COMPLETE -> {
+                    attempt.identity = identity;
+                    yield new LoginReady();
+                }
+                case LINK_REQUIRED -> new LinkRequired();
+                case INVALID -> new Cancelled(false, false);
+            };
         }
     }
 
@@ -149,11 +172,22 @@ public class GoogleOAuthAttemptService {
     }
 
     /** Outcome of the provider redirect without issuing an application session cookie. */
-    public sealed interface CallbackResult permits LoginReady, LinkReady, Cancelled {
+    public sealed interface CallbackResult permits LoginReady, LinkRequired, LinkReady, Cancelled {
+    }
+
+    /** Determines whether a verified anonymous callback can proceed to completion. */
+    public enum LoginDisposition {
+        COMPLETE,
+        LINK_REQUIRED,
+        INVALID
     }
 
     /** Indicates the browser can request completion in the current tab. */
     public record LoginReady() implements CallbackResult {
+    }
+
+    /** Directs a user who owns an existing account to authenticate and link it instead. */
+    public record LinkRequired() implements CallbackResult {
     }
 
     /** Carries the original linking context to be revalidated in the domain write transaction. */

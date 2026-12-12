@@ -13,6 +13,7 @@ import com.yms._core.security.YmsPrincipal;
 import com.yms.auth.entity.AuthAccessToken;
 import com.yms.auth.entity.AuthSession;
 import com.yms.auth.entity.AuthSessionIssuance;
+import com.yms.user.service.UserCredentialsService;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import org.springframework.context.ApplicationEventPublisher;
@@ -35,14 +36,16 @@ public class SessionService {
     private final Clock clock;
     private final SessionIssuanceService issuances;
     private final ApplicationEventPublisher events;
+    private final UserCredentialsService credentials;
 
     /** 세션과 발급 시도 저장소를 동일한 DB 트랜잭션에서 사용한다. */
     public SessionService(EntityManager entityManager, Clock clock, SessionIssuanceService issuances,
-            ApplicationEventPublisher events) {
+            ApplicationEventPublisher events, UserCredentialsService credentials) {
         this.entityManager = entityManager;
         this.clock = clock;
         this.issuances = issuances;
         this.events = events;
+        this.credentials = credentials;
     }
 
     /** 가입 등 상위 작업의 시작에서 발급 시도를 잠근 상태로 유지한다. */
@@ -63,6 +66,53 @@ public class SessionService {
     }
 
     /**
+     * 유효한 브라우저 세션이 있는 경우 비로그인 Google 인증 요청을 거부합니다.
+     *
+     * @param cookie 요청에 포함된 서버 세션 쿠키
+     * @throws ApiException 활성 세션이 있을 때
+     */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public void requireAnonymous(String cookie) {
+        if (observeActiveSessionId(cookie) != null) {
+            throw new ApiException(ApiErrorCode.AUTH_SESSION_CHANGED);
+        }
+    }
+
+    /**
+     * Google 연결 시도의 시작 시점에 쿠키와 이메일 로그인 Bearer의 동일 세션을 확인합니다.
+     *
+     * @param cookie 요청에 포함된 서버 세션 쿠키
+     * @param principal 액세스 토큰으로 인증한 사용자
+     * @return 콜백에 바인딩할 세션 구분값
+     */
+    @Transactional(readOnly = true, isolation = Isolation.READ_COMMITTED)
+    public String emailLinkContext(String cookie, YmsPrincipal principal) {
+        AuthSession session = findByCookie(cookie, LockModeType.NONE);
+        if (principal == null || !activeEmailSession(session, principal.userId())
+                || session.getAuthSessionId() != principal.sessionId()) {
+            throw new ApiException(ApiErrorCode.UNAUTHORIZED_SESSION);
+        }
+        return OpaqueTokens.encode(session.getSessionContext());
+    }
+
+    /**
+     * 원래 사용자의 이메일 로그인 세션을 잠가 Google 연결 커밋까지 교체 및 로그아웃을 직렬화합니다.
+     *
+     * @param cookie 콜백의 서버 세션 쿠키
+     * @param userId 연결을 시작한 사용자 ID
+     * @param context 연결을 시작한 세션의 구분값
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireEmailLinkSession(String cookie, long userId, String context) {
+        AuthSession session = findByCookie(cookie, LockModeType.PESSIMISTIC_WRITE);
+        byte[] expected = OpaqueTokens.decodeOrNull(context, CONTEXT_BYTES);
+        if (!activeEmailSession(session, userId) || expected == null
+                || !MessageDigest.isEqual(session.getSessionContext(), expected)) {
+            throw new ApiException(ApiErrorCode.UNAUTHORIZED_SESSION);
+        }
+    }
+
+    /**
      * 자격 검증이 끝난 사용자에게 기존 세션 교체와 새 세션 발급을 하나의 변경으로 적용한다.
      *
      * @param issuanceToken 준비 단계가 반환한 발급 시도 토큰
@@ -80,6 +130,8 @@ public class SessionService {
         }
         AuthSessionIssuance issuance = issuances.lockOpen(issuanceToken);
         if (priorId != null) {
+            // 새 세션 INSERT의 사용자 FK 잠금을 앞당겨 정책 동의·Google 연결과 같은 순서를 지킨다.
+            credentials.lockForSessionIssue(userId);
             AuthSession prior = lockSession(priorId);
             if (!active(prior, clock.instant())) {
                 throw new ApiException(ApiErrorCode.AUTH_SESSION_CHANGED);
@@ -130,6 +182,21 @@ public class SessionService {
     public void requireMatchingCookie(String cookie, YmsPrincipal principal) {
         AuthSession session = findByCookie(cookie, LockModeType.NONE);
         if (!active(session, clock.instant()) || session.getAuthSessionId() != principal.sessionId()) {
+            throw new ApiException(ApiErrorCode.UNAUTHORIZED_SESSION);
+        }
+    }
+
+    /** 요청 트랜잭션에서 Bearer 토큰과 쿠키를 같은 세션 잠금으로 다시 확인한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void requireMatchingCookieForWrite(String cookie, YmsPrincipal principal) {
+        byte[] rawCookie = OpaqueTokens.decodeOrNull(cookie, TOKEN_BYTES);
+        if (rawCookie == null) {
+            throw new ApiException(ApiErrorCode.UNAUTHORIZED_SESSION);
+        }
+        AuthSession session = lockSession(principal.sessionId());
+        AuthAccessToken token = entityManager.find(AuthAccessToken.class, principal.accessTokenId());
+        if (session == null || session.getUserId() != principal.userId() || !activeToken(token, session, clock.instant())
+                || !MessageDigest.isEqual(OpaqueTokens.hash(rawCookie), session.getSessionTokenHash())) {
             throw new ApiException(ApiErrorCode.UNAUTHORIZED_SESSION);
         }
     }
@@ -245,6 +312,11 @@ public class SessionService {
         return session != null && session.getRevokedAt() == null
                 && now.isBefore(session.getCreatedAt().plus(SESSION_LIFETIME))
                 && now.isBefore(session.getLastActivityAt().plus(IDLE_LIFETIME));
+    }
+
+    private boolean activeEmailSession(AuthSession session, long userId) {
+        return active(session, clock.instant()) && session.getUserId() == userId
+                && "EMAIL_PASSWORD".equals(session.getAuthMethod());
     }
 
     private static byte[] requireContext(String context) {

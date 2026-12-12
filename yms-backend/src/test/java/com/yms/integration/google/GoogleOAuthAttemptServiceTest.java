@@ -1,5 +1,6 @@
 package com.yms.integration.google;
 
+import static com.yms.integration.google.GoogleOAuthAttemptService.LoginDisposition.COMPLETE;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -29,10 +30,12 @@ class GoogleOAuthAttemptServiceTest {
         GoogleOAuthAttemptService attempts = new GoogleOAuthAttemptService(provider, Clock.systemUTC());
         GoogleOAuthAttemptService.StartedAttempt started = attempts.startLogin(REVISION);
 
-        assertThat(attempts.acceptCallback(started.browserCookie(), request.getState(), null, "access_denied"))
+        assertThat(attempts.acceptCallback(started.browserCookie(), request.getState(), null, "access_denied",
+                identity -> COMPLETE))
                 .isEqualTo(new GoogleOAuthAttemptService.Cancelled(false, true));
         assertError(ApiErrorCode.INVALID_GOOGLE_RESULT,
-                () -> attempts.acceptCallback(started.browserCookie(), request.getState(), "code", null));
+                () -> attempts.acceptCallback(started.browserCookie(), request.getState(), "code", null,
+                        identity -> COMPLETE));
         org.mockito.Mockito.verify(provider).createRequest(anyString());
         verifyNoMoreInteractions(provider);
     }
@@ -47,8 +50,10 @@ class GoogleOAuthAttemptServiceTest {
         GoogleOAuthAttemptService.StartedAttempt started = attempts.startLogin(REVISION);
 
         assertError(ApiErrorCode.INVALID_GOOGLE_RESULT,
-                () -> attempts.acceptCallback(started.browserCookie(), "different", "code", null));
-        assertThat(attempts.acceptCallback(started.browserCookie(), request.getState(), "code", null))
+                () -> attempts.acceptCallback(started.browserCookie(), "different", "code", null,
+                        identity -> COMPLETE));
+        assertThat(attempts.acceptCallback(started.browserCookie(), request.getState(), "code", null,
+                identity -> COMPLETE))
                 .isEqualTo(new GoogleOAuthAttemptService.LoginReady());
         assertError(ApiErrorCode.AUTH_SESSION_CHANGED, () -> attempts.completeLogin(started.browserCookie(),
                 started.attemptId(), OpaqueTokens.encode(new byte[] {1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}),

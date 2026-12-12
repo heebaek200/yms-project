@@ -61,7 +61,7 @@ public class SignupTokenService {
     }
 
     /** Inspects the token for the rate-limited check without consuming it or locking the account. */
-    @Transactional(readOnly = true)
+    @Transactional(readOnly = true, noRollbackFor = ApiException.class)
     public Verification require(String token, BrowserProof google) {
         return inspect(token, google, false);
     }
