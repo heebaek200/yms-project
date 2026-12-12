@@ -28,6 +28,9 @@ public class TaskType {
     @Column(name = "name", nullable = false, length = 100)
     private String name;
 
+    @Column(name = "name_key", nullable = false, length = 100, insertable = false, updatable = false)
+    private String nameKey;
+
     @Column(name = "is_active", nullable = false)
     private boolean isActive;
 
@@ -76,6 +79,15 @@ public class TaskType {
      */
     public String getName() {
         return name;
+    }
+
+    /**
+     * DB가 생성한 제작팀 내 작업 종류명 중복 비교 키를 반환합니다.
+     *
+     * @return 표시명에서 양끝 공백과 영문 대소문자를 정규화한 값
+     */
+    public String getNameKey() {
+        return nameKey;
     }
 
     /**

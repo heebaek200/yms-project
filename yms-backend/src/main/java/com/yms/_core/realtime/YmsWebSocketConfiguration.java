@@ -16,6 +16,7 @@ import org.springframework.http.server.ServerHttpResponse;
 import org.springframework.messaging.simp.broker.SimpleBrokerMessageHandler;
 import org.springframework.messaging.simp.config.ChannelRegistration;
 import org.springframework.messaging.simp.config.MessageBrokerRegistry;
+import org.springframework.messaging.support.InterceptableChannel;
 import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.web.socket.WebSocketHandler;
@@ -57,11 +58,16 @@ public class YmsWebSocketConfiguration implements WebSocketMessageBrokerConfigur
         return scheduler;
     }
 
-    /** 브로커가 시작하기 전에 구독 완료 콜백이 있는 레지스트리를 연결한다. */
+    /** 브로커가 시작하기 전에 구독 레지스트리와 전송 권한 검사를 연결한다. */
     @Bean
-    public SmartInitializingSingleton ymsBrokerSubscriptions(SimpleBrokerMessageHandler broker,
+    public SmartInitializingSingleton ymsBrokerSetup(SimpleBrokerMessageHandler broker,
             YmsSubscriptionRegistry subscriptions) {
-        return () -> broker.setSubscriptionRegistry(subscriptions);
+        return () -> {
+            broker.setSubscriptionRegistry(subscriptions);
+            // 순서 보존 콜백이 먼저 등록되어야 권한 검사에서 버린 프레임도 전송 큐를 진행시킨다.
+            InterceptableChannel channel = (InterceptableChannel) broker.getClientOutboundChannel();
+            channel.addInterceptor(outbound);
+        };
     }
 
     /** 동일 출처의 네이티브 WebSocket과 STOMP 오류 프레임을 설정한다. */
@@ -86,12 +92,6 @@ public class YmsWebSocketConfiguration implements WebSocketMessageBrokerConfigur
     @Override
     public void configureClientInboundChannel(ChannelRegistration registration) {
         registration.interceptors(inbound);
-    }
-
-    /** 전송 직전에 사용자와 구독 범위를 다시 확인한다. */
-    @Override
-    public void configureClientOutboundChannel(ChannelRegistration registration) {
-        registration.interceptors(outbound);
     }
 
     /** 폐기된 세션의 연결을 즉시 찾을 수 있도록 웹소켓을 등록한다. */

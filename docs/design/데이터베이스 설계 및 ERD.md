@@ -691,6 +691,7 @@ Workspace별 확장 가능한 작업 종류입니다.
 | task_type_id | BIGINT | PK | 작업 종류 ID |
 | workspace_id | BIGINT | FK → workspaces | 소속 Workspace |
 | name | VARCHAR(100) | NOT NULL | 가편집, 종합 편집, 자막, 썸네일 등 |
+| name_key | VARCHAR(100) COLLATE utf8mb4_0900_bin | NOT NULL, VIRTUAL INVISIBLE 생성 컬럼 | 이름의 양끝 공백을 제거하고 영문 `A`–`Z`만 소문자로 바꾼 중복 비교 키 |
 | is_active | BOOLEAN | NOT NULL | 신규 작업에서 선택 가능 여부 |
 | created_by | BIGINT | NULL | 등록 사용자 |
 | created_at | DATETIME | NOT NULL | 등록 시각 |
@@ -699,8 +700,7 @@ Workspace별 확장 가능한 작업 종류입니다.
 
 제약:
 
-- `UNIQUE(workspace_id, name)`
-- 애플리케이션에서는 이름의 앞뒤 공백을 제거하고 영문 대소문자를 구분하지 않은 값으로 중복을 검증합니다.
+- `UNIQUE(workspace_id, name_key)`
 - 같은 이름의 비활성 작업 종류가 있으면 새 행을 생성하지 않고 기존 행의 재활성화를 안내합니다.
 - 기본 제공 작업 종류도 사용자 정의 작업 종류와 동일하게 이름 수정, 비활성화와 재활성화가 가능합니다.
 - `project_tasks`에서 참조하지 않는 작업 종류만 물리 삭제할 수 있습니다.
@@ -1090,7 +1090,7 @@ YouTubePublication별 마지막 성공 공개 지표와 마지막 동기화 시�
 - `user_roles(user_id, role_name)`
 - `workspace_members(workspace_id, user_id)`
 - `channels(workspace_id, youtube_channel_id)`
-- `task_types(workspace_id, name)`
+- `task_types(workspace_id, name_key)`
 - `project_video_contents(project_id, video_content_id)`
 - `youtube_publications(workspace_id, youtube_video_id)`
 - `youtube_publications(video_content_id, current_channel_id)`

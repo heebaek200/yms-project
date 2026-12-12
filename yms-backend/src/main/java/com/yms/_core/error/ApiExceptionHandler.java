@@ -7,6 +7,7 @@ import com.yms._core.response.ApiErrorResponse;
 import com.yms._core.response.ApiErrorResponse.FieldViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.validation.FieldError;
@@ -28,7 +29,7 @@ public class ApiExceptionHandler {
     /** 알려진 업무 오류와 선택적 Retry-After를 반환한다. */
     @ExceptionHandler(ApiException.class)
     public ResponseEntity<ApiErrorResponse> handleApiException(ApiException exception) {
-        ResponseEntity.BodyBuilder response = ResponseEntity.status(exception.code().status());
+        ResponseEntity.BodyBuilder response = jsonError(exception.code());
         Long retryAfter = exception.retryAfterSeconds();
         if (retryAfter != null) {
             response.header(HttpHeaders.RETRY_AFTER, retryAfter.toString());
@@ -43,7 +44,7 @@ public class ApiExceptionHandler {
                 .map(ApiExceptionHandler::fieldViolation)
                 .toList();
         ApiErrorCode code = ApiErrorCode.INVALID_INPUT_VALUE;
-        return ResponseEntity.badRequest().body(new ApiErrorResponse(false, code.name(), code.message(),
+        return jsonError(code).body(new ApiErrorResponse(false, code.name(), code.message(),
                 details.isEmpty() ? null : details));
     }
 
@@ -65,7 +66,7 @@ public class ApiExceptionHandler {
     @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
     public ResponseEntity<ApiErrorResponse> handleMethodNotSupported(HttpRequestMethodNotSupportedException exception) {
         ApiErrorCode code = ApiErrorCode.METHOD_NOT_ALLOWED;
-        return ResponseEntity.status(code.status()).headers(exception.getHeaders()).body(ApiErrorResponse.of(code));
+        return jsonError(code).headers(exception.getHeaders()).body(ApiErrorResponse.of(code));
     }
 
     /** 지원하지 않는 미디어 유형을 공통 오류로 반환한다. */
@@ -90,6 +91,11 @@ public class ApiExceptionHandler {
     }
 
     private static ResponseEntity<ApiErrorResponse> response(ApiErrorCode code) {
-        return ResponseEntity.status(code.status()).body(ApiErrorResponse.of(code));
+        return jsonError(code).body(ApiErrorResponse.of(code));
+    }
+
+    private static ResponseEntity.BodyBuilder jsonError(ApiErrorCode code) {
+        // API 오류는 클라이언트가 요청한 성공 응답 형식과 관계없이 공통 JSON 계약을 사용한다.
+        return ResponseEntity.status(code.status()).contentType(MediaType.APPLICATION_JSON);
     }
 }

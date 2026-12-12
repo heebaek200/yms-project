@@ -22,6 +22,7 @@ import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.messaging.simp.stomp.StompCommand;
 import org.springframework.messaging.simp.stomp.StompHeaderAccessor;
 import org.springframework.messaging.simp.user.DefaultUserDestinationResolver;
+import org.springframework.messaging.simp.user.SimpUserRegistry;
 import org.springframework.messaging.simp.user.UserDestinationResult;
 import org.springframework.messaging.support.ExecutorSubscribableChannel;
 import org.springframework.messaging.support.MessageBuilder;
@@ -96,6 +97,23 @@ class StompProtocolTest {
         assertThat(StompHeaderAccessor.wrap(error).getCommand()).isEqualTo(StompCommand.ERROR);
         assertThat(mapper.readTree(error.getPayload()).path("errorCode").stringValue())
                 .isEqualTo("POLICY_CONSENT_REQUIRED");
+    }
+
+    @Test
+    void forwardsTheImmutableBrokerDisconnectAndStillStripsClientMetadata() {
+        StompHeaderAccessor generated = StompHeaderAccessor.create(StompCommand.DISCONNECT);
+        generated.setSessionId(TAB);
+        Message<byte[]> disconnect = MessageBuilder.createMessage(new byte[0], generated.getMessageHeaders());
+        assertThat(generated.isMutable()).isFalse();
+        assertThat(inbound.preSend(disconnect, channel)).isSameAs(disconnect);
+
+        StompHeaderAccessor fromClient = StompHeaderAccessor.create(StompCommand.DISCONNECT);
+        fromClient.setNativeHeader("Authorization", "Bearer test-value");
+        fromClient.setNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION, CONTROL);
+        Message<byte[]> clientDisconnect = message(fromClient);
+        assertThat(inbound.preSend(clientDisconnect, channel)).isSameAs(clientDisconnect);
+        assertThat(fromClient.getNativeHeader("Authorization")).isNull();
+        assertThat(fromClient.getNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION)).isNull();
     }
 
     @Test
@@ -209,9 +227,10 @@ class StompProtocolTest {
         ExecutorSubscribableChannel brokerChannel = new ExecutorSubscribableChannel();
         brokerChannel.subscribe(output::add);
         StaticListableBeanFactory beans = new StaticListableBeanFactory(Map.of(
-                "template", new SimpMessagingTemplate(brokerChannel)));
+                "template", new SimpMessagingTemplate(brokerChannel), "users", userRegistry));
         StompReplies routing = new StompReplies(beans.getBeanProvider(SimpMessagingTemplate.class),
-                beans.getBeanProvider(MessageChannel.class), new YmsStompErrorHandler(mapper), mapper);
+                beans.getBeanProvider(MessageChannel.class), beans.getBeanProvider(SimpUserRegistry.class),
+                new YmsStompErrorHandler(mapper), mapper);
         routing.sendSubscriptionStatus(TAB, NOTIFICATION_ID, "/user/queue/notifications", null);
 
         assertThat(output).hasSize(1);

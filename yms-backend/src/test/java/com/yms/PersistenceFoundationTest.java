@@ -2,6 +2,7 @@ package com.yms;
 
 import com.yms.chat.entity.ChatRoomRead;
 import com.yms.task.entity.ProjectTask;
+import com.yms.task.entity.TaskType;
 import com.yms.user.entity.UserPolicyConsent;
 import com.yms.user.entity.UserPolicyConsentId;
 import jakarta.persistence.EntityManager;
@@ -96,6 +97,37 @@ class PersistenceFoundationTest {
     }
 
     @Test
+    @Sql("/db/fixtures/foundation.sql")
+    void comparesTaskTypeNamesByTrimmedEnglishCaseWithinEachWorkspace() {
+        jdbc.update("""
+                INSERT INTO workspaces (workspace_id, name, is_deleted, created_at)
+                VALUES (202, 'Other workspace', FALSE, CURRENT_TIMESTAMP)
+                """);
+        insertTaskType(702L, 201L, "Cafe", false);
+        insertTaskType(703L, 201L, "Caf\u00e9", true);
+        insertTaskType(704L, 201L, "Caf\u00c9", true);
+        insertTaskType(705L, 202L, "CAFE", true);
+
+        assertThat(jdbc.queryForList("""
+                SELECT name
+                  FROM task_types
+                 WHERE task_type_id BETWEEN 702 AND 705
+                 ORDER BY task_type_id
+                """, String.class)).containsExactly("Cafe", "Caf\u00e9", "Caf\u00c9", "CAFE");
+        TaskType existing = entities.createQuery("""
+                select taskType from TaskType taskType
+                where taskType.workspaceId = :workspaceId and taskType.nameKey = :nameKey
+                """, TaskType.class).setParameter("workspaceId", 201L).setParameter("nameKey", "cafe")
+                .getSingleResult();
+        assertThat(existing.getName()).isEqualTo("Cafe");
+        assertThat(existing.getNameKey()).isEqualTo("cafe");
+        assertThat(existing.isActive()).isFalse();
+        assertThatThrownBy(() -> insertTaskType(706L, 201L, "  CAFE  ", true))
+                .isInstanceOf(DataIntegrityViolationException.class)
+                .hasMessageContaining("uq_task_types_workspace_id_name_key");
+    }
+
+    @Test
     void runningLocalSeedAgainPreservesExistingData() {
         populateLocalSeed();
         jdbc.update("UPDATE video_projects SET title = 'Edited title' WHERE project_id = 910001");
@@ -144,6 +176,13 @@ class PersistenceFoundationTest {
         ResourceDatabasePopulator seed = new ResourceDatabasePopulator(new ClassPathResource("db/seed/local.sql"));
         seed.setSqlScriptEncoding("UTF-8");
         seed.execute(jdbc.getDataSource());
+    }
+
+    private void insertTaskType(long taskTypeId, long workspaceId, String name, boolean active) {
+        jdbc.update("""
+                INSERT INTO task_types (task_type_id, workspace_id, name, is_active, created_at)
+                VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+                """, taskTypeId, workspaceId, name, active);
     }
 
     private Integer count(String sql) {

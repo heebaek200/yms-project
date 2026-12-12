@@ -10,6 +10,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
@@ -18,6 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.yms._core.error.ApiErrorCode;
 import com.yms._core.error.ApiException;
+import com.yms._core.realtime.StompReplies;
 import com.yms._core.security.ResourceAccessGuard;
 import com.yms.auth.service.AuthRateLimitService;
 import com.yms.auth.service.AuthRateLimitService.AuthAttemptResult;
@@ -91,6 +93,9 @@ class MysqlFoundationTest {
 
     @Autowired
     private PlatformTransactionManager transactions;
+
+    @Autowired
+    private StompReplies replies;
 
     @LocalServerPort
     private int port;
@@ -308,6 +313,24 @@ class MysqlFoundationTest {
     }
 
     @Test
+    void returnsJsonForMissingRoutesAndKnownErrorsEvenWhenHtmlIsRequested() throws Exception {
+        jdbc.update("INSERT INTO users (user_id, email, name, created_at)"
+                + " VALUES (106, 'api-errors@example.test', 'API errors', CURRENT_TIMESTAMP)");
+        jdbc.update("INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)"
+                + " VALUES (106, 'test-v1', CURRENT_TIMESTAMP(3))");
+        SessionGrant session = issueFor(106L);
+
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpResponse<String> missing = getRequestingHtml(client, "/api/spear-no-such-route", session);
+            assertApiError(missing, ApiErrorCode.RESOURCE_NOT_FOUND);
+
+            HttpResponse<String> rejected = getRequestingHtml(client, "/api/spear-known-error", session);
+            assertApiError(rejected, ApiErrorCode.AUTH_RATE_LIMITED);
+            assertThat(rejected.headers().firstValue("Retry-After")).hasValue("17");
+        }
+    }
+
+    @Test
     void respondsWithTheCommon500EnvelopeForMvcAndFilterFailures() throws Exception {
         jdbc.update("INSERT INTO users (user_id, email, name, created_at)"
                 + " VALUES (104, 'error-probe@example.test', 'API probe', CURRENT_TIMESTAMP)");
@@ -316,17 +339,12 @@ class MysqlFoundationTest {
         SessionGrant session = issueFor(104L);
         try (HttpClient client = HttpClient.newHttpClient()) {
             for (String path : List.of("/api/spear-controller-failure", "/api/spear-filter-failure")) {
-                HttpRequest request = request(path).header("Authorization", "Bearer " + session.accessToken())
-                        .header("Accept", "text/html").build();
-                HttpResponse<String> failure = client.send(request, HttpResponse.BodyHandlers.ofString());
-                assertThat(failure.statusCode()).isEqualTo(500);
-                assertThat(failure.headers().firstValue("Content-Type").orElse("")).startsWith("application/json");
+                HttpResponse<String> failure = getRequestingHtml(client, path, session);
+                assertApiError(failure, ApiErrorCode.INTERNAL_SERVER_ERROR);
                 assertThat(failure.headers().firstValue("Set-Cookie")).isEmpty();
                 assertThat(failure.headers().firstValue("Content-Encoding")).isEmpty();
                 assertThat(failure.headers().firstValue("X-Content-Type-Options")).hasValue("nosniff");
-                assertThat(failure.body()).contains("\"success\":false", "\"errorCode\":\"INTERNAL_SERVER_ERROR\"",
-                                "\"errors\":null")
-                        .doesNotContain("probe implementation detail");
+                assertThat(failure.body()).doesNotContain("probe implementation detail");
             }
         }
     }
@@ -378,6 +396,91 @@ class MysqlFoundationTest {
         assertThat(output.getAll()).doesNotContain(withoutConsent.accessToken(), withConsent.accessToken());
     }
 
+    @Test
+    void workspaceFilteredStompFrameDoesNotBlockLaterNotificationsOnTheSameConnection() throws Exception {
+        jdbc.update("""
+                INSERT INTO users (user_id, email, name, created_at)
+                VALUES (107, 'stomp-order@example.test', 'STOMP order', CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO user_policy_consents (user_id, policy_version, accepted_at)
+                VALUES (107, 'test-v1', CURRENT_TIMESTAMP(3))
+                """);
+        jdbc.update("""
+                INSERT INTO workspaces (workspace_id, name, is_deleted, created_at)
+                VALUES (202, 'First STOMP workspace', FALSE, CURRENT_TIMESTAMP)
+                     , (203, 'Second STOMP workspace', FALSE, CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO workspace_members (
+                    workspace_member_id, workspace_id, user_id, workspace_role, status, joined_at, created_at
+                ) VALUES (303, 202, 107, 'OWNER', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                       , (304, 203, 107, 'OWNER', 'ACTIVE', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO channels (channel_id, workspace_id, name, integration_status, is_active, created_at)
+                VALUES (402, 202, 'STOMP test channel', 'MANUAL', TRUE, CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO video_projects (
+                    project_id, workspace_id, channel_id, owner_member_id, title, default_video_type, status
+                  , created_by_member_id, created_at, updated_at
+                ) VALUES (502, 202, 402, 303, 'STOMP test project', 'LONG', 'EDITING', 303
+                        , CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        jdbc.update("""
+                INSERT INTO project_members (
+                    project_member_id, project_id, workspace_member_id, permission_level, is_active, joined_at
+                ) VALUES (603, 502, 303, 'EDIT', TRUE, CURRENT_TIMESTAMP)
+                """);
+        SessionGrant session = issueFor(107L);
+        StompFrames firstFrames = new StompFrames();
+        StompFrames secondFrames = new StompFrames();
+
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            WebSocket firstTab = webSocket(client, firstFrames);
+            try {
+                WebSocket secondTab = webSocket(client, secondFrames);
+                try {
+                    connectRoomTab(firstTab, firstFrames, session, 202L);
+                    connectRoomTab(secondTab, secondFrames, session, 203L);
+                    String notificationId = "739d06bc-46aa-4018-92e5-d071167aadff";
+                    subscribe(secondTab, notificationId, "/user/queue/notifications");
+                    assertThat(secondFrames.next()).contains("READY", notificationId);
+
+                    long userId = session.userId();
+                    replies.sendToUser(userId, "/user/queue/chat-room-updates", Map.of(
+                            "type", "ROOM_UPDATED", "workspaceId", 202, "projectId", 502, "room", Map.of()));
+                    replies.sendToUser(userId, "/user/queue/notifications", Map.of("subject", "first-notice"));
+                    replies.sendToUser(userId, "/user/queue/notifications", Map.of("subject", "second-notice"));
+
+                    assertThat(firstFrames.next()).startsWith("MESSAGE").contains("ROOM_UPDATED");
+                    assertThat(secondFrames.next()).as("first notification after a filtered frame on the same tab")
+                            .startsWith("MESSAGE").contains(notificationId, "first-notice").doesNotContain("ROOM_UPDATED");
+                    assertThat(secondFrames.next()).startsWith("MESSAGE").contains(notificationId, "second-notice");
+                    assertThat(secondFrames.received).isEmpty();
+                } finally {
+                    secondTab.abort();
+                }
+            } finally {
+                firstTab.abort();
+            }
+        }
+    }
+
+    private static void connectRoomTab(WebSocket socket, StompFrames frames, SessionGrant session, long workspaceId)
+            throws Exception {
+        connect(socket, session);
+        assertThat(frames.next()).startsWith("CONNECTED");
+        String controlId = "739d06bc-46aa-4018-92e5-d071167aadfe";
+        subscribe(socket, controlId, "/user/queue/subscription-status");
+        assertThat(frames.next()).contains("READY", controlId);
+        String roomUpdatesId = "7d3569ea-af02-4546-b9b1-ada07183b468";
+        socket.sendText("SUBSCRIBE\nid:" + roomUpdatesId + "\ndestination:/user/queue/chat-room-updates\nworkspaceId:"
+                + workspaceId + "\n\n\0", true).get(5, TimeUnit.SECONDS);
+        assertThat(frames.next()).contains("READY", roomUpdatesId);
+    }
+
     private SessionGrant issueFor(long userId) {
         return sessions.issue(issuances.prepare(InetAddress.getLoopbackAddress()), sessions.captureReplacement(null),
                 userId, "EMAIL_PASSWORD");
@@ -391,6 +494,20 @@ class MysqlFoundationTest {
             throws Exception {
         HttpRequest request = request(path).header("Authorization", "Bearer " + session.accessToken()).build();
         return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private HttpResponse<String> getRequestingHtml(HttpClient client, String path, SessionGrant session)
+            throws Exception {
+        HttpRequest request = request(path).header("Authorization", "Bearer " + session.accessToken())
+                .header("Accept", "text/html").build();
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static void assertApiError(HttpResponse<String> response, ApiErrorCode code) {
+        assertThat(response.statusCode()).isEqualTo(code.status().value());
+        assertThat(response.headers().firstValue("Content-Type").orElse("")).startsWith("application/json");
+        assertThat(response.body()).contains("\"success\":false", "\"errorCode\":\"" + code.name() + "\"",
+                "\"errors\":null");
     }
 
     private HttpRequest.Builder request(String path) {
@@ -481,6 +598,11 @@ class MysqlFoundationTest {
         @GetMapping("/api/spear-probe")
         String probe() {
             return "working";
+        }
+
+        @GetMapping("/api/spear-known-error")
+        String knownError() {
+            throw new ApiException(ApiErrorCode.AUTH_RATE_LIMITED, Duration.ofSeconds(17));
         }
 
         @GetMapping("/api/spear-controller-failure")

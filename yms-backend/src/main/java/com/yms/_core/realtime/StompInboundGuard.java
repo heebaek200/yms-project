@@ -62,8 +62,10 @@ public class StompInboundGuard implements ChannelInterceptor {
         // 자격 증명을 처리 결과, 이벤트, 예외나 다운스트림 채널에 남기지 않는다.
         headers.toNativeHeaderMap().keySet().stream().filter(HttpHeaders.AUTHORIZATION::equalsIgnoreCase)
                 .forEach(headers::removeNativeHeader);
-        // 원본 목적지 표시는 클라이언트 입력이 아닌 사용자 목적지 해석기가 지정한다.
-        headers.removeNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION);
+        if (headers.getNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION) != null) {
+            // 클라이언트 입력만 제거하고 Spring이 내부에서 만든 불변 종료 프레임은 그대로 보낸다.
+            headers.removeNativeHeader(SimpMessageHeaderAccessor.ORIGINAL_DESTINATION);
+        }
         if (command == null || command == StompCommand.DISCONNECT) {
             return message;
         }
