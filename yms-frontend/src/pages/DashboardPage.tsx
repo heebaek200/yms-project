@@ -4,6 +4,7 @@ import ResourceNavigationLink from '../components/common/ResourceNavigationLink'
 import DashboardSummary from '../components/dashboard/Summary';
 import DashboardSchedule from '../components/dashboard/Schedule';
 import DashboardNotifications from '../components/dashboard/Notifications';
+import DashboardOperations from '../components/dashboard/Operations';
 import type { ScheduleRoleFilter, ScheduleStatusFilter } from '../api/dashboard/schedule';
 import SchedulerFilter from '../components/dashboard/SchedulerFilter';
 import { getWorkspaceChannels } from '../api/workspaces/channels';
@@ -14,6 +15,7 @@ import type { ChannelSummary } from '../types/workspace';
 
 import './DashboardPage.css';
 
+/** 일정과 개인 업무를 공통으로 표시하고 제작팀 관리자에게 운영 현황을 제공합니다. */
 function DashboardPage() {
 
     const { user } = useAuth();
@@ -145,6 +147,8 @@ function DashboardPage() {
         );
     }
 
+    const canViewOperations = WORKSPACE_ADMIN_ROLES.includes(currentWorkspace.myRole);
+
     return (
         <div className="dashboard-page">
 
@@ -161,7 +165,7 @@ function DashboardPage() {
                 </div>
 
                 <div className="dashboard-header-actions">
-                    {WORKSPACE_ADMIN_ROLES.includes(currentWorkspace.myRole) && (
+                    {canViewOperations && (
                         <ResourceNavigationLink to="/analytics" label="성과 분석" variant="detail" />
                     )}
                     <Link to="/projects?create=true" className="dashboard-create-button">새 프로젝트</Link>
@@ -274,6 +278,14 @@ function DashboardPage() {
                     </DashboardSchedule>
                 </div>
             </section>
+
+            {canViewOperations && user && (
+                <DashboardOperations
+                    key={`${user.userId}:${currentWorkspace.workspaceId}:${currentWorkspace.myRole}`}
+                    workspaceId={currentWorkspace.workspaceId}
+                    userId={user.userId}
+                />
+            )}
 
         </div>
     );
