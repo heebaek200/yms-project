@@ -316,3 +316,89 @@ test('returns five zero statuses and empty rows for a new workspace', async () =
     assert.deepEqual(result.projectProgress, []);
     assert.deepEqual(result.workerLoad, []);
 });
+
+test('rechecks the latest account role and workspace access across Dashboard reads', async () => {
+    // 권한·접근 무효화는 전역 fixture를 바꾸므로 독립 모듈 그래프에서 검증합니다.
+    const isolatedVite = await createServer({
+        configFile: false,
+        server: { middlewareMode: true, ws: false },
+        appType: 'custom'
+    });
+
+    try {
+        const [isolatedOperations, isolatedSummary, isolatedSchedule,
+            isolatedMembers, isolatedWorkspaces] = await Promise.all([
+            '/src/api/dashboard/operations.ts',
+            '/src/api/dashboard/summary.ts',
+            '/src/api/dashboard/schedule.ts',
+            '/src/api/workspaces/members.ts',
+            '/src/api/workspaces/workspaces.ts'
+        ].map(path => isolatedVite.ssrLoadModule(path)));
+        const userId = 24601;
+        const staleAdminContext = { userId, workspaceRole: 'ADMIN' };
+        const october = { startDate: '2026-10-01', endDate: '2026-10-31' };
+        const changeRole = role => isolatedMembers.updateWorkspaceMemberRole(
+            workspaceId, 101, role, 24602
+        );
+        const readWorkspaces = async () => data(await isolatedWorkspaces.getWorkspaces(userId));
+        const summaryCount = async () => data(await isolatedSummary.getDashboardSummary(
+            workspaceId, staleAdminContext
+        )).progressProjectCount;
+        const otherWorkerTask = async () => {
+            const schedule = data(await isolatedSchedule.getDashboardSchedule(
+                workspaceId, october, staleAdminContext
+            ));
+            const task = schedule.calendarEvents.find(event => event.taskId === 141);
+            assert.ok(task, 'VIEW 참여 프로젝트의 다른 담당자 일정은 계속 표시합니다.');
+            return task;
+        };
+
+        data(await changeRole('ADMIN'));
+        const adminWorkspaces = await readWorkspaces();
+        const otherWorkspace = adminWorkspaces.find(item => item.workspaceId === 2);
+        assert.ok(otherWorkspace);
+        assert.deepEqual([
+            adminWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
+            await summaryCount()
+        ], ['ADMIN', 4]);
+        assert.equal((await otherWorkerTask()).workerAmount, '500000.00');
+
+        data(await changeRole('MEMBER'));
+        const memberWorkspaces = await readWorkspaces();
+        assert.deepEqual([
+            memberWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
+            await summaryCount()
+        ], ['MEMBER', 3]);
+        const memberOperations = await isolatedOperations.getDashboardOperations(
+            workspaceId, userId
+        );
+        assert.equal(memberOperations.errorCode, 'FORBIDDEN_WORKSPACE_ADMIN');
+
+        assert.equal(Object.hasOwn(await otherWorkerTask(), 'workerAmount'), false);
+
+        isolatedMembers.invalidateMockWorkspaceMembership(workspaceId, userId);
+        const [operationsFailure, summaryFailure, scheduleFailure, remainingWorkspaces]
+            = await Promise.all([
+                isolatedOperations.getDashboardOperations(workspaceId, userId),
+                isolatedSummary.getDashboardSummary(workspaceId, staleAdminContext),
+                isolatedSchedule.getDashboardSchedule(
+                    workspaceId, october, staleAdminContext
+                ),
+                readWorkspaces()
+            ]);
+        assert.deepEqual(
+            [operationsFailure, summaryFailure, scheduleFailure]
+                .map(response => response.errorCode),
+            Array(3).fill('FORBIDDEN_WORKSPACE_ACCESS')
+        );
+        assert.equal(remainingWorkspaces.some(
+            item => item.workspaceId === workspaceId
+        ), false);
+        assert.deepEqual(
+            remainingWorkspaces.find(item => item.workspaceId === 2),
+            otherWorkspace
+        );
+    } finally {
+        await isolatedVite.close();
+    }
+});

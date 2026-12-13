@@ -7,6 +7,7 @@ import { readStoredProjectTasks } from '../projects/projectTaskStore';
 import { readWorkspaceMembers } from '../workspaces/members';
 import { readWorkspaceTaskTypes } from '../workspaces/taskTypes';
 import type { DashboardRequestContext } from './types';
+import { resolveDashboardAccess } from './access';
 
 type MockScenario = 'SUCCESS' | 'EMPTY_DEADLINES' | 'INVALID_DATE_RANGE' | 'UNAUTHORIZED' | 'SERVER_ERROR';
 let mockScenario: MockScenario = 'SUCCESS';
@@ -99,14 +100,13 @@ function buildSchedule(workspaceId: number, request: DashboardScheduleRequest, c
     return { calendarEvents: events, todayDeadlines };
 }
 
-export function getDashboardSchedule(workspaceId: number, request: DashboardScheduleRequest, context: DashboardRequestContext & { workspaceRole: 'MEMBER' }): Promise<MemberDashboardScheduleResponse>;
-export function getDashboardSchedule(workspaceId: number, request: DashboardScheduleRequest, context: DashboardRequestContext & { workspaceRole: 'OWNER' | 'ADMIN' }): Promise<ManagerDashboardScheduleResponse>;
-export function getDashboardSchedule(workspaceId: number, request: DashboardScheduleRequest, context: DashboardRequestContext): Promise<DashboardScheduleResponse>;
-/** 현재 제작팀의 최신 Task 일정과 마감 피드를 조회합니다. */
+/** 실제 멤버십으로 일정을 조회하므로 호출 시점의 관리자 역할만으로 작업 금액을 보장하지 않습니다. */
 export async function getDashboardSchedule(workspaceId: number, request: DashboardScheduleRequest, context: DashboardRequestContext): Promise<DashboardScheduleResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
+    const access = resolveDashboardAccess(workspaceId, context.userId);
+    if (!access.success) return access;
     if (request.startDate > request.endDate || mockScenario === 'INVALID_DATE_RANGE') return { success: false, errorCode: 'INVALID_DATE_RANGE', message: '조회 시작일은 종료일보다 이후일 수 없습니다.', errors: null };
     if (mockScenario === 'UNAUTHORIZED') return { success: false, errorCode: 'UNAUTHORIZED_SESSION', message: '로그인 정보가 만료되었습니다. 다시 로그인해 주세요.', errors: null };
     if (mockScenario === 'SERVER_ERROR') return { success: false, errorCode: 'INTERNAL_SERVER_ERROR', message: '스케줄 정보를 불러오는 중 오류가 발생했습니다.', errors: null };
-    return { success: true, data: buildSchedule(workspaceId, request, context) };
+    return { success: true, data: buildSchedule(workspaceId, request, access.data) };
 }

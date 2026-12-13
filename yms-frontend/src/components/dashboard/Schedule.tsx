@@ -18,6 +18,7 @@ import './Schedule.css';
 type DashboardScheduleProps = {
     workspaceId: number;
     context: DashboardRequestContext;
+    onAccessDenied: () => void;
     status: ScheduleStatusFilter;
     role: ScheduleRoleFilter;
     channelId: number | null;
@@ -33,6 +34,7 @@ type DashboardScheduleProps = {
 function DashboardSchedule({
     workspaceId,
     context,
+    onAccessDenied,
     status,
     role,
     channelId,
@@ -109,6 +111,11 @@ function DashboardSchedule({
                     return;
                 }
 
+                if (!data.success && data.errorCode === 'FORBIDDEN_WORKSPACE_ACCESS') {
+                    onAccessDenied();
+                    return;
+                }
+
                 setMockData(data);
 
             } catch (error) {
@@ -145,6 +152,7 @@ function DashboardSchedule({
         role,
         channelId,
         keyword,
+        onAccessDenied,
         context
     ]);
 

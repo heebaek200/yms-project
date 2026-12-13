@@ -6,6 +6,7 @@ import type {
     ApiSuccessResponse
 } from '../types';
 import type { DashboardRequestContext } from './types';
+import { resolveDashboardAccess } from './access';
 import { readProjects } from '../projects/projectStore';
 import { readStoredProjectTasks } from '../projects/projectTaskStore';
 import { readWorkspaceMembers } from '../workspaces/members';
@@ -98,11 +99,14 @@ export async function getDashboardSummary(
     );
 
 
+    const access = resolveDashboardAccess(workspaceId, context.userId);
+    if (!access.success) return access;
+
     // Workspace 전환 시 서로 다른 요약이 표시되는지 확인하기 위한 정상 데이터
     if (mockScenario === 'SUCCESS') {
         return {
             success: true,
-            data: createDashboardSummary(workspaceId, context)
+            data: createDashboardSummary(workspaceId, access.data)
         };
     }
 

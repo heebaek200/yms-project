@@ -2,10 +2,8 @@ import type { ProjectStatus } from '../../types/projectGroup';
 import type { ApiFailureResponse, ApiResponse } from '../types';
 import { readProjects } from '../projects/projectStore';
 import { readStoredProjectTasks } from '../projects/projectTaskStore';
-import {
-    findActiveWorkspaceMemberByUserId,
-    readWorkspaceMembers
-} from '../workspaces/members';
+import { readWorkspaceMembers } from '../workspaces/members';
+import { resolveDashboardAccess } from './access';
 
 export type DashboardOperationsData = {
     statusDistribution: {
@@ -57,44 +55,6 @@ function fail(errorCode: string, message: string): ApiFailureResponse {
         message,
         errors: null
     };
-}
-
-/** 경로와 인증 세션, 대상 제작팀의 실제 ACTIVE 관리자 멤버십을 순서대로 검증합니다. */
-function permissionFailure(
-    workspaceId: number,
-    userId: number
-): ApiFailureResponse | null {
-    if (!Number.isSafeInteger(userId) || userId <= 0) {
-        return fail(
-            'UNAUTHORIZED_SESSION',
-            '로그인 정보가 만료되었습니다. 다시 로그인해 주세요.'
-        );
-    }
-
-    // 실제 서버도 인증 필터를 통과한 뒤 PathVariable 검증을 수행합니다.
-    if (!Number.isSafeInteger(workspaceId) || workspaceId <= 0) {
-        return fail(
-            'INVALID_INPUT_VALUE',
-            '입력값 검증에 실패했습니다.'
-        );
-    }
-
-    const member = findActiveWorkspaceMemberByUserId(workspaceId, userId);
-    if (!member) {
-        return fail(
-            'FORBIDDEN_WORKSPACE_ACCESS',
-            '현재 제작팀에 접근할 권한이 없습니다.'
-        );
-    }
-
-    if (member.workspaceRole !== 'OWNER' && member.workspaceRole !== 'ADMIN') {
-        return fail(
-            'FORBIDDEN_WORKSPACE_ADMIN',
-            '제작팀 관리자만 운영 현황을 조회할 수 있습니다.'
-        );
-    }
-
-    return null;
 }
 
 /** 현재 저장소의 Project·Task·Member 복사본 한 세트에서 운영 지표를 계산합니다. */
@@ -198,8 +158,14 @@ export async function getDashboardOperations(
 ): Promise<ApiResponse<DashboardOperationsData>> {
     await new Promise(resolve => setTimeout(resolve, 220));
 
-    const denied = permissionFailure(workspaceId, userId);
-    if (denied) return denied;
+    const access = resolveDashboardAccess(workspaceId, userId);
+    if (!access.success) return access;
+    if (access.data.workspaceRole !== 'OWNER' && access.data.workspaceRole !== 'ADMIN') {
+        return fail(
+            'FORBIDDEN_WORKSPACE_ADMIN',
+            '제작팀 관리자만 운영 현황을 조회할 수 있습니다.'
+        );
+    }
 
     if (mockScenario === 'SERVER_ERROR') {
         return fail(

@@ -16,6 +16,7 @@ type WorkerLoadRow = DashboardOperationsData['workerLoad'][number];
 type DashboardOperationsProps = {
     workspaceId: number;
     userId: number;
+    onAccessDenied: () => void;
 };
 
 type OperationsResult =
@@ -174,7 +175,8 @@ function WorkerLoad({ rows }: { rows: WorkerLoadRow[] }) {
  */
 export default function DashboardOperations({
     workspaceId,
-    userId
+    userId,
+    onAccessDenied
 }: DashboardOperationsProps) {
     const [attempt, setAttempt] = useState(0);
     const [result, setResult] = useState<OperationsResult>({ status: 'loading' });
@@ -186,6 +188,14 @@ export default function DashboardOperations({
 
         void getDashboardOperations(workspaceId, userId).then(response => {
             if (!isCurrentRequest) return;
+
+            if (!response.success && (
+                response.errorCode === 'FORBIDDEN_WORKSPACE_ACCESS'
+                || response.errorCode === 'FORBIDDEN_WORKSPACE_ADMIN'
+            )) {
+                onAccessDenied();
+                return;
+            }
 
             setResult(response.success
                 ? { status: 'success', data: response.data }
@@ -202,7 +212,7 @@ export default function DashboardOperations({
         return () => {
             isCurrentRequest = false;
         };
-    }, [attempt, userId, workspaceId]);
+    }, [attempt, onAccessDenied, userId, workspaceId]);
 
     return (
         <section

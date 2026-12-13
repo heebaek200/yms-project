@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router';
 import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
+import WorkspaceAccessState from '../components/routing/WorkspaceAccessState';
 import DashboardSummary from '../components/dashboard/Summary';
 import DashboardSchedule from '../components/dashboard/Schedule';
 import DashboardNotifications from '../components/dashboard/Notifications';
@@ -15,16 +16,60 @@ import type { ChannelSummary } from '../types/workspace';
 
 import './DashboardPage.css';
 
-/** 일정과 개인 업무를 공통으로 표시하고 제작팀 관리자에게 운영 현황을 제공합니다. */
+/** 운영 권한을 잃은 방문에서만 공통 안내를 표시하고 재진입 시 최신 역할로 조회합니다. */
 function DashboardPage() {
+    const { user } = useAuth();
+    const { currentWorkspace } = useWorkspace();
+    const location = useLocation();
+    const navigationType = useNavigationType();
+    const denied = location.state?.dashboardAccessDenied;
+
+    if (denied) {
+        if (navigationType === 'REPLACE'
+            && denied.userId === user?.userId
+            && denied.workspaceId === currentWorkspace?.workspaceId) {
+            return <WorkspaceAccessState />;
+        }
+
+        // 제작팀 전환과 이전 이력 복원에는 다른 방문의 권한 안내를 다시 적용하지 않습니다.
+        return <Navigate to={location} replace state={{ ...location.state, dashboardAccessDenied: null }} />;
+    }
+
+    return <DashboardContent />;
+}
+
+/** 일정과 개인 업무를 공통으로 표시하고 제작팀 관리자에게 운영 현황을 제공합니다. */
+function DashboardContent() {
 
     const { user } = useAuth();
 
     const {
         currentWorkspace,
+        refreshWorkspaces,
         isLoading: isWorkspaceLoading,
         errorMessage: workspaceErrorMessage
     } = useWorkspace();
+
+    const location = useLocation();
+    const navigate = useNavigate();
+    const revalidating = useRef(false);
+
+    /** 동시에 거절된 대시보드 요청은 한 번만 재검증하고 사용자·제작팀별로 안내를 구분합니다. */
+    const handleAccessDenied = useCallback(() => {
+        if (revalidating.current || !currentWorkspace || !user) return;
+        revalidating.current = true;
+
+        // 목록 재조회 중 Route Guard가 화면을 제거하므로 현재 방문에만 권한 변경 안내를 남깁니다.
+        void navigate(location, {
+            replace: true,
+            state: {
+                ...location.state,
+                dashboardAccessDenied: { userId: user.userId, workspaceId: currentWorkspace.workspaceId }
+            }
+        });
+        // 참여가 종료되면 공통 처리에서 선택을 해제하고 다른 탭에도 무효화를 전파합니다.
+        void refreshWorkspaces();
+    }, [currentWorkspace, location, navigate, refreshWorkspaces, user]);
 
     const [status, setStatus] = useState<ScheduleStatusFilter>('ALL');
 
@@ -40,7 +85,7 @@ function DashboardPage() {
 
     const [debouncedKeyword, setDebouncedKeyword] = useState('');
 
-    // 실제 서버의 인증 세션과 제작팀 멤버십을 대신해 Mock API에 동일한 권한 경계를 전달합니다.
+    // 역할 변경 시 다시 조회합니다. 실제 조회 범위는 각 Mock API에서 최신 멤버십으로 결정합니다.
     const dashboardContext = useMemo(() => ({
         userId: user?.userId ?? 0,
         workspaceRole: currentWorkspace?.myRole ?? 'MEMBER' as const
@@ -191,6 +236,7 @@ function DashboardPage() {
                         key={currentWorkspace.workspaceId}
                         workspaceId={currentWorkspace.workspaceId}
                         context={dashboardContext}
+                        onAccessDenied={handleAccessDenied}
                     />
                 </div>
             </section>
@@ -251,6 +297,7 @@ function DashboardPage() {
                         key={currentWorkspace.workspaceId}
                         workspaceId={currentWorkspace.workspaceId}
                         context={dashboardContext}
+                        onAccessDenied={handleAccessDenied}
                         status={status}
                         role={role}
                         channelId={channelId}
@@ -284,6 +331,7 @@ function DashboardPage() {
                     key={`${user.userId}:${currentWorkspace.workspaceId}:${currentWorkspace.myRole}`}
                     workspaceId={currentWorkspace.workspaceId}
                     userId={user.userId}
+                    onAccessDenied={handleAccessDenied}
                 />
             )}
 
