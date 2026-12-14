@@ -37,9 +37,11 @@ const SUMMARY_ITEMS: SummaryItem[] = [
 type DashboardSummaryProps = {
     workspaceId: number;
     context: DashboardRequestContext;
+    onAccessDenied: () => void;
 };
 
-function DashboardSummary({ workspaceId, context }: DashboardSummaryProps) {
+/** 최신 멤버십 범위의 요약을 표시하고 제작팀 접근 상실은 대시보드에서 함께 처리합니다. */
+function DashboardSummary({ workspaceId, context, onAccessDenied }: DashboardSummaryProps) {
 
     const [isLoading, setIsLoading] = useState(true);
     const [summaryData, setSummaryData] = useState<DashboardSummaryData | null>(null);
@@ -69,6 +71,11 @@ function DashboardSummary({ workspaceId, context }: DashboardSummaryProps) {
                     return;
                 }
 
+                if (response.errorCode === 'FORBIDDEN_WORKSPACE_ACCESS') {
+                    onAccessDenied();
+                    return;
+                }
+
                 setErrorMessage(response.message);
             } catch (error) {
                 if (!isCurrentRequest) {
@@ -89,7 +96,7 @@ function DashboardSummary({ workspaceId, context }: DashboardSummaryProps) {
         return () => {
             isCurrentRequest = false;
         };
-    }, [context, workspaceId]);
+    }, [context, onAccessDenied, workspaceId]);
 
     if (errorMessage) {
         return (

@@ -1,0 +1,292 @@
+/* Dashboard 하단의 관리자 전용 운영 현황과 세 지표의 읽기 순서를 구성합니다. */
+.dashboard-operations {
+    grid-column: 1 / -1;
+    min-width: 0;
+    padding: 22px;
+
+    background: var(--color-background);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.05);
+}
+
+.dashboard-operations__header {
+    margin-bottom: 16px;
+}
+
+.dashboard-operations__header h2,
+.dashboard-operations__header p,
+.dashboard-operations-panel h3 {
+    margin: 0;
+}
+
+.dashboard-operations__header h2 {
+    color: var(--color-text);
+    font-size: 20px;
+}
+
+.dashboard-operations__header p {
+    margin-top: 5px;
+
+    color: var(--color-text-muted);
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.dashboard-operations__grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: start;
+    gap: 16px;
+}
+
+/* 각 지표는 데이터 길이에 관계없이 독립된 의미 영역과 경계를 유지합니다. */
+.dashboard-operations-panel {
+    min-width: 0;
+    padding: 18px;
+
+    background: var(--color-surface);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-md);
+}
+
+.dashboard-operations-panel h3 {
+    margin-bottom: 16px;
+
+    color: var(--color-text);
+    font-size: 16px;
+}
+
+.dashboard-operations-state,
+.dashboard-operations-empty {
+    margin: 0;
+    padding: 24px 12px;
+
+    color: var(--color-text-muted);
+    font-size: 14px;
+    text-align: center;
+}
+
+.dashboard-operations-state--error {
+    display: grid;
+    justify-items: center;
+    gap: 4px;
+}
+
+.dashboard-operations-state--error .feedback-message {
+    width: min(100%, 620px);
+    margin-bottom: 8px;
+    text-align: left;
+}
+
+.dashboard-operations__retry {
+    min-height: 38px;
+    padding: 0 16px;
+
+    color: var(--color-background);
+    font: inherit;
+    font-weight: 600;
+
+    cursor: pointer;
+    background: var(--color-primary-hover);
+    border: 1px solid var(--color-primary-hover);
+    border-radius: var(--radius-sm);
+}
+
+.dashboard-operations__retry:hover {
+    background: var(--color-primary-hover);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 0.22);
+    transform: translateY(-1px);
+}
+
+.dashboard-operations__retry:focus-visible {
+    outline: 3px solid var(--color-primary);
+    outline-offset: 2px;
+}
+
+/* 차트 색과 무관하게 모든 막대 앞에 상태명·건수·비율을 텍스트로 제공합니다. */
+.dashboard-operations-bars,
+.dashboard-project-progress-list {
+    display: grid;
+    gap: 14px;
+
+    margin: 0;
+    padding: 0;
+
+    list-style: none;
+}
+
+.dashboard-operations-bar__label,
+.dashboard-project-progress__summary {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+
+    min-width: 0;
+    margin-bottom: 6px;
+
+    color: var(--color-text-muted);
+    font-size: 12px;
+}
+
+.dashboard-operations-bar__label > span:first-child {
+    color: var(--color-text);
+    font-weight: 600;
+}
+
+.dashboard-operations-bar__label > span:last-child,
+.dashboard-project-progress__summary > strong {
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.dashboard-operations-bar__track {
+    width: 100%;
+    height: 8px;
+
+    overflow: hidden;
+
+    background: var(--color-surface-active);
+    border-radius: 999px;
+}
+
+.dashboard-operations-bar__track > span {
+    display: block;
+    height: 100%;
+
+    background: var(--color-primary);
+    border-radius: inherit;
+}
+
+/* Project 이름과 상태는 좁은 화면에서도 내용 길이에 맞춰 안전하게 줄바꿈됩니다. */
+.dashboard-project-progress-list > li {
+    min-width: 0;
+    padding-bottom: 14px;
+
+    border-bottom: 1px solid var(--color-border);
+}
+
+.dashboard-project-progress-list > li:last-child {
+    padding-bottom: 0;
+    border-bottom: 0;
+}
+
+.dashboard-project-progress__identity {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+
+    min-width: 0;
+    margin-bottom: 8px;
+}
+
+.dashboard-project-progress__identity > strong {
+    min-width: 0;
+
+    overflow-wrap: anywhere;
+
+    color: var(--color-text);
+    font-size: 14px;
+    line-height: 1.4;
+}
+
+.dashboard-operations-badge {
+    flex-shrink: 0;
+    padding: 3px 7px;
+
+    color: var(--color-text);
+    font-size: 11px;
+    font-weight: 600;
+
+    background: var(--color-surface-active);
+    border-radius: 999px;
+}
+
+.dashboard-project-progress__summary {
+    margin-bottom: 7px;
+}
+
+/* 업무량 표는 이름과 두 건수를 색·차트 해석 없이 직접 비교할 수 있게 합니다. */
+.dashboard-worker-load-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+
+    color: var(--color-text);
+    font-size: 12px;
+}
+
+.dashboard-worker-load-table th,
+.dashboard-worker-load-table td {
+    padding: 9px 6px;
+    overflow-wrap: anywhere;
+    border-bottom: 1px solid var(--color-border);
+}
+
+.dashboard-worker-load-table th {
+    text-align: left;
+}
+
+.dashboard-worker-load-table th:not(:first-child),
+.dashboard-worker-load-table td {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
+
+.dashboard-worker-load-table thead th {
+    color: var(--color-text-muted);
+    font-weight: 600;
+}
+
+.dashboard-worker-load-table thead th:first-child {
+    width: 44%;
+}
+
+.dashboard-worker-load-table tbody tr:last-child > * {
+    border-bottom: 0;
+}
+
+.dashboard-operations-sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
+
+/* 중간 폭부터 세 지표를 DOM 읽기 순서 그대로 세로 배치해 겹침을 막습니다. */
+@media (max-width: 1100px) {
+    .dashboard-operations__grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 768px) {
+    .dashboard-operations,
+    .dashboard-operations-panel {
+        padding: 16px;
+    }
+
+    .dashboard-operations-bar__label,
+    .dashboard-project-progress__summary {
+        gap: 8px;
+    }
+}
+
+@media (max-width: 420px) {
+    .dashboard-operations,
+    .dashboard-operations-panel {
+        padding: 14px;
+    }
+
+    .dashboard-project-progress__identity {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+}

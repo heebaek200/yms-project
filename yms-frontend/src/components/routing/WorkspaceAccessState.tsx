@@ -1,4 +1,4 @@
-import { useNavigate } from 'react-router';
+import { useLocation, useNavigate } from 'react-router';
 
 import { useWorkspace } from '../../hooks/useWorkspace';
 import { requestWorkspaceSwitcherOpen } from '../../workspace/workspaceSwitcherEvents';
@@ -23,7 +23,9 @@ function WorkspaceAccessState({
 }: WorkspaceAccessStateProps) {
     const { currentWorkspace } = useWorkspace();
     const navigate = useNavigate();
+    const location = useLocation();
     const isResourceUnavailable = variant === 'resource-unavailable';
+    const destination = isResourceUnavailable && listPath ? listPath : '/dashboard';
     const title = isResourceUnavailable
         ? '현재 제작팀에서는 이 항목을 찾을 수 없어요'
         : '이 기능을 이용할 수 없어요';
@@ -73,11 +75,7 @@ function WorkspaceAccessState({
                 <button
                     type="button"
                     className="feature-state__button feature-state__button--primary"
-                    onClick={() => navigate(
-                        isResourceUnavailable && listPath
-                            ? listPath
-                            : '/dashboard'
-                    )}
+                    onClick={() => navigate(destination, { replace: destination === location.pathname })}
                 >
                     {isResourceUnavailable
                         ? `${featureName} 목록으로 이동`

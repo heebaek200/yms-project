@@ -308,10 +308,58 @@ export function activateMockWorkspaceMember(
     };
 }
 
+const ROLE_CHANGE_KEY = 'yms-mock-workspace-role-change';
+type RoleChange = Pick<WorkspaceMember, 'userId' | 'workspaceMemberId' | 'workspaceRole'> & {
+    workspaceId: number;
+    actorUserId: number;
+};
+const roleListeners = new Set<(change: RoleChange) => void>();
+
 /**
- * OWNER만 멤버 권한을 바꾸며 마지막 ACTIVE OWNER의 강등을 차단합니다.
- * 현재 사용자의 권한 변경은 제작팀 목록 Mock에도 반영해 Route Guard가 재검증합니다.
+ * 로그인 사용자의 역할 변경을 현재 탭과 이미 열린 다른 탭에서 구독합니다.
+ * 수신 탭도 동일한 ACTIVE 멤버와 변경 권한을 검증하고, 반영한 변경은 재전송하지 않습니다.
  */
+export function subscribeMockWorkspaceRoleChanges(
+    userId: number,
+    onChange: (workspaceId: number, role: WorkspaceRole) => void
+) {
+    const notify = (change: RoleChange) => {
+        if (change.userId === userId) onChange(change.workspaceId, change.workspaceRole);
+    };
+    const receive = (event: StorageEvent) => {
+        if (event.key !== ROLE_CHANGE_KEY || !event.newValue) return;
+
+        let change: RoleChange;
+        try {
+            change = JSON.parse(event.newValue);
+        } catch {
+            return;
+        }
+
+        if (!Number.isSafeInteger(change?.workspaceId) || change.workspaceId <= 0
+            || !['OWNER', 'ADMIN', 'MEMBER'].includes(change.workspaceRole)) return;
+
+        // 마지막 소유자 판정에는 같은 제작팀의 다른 멤버 변경도 필요합니다. 화면 권한은 본인만 갱신합니다.
+        const { workspaceId, workspaceMemberId, workspaceRole, actorUserId } = change;
+        const members = mockMembers[workspaceId];
+        if (!members?.some(item => item.userId === userId && item.status === 'ACTIVE')) return;
+        const member = members.find(item => item.userId === change.userId);
+        if (!member || member.workspaceMemberId !== workspaceMemberId
+            || member.workspaceRole === workspaceRole) return;
+
+        const result = applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'remote');
+        if (result.success) notify(change);
+    };
+
+    roleListeners.add(notify);
+    window.addEventListener('storage', receive);
+    return () => {
+        roleListeners.delete(notify);
+        window.removeEventListener('storage', receive);
+    };
+}
+
+/** 성공한 권한 변경만 화면에 알리고 다른 탭에는 Mock 초기화 후 남지 않는 일회성 신호를 보냅니다. */
 export async function updateWorkspaceMemberRole(
     workspaceId: number,
     workspaceMemberId: number,
@@ -320,6 +368,17 @@ export async function updateWorkspaceMemberRole(
 ): Promise<WorkspaceMemberResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
 
+    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local');
+}
+
+/** OWNER만 멤버 권한을 바꾸며 마지막 ACTIVE OWNER의 강등을 차단합니다. */
+function applyWorkspaceMemberRole(
+    workspaceId: number,
+    workspaceMemberId: number,
+    workspaceRole: WorkspaceRole,
+    actorUserId: number,
+    source: 'local' | 'remote'
+): WorkspaceMemberResponse {
     const members = getMemberStore(workspaceId);
     const actor = members.find(member => member.userId === actorUserId);
     const target = members.find(
@@ -361,7 +420,26 @@ export async function updateWorkspaceMemberRole(
         };
     }
 
+    const change = { workspaceId, workspaceMemberId, workspaceRole, actorUserId, userId: target.userId };
+    if (source === 'local' && typeof window !== 'undefined') {
+        // 신호 발행에 실패하면 현재 탭만 권한이 바뀐 채 성공으로 처리되지 않도록 합니다.
+        try {
+            window.localStorage.setItem(ROLE_CHANGE_KEY, JSON.stringify(change));
+            window.localStorage.removeItem(ROLE_CHANGE_KEY);
+        } catch {
+            return {
+                success: false,
+                errorCode: 'INTERNAL_SERVER_ERROR',
+                message: '제작팀 권한을 동기화하지 못했습니다. 다시 시도해 주세요.',
+                errors: null
+            };
+        }
+    }
+
     target.workspaceRole = workspaceRole;
+    if (source === 'local') {
+        for (const notify of roleListeners) notify(change);
+    }
 
     return {
         success: true,

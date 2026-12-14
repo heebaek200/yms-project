@@ -96,7 +96,7 @@ function MemberManagement({
 }: MemberManagementProps) {
     const navigate = useNavigate();
     const { user } = useAuth();
-    const { currentWorkspace, refreshWorkspaces } = useWorkspace();
+    const { currentWorkspace } = useWorkspace();
     const [members, setMembers] = useState<WorkspaceMember[]>([]);
     const [memberKeyword, setMemberKeyword] = useState('');
     const [memberStatus, setMemberStatus] =
@@ -296,7 +296,7 @@ function MemberManagement({
         onDirtyChange(false);
     }, [isDirty, onDirtyChange]);
 
-    /** 확정된 멤버 권한 변경을 저장하고 자기 권한 변경 시 제작팀 Context도 갱신합니다. */
+    /** 권한 변경 후 멤버 목록을 갱신합니다. 자기 권한은 WorkspaceProvider의 변경 구독으로 반영됩니다. */
     const saveRoleChange = async () => {
         if (!editingMember || !user) {
             return;
@@ -327,11 +327,6 @@ function MemberManagement({
             onDirtyChange(false);
             await loadMembers();
             await loadActiveOwnerCount();
-
-            // 자기 권한 변경은 Header와 Route Guard가 즉시 같은 권한을 보도록 재조회합니다.
-            if (response.data.userId === user.userId) {
-                await refreshWorkspaces();
-            }
         } catch (error) {
             console.error(error);
             setModalError('멤버 권한을 변경하지 못했습니다.');
