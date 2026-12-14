@@ -35,7 +35,8 @@ function DashboardPage() {
         return <Navigate to={location} replace state={{ ...location.state, dashboardAccessDenied: null }} />;
     }
 
-    return <DashboardContent />;
+    // 권한이 바뀐 첫 렌더부터 이전 요약·일정 금액과 진행 중인 조회를 함께 폐기합니다.
+    return <DashboardContent key={`${user?.userId}:${currentWorkspace?.workspaceId}:${currentWorkspace?.myRole}`} />;
 }
 
 /** 일정과 개인 업무를 공통으로 표시하고 제작팀 관리자에게 운영 현황을 제공합니다. */
@@ -233,7 +234,6 @@ function DashboardContent() {
                 <div className="dashboard-summary__content">
                     {/* DashboardSummary 컴포넌트 */}
                     <DashboardSummary
-                        key={currentWorkspace.workspaceId}
                         workspaceId={currentWorkspace.workspaceId}
                         context={dashboardContext}
                         onAccessDenied={handleAccessDenied}
@@ -294,7 +294,6 @@ function DashboardContent() {
                 <div className="dashboard-schedule__content">
                     {/* DashboardSchedule 컴포넌트 */}
                     <DashboardSchedule
-                        key={currentWorkspace.workspaceId}
                         workspaceId={currentWorkspace.workspaceId}
                         context={dashboardContext}
                         onAccessDenied={handleAccessDenied}
@@ -328,7 +327,6 @@ function DashboardContent() {
 
             {canViewOperations && user && (
                 <DashboardOperations
-                    key={`${user.userId}:${currentWorkspace.workspaceId}:${currentWorkspace.myRole}`}
                     workspaceId={currentWorkspace.workspaceId}
                     userId={user.userId}
                     onAccessDenied={handleAccessDenied}

@@ -8,7 +8,10 @@ import {
 } from 'react';
 
 import { getWorkspaces } from '../api/workspaces/workspaces';
-import { invalidateMockWorkspaceMembership } from '../api/workspaces/members';
+import {
+    invalidateMockWorkspaceMembership,
+    subscribeMockWorkspaceRoleChanges
+} from '../api/workspaces/members';
 import { useAuth } from './AuthContext';
 import type { WorkspaceSummary } from '../types/workspace';
 import {
@@ -142,6 +145,22 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         setInitializedUserId(null);
         void refreshWorkspaces();
     }, [isAuthenticated, refreshWorkspaces, user]);
+
+    // 역할만 바뀌면 탭별 선택을 보존하고, 다른 제작팀을 보고 있는 탭은 현재 화면을 유지합니다.
+    useEffect(() => {
+        if (!user) return;
+
+        return subscribeMockWorkspaceRoleChanges(user.userId, (workspaceId, myRole) => {
+            const current = workspacesRef.current.find(item => item.workspaceId === workspaceId);
+            if (!current || current.myRole === myRole) return;
+
+            const updated = workspacesRef.current.map(item => (
+                item.workspaceId === workspaceId ? { ...item, myRole } : item
+            ));
+            workspacesRef.current = updated;
+            setWorkspaces(updated);
+        });
+    }, [user]);
 
     /**
      * 다른 탭에서 확인한 Workspace 권한 상실을 현재 탭의 목록과 선택에 반영합니다.

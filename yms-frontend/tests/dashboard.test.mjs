@@ -317,88 +317,234 @@ test('returns five zero statuses and empty rows for a new workspace', async () =
     assert.deepEqual(result.workerLoad, []);
 });
 
-test('rechecks the latest account role and workspace access across Dashboard reads', async () => {
-    // 권한·접근 무효화는 전역 fixture를 바꾸므로 독립 모듈 그래프에서 검증합니다.
-    const isolatedVite = await createServer({
+/** 각 탭의 Mock 멤버십을 독립된 모듈 그래프에서 조회합니다. */
+async function dashboardTab(t) {
+    const server = await createServer({
         configFile: false,
+        optimizeDeps: { noDiscovery: true },
         server: { middlewareMode: true, ws: false },
         appType: 'custom'
     });
+    t.after(() => server.close());
+    const [operations, summary, schedule, members, workspaces] = await Promise.all([
+        '/src/api/dashboard/operations.ts',
+        '/src/api/dashboard/summary.ts',
+        '/src/api/dashboard/schedule.ts',
+        '/src/api/workspaces/members.ts',
+        '/src/api/workspaces/workspaces.ts'
+    ].map(path => server.ssrLoadModule(path)));
+    return { operations, summary, schedule, members, workspaces };
+}
 
-    try {
-        const [isolatedOperations, isolatedSummary, isolatedSchedule,
-            isolatedMembers, isolatedWorkspaces] = await Promise.all([
-            '/src/api/dashboard/operations.ts',
-            '/src/api/dashboard/summary.ts',
-            '/src/api/dashboard/schedule.ts',
-            '/src/api/workspaces/members.ts',
-            '/src/api/workspaces/workspaces.ts'
-        ].map(path => isolatedVite.ssrLoadModule(path)));
-        const userId = 24601;
-        const staleAdminContext = { userId, workspaceRole: 'ADMIN' };
-        const october = { startDate: '2026-10-01', endDate: '2026-10-31' };
-        const changeRole = role => isolatedMembers.updateWorkspaceMemberRole(
-            workspaceId, 101, role, 24602
-        );
-        const readWorkspaces = async () => data(await isolatedWorkspaces.getWorkspaces(userId));
-        const summaryCount = async () => data(await isolatedSummary.getDashboardSummary(
-            workspaceId, staleAdminContext
-        )).progressProjectCount;
-        const otherWorkerTask = async () => {
-            const schedule = data(await isolatedSchedule.getDashboardSchedule(
-                workspaceId, october, staleAdminContext
-            ));
-            const task = schedule.calendarEvents.find(event => event.taskId === 141);
-            assert.ok(task, 'VIEW 참여 프로젝트의 다른 담당자 일정은 계속 표시합니다.');
-            return task;
-        };
+/** 송신 탭에는 storage 이벤트를 돌려주지 않고 수신 탭에만 저장·삭제 신호를 전달합니다. */
+function roleSignals(t) {
+    const target = new EventTarget();
+    const signals = [];
+    target.localStorage = {
+        setItem: (key, newValue) => signals.push({ key, newValue }),
+        removeItem: key => signals.push({ key, newValue: null })
+    };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: target });
+    t.after(() => {
+        if (previous) Object.defineProperty(globalThis, 'window', previous);
+        else Reflect.deleteProperty(globalThis, 'window');
+    });
+    return {
+        signals,
+        deliver: signal => target.dispatchEvent(Object.assign(new Event('storage'), signal))
+    };
+}
 
-        data(await changeRole('ADMIN'));
-        const adminWorkspaces = await readWorkspaces();
-        const otherWorkspace = adminWorkspaces.find(item => item.workspaceId === 2);
-        assert.ok(otherWorkspace);
-        assert.deepEqual([
-            adminWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
-            await summaryCount()
-        ], ['ADMIN', 4]);
-        assert.equal((await otherWorkerTask()).workerAmount, '500000.00');
+test('notifies an open dashboard of an ADMIN downgrade during a schedule request', async t => {
+    const tab = await dashboardTab(t);
+    const { signals } = roleSignals(t);
+    const change = role => tab.members.updateWorkspaceMemberRole(workspaceId, 101, role, 24602);
+    data(await change('ADMIN'));
+    const updates = [];
+    const unsubscribe = tab.members.subscribeMockWorkspaceRoleChanges(
+        ownerUserId, (id, role) => updates.push([id, role])
+    );
+    const pending = change('MEMBER');
+    const schedule = tab.schedule.getDashboardSchedule(workspaceId, {
+        startDate: '2026-10-01', endDate: '2026-10-31'
+    }, { userId: ownerUserId, workspaceRole: 'ADMIN' });
+    data(await pending);
+    assert.deepEqual(updates, [[workspaceId, 'MEMBER']]);
+    const task = data(await schedule).calendarEvents.find(event => event.taskId === 141);
+    assert.ok(task && !Object.hasOwn(task, 'workerAmount'));
+    const sent = signals.length;
+    const denied = await tab.members.updateWorkspaceMemberRole(workspaceId, 101, 'OWNER', ownerUserId);
+    assert.equal(denied.errorCode, 'WORKSPACE_ROLE_CHANGE_FORBIDDEN');
+    assert.equal(signals.length, sent);
+    unsubscribe();
+    data(await change('ADMIN'));
+    assert.deepEqual(updates, [[workspaceId, 'MEMBER']]);
+});
 
-        data(await changeRole('MEMBER'));
-        const memberWorkspaces = await readWorkspaces();
-        assert.deepEqual([
-            memberWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
-            await summaryCount()
-        ], ['MEMBER', 3]);
-        const memberOperations = await isolatedOperations.getDashboardOperations(
-            workspaceId, userId
-        );
-        assert.equal(memberOperations.errorCode, 'FORBIDDEN_WORKSPACE_ADMIN');
+test('keeps the original role when publishing the change to other tabs fails', async t => {
+    const tab = await dashboardTab(t);
+    roleSignals(t);
+    t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    const result = await tab.members.updateWorkspaceMemberRole(workspaceId, 101, 'MEMBER', ownerUserId);
+    assert.equal(result.errorCode, 'INTERNAL_SERVER_ERROR');
+    assert.equal(tab.members.findActiveWorkspaceMemberByUserId(workspaceId, ownerUserId).workspaceRole, 'OWNER');
+});
 
-        assert.equal(Object.hasOwn(await otherWorkerTask(), 'workerAmount'), false);
-
-        isolatedMembers.invalidateMockWorkspaceMembership(workspaceId, userId);
-        const [operationsFailure, summaryFailure, scheduleFailure, remainingWorkspaces]
-            = await Promise.all([
-                isolatedOperations.getDashboardOperations(workspaceId, userId),
-                isolatedSummary.getDashboardSummary(workspaceId, staleAdminContext),
-                isolatedSchedule.getDashboardSchedule(
-                    workspaceId, october, staleAdminContext
-                ),
-                readWorkspaces()
-            ]);
-        assert.deepEqual(
-            [operationsFailure, summaryFailure, scheduleFailure]
-                .map(response => response.errorCode),
-            Array(3).fill('FORBIDDEN_WORKSPACE_ACCESS')
-        );
-        assert.equal(remainingWorkspaces.some(
-            item => item.workspaceId === workspaceId
-        ), false);
-        assert.deepEqual(
-            remainingWorkspaces.find(item => item.workspaceId === 2),
-            otherWorkspace
-        );
-    } finally {
-        await isolatedVite.close();
+test('synchronizes OWNER self-demotion to an open tab without changing another workspace', async t => {
+    const sender = await dashboardTab(t);
+    const receiver = await dashboardTab(t);
+    const { signals, deliver } = roleSignals(t);
+    const updates = [];
+    const unsubscribe = receiver.members.subscribeMockWorkspaceRoleChanges(
+        ownerUserId, (id, role) => updates.push([id, role])
+    );
+    const read = () => receiver.operations.getDashboardOperations(workspaceId, ownerUserId);
+    const teams = async () => data(await receiver.workspaces.getWorkspaces(ownerUserId));
+    const other = (await teams()).find(team => team.workspaceId === 2);
+    data(await read());
+    data(await sender.members.updateWorkspaceMemberRole(workspaceId, 101, 'MEMBER', ownerUserId));
+    const [update, removal] = signals;
+    assert.equal(removal.newValue, null);
+    const message = JSON.parse(update.newValue);
+    for (const newValue of [
+        '{',
+        'null',
+        JSON.stringify({ ...message, userId: 24602 }),
+        JSON.stringify({ ...message, workspaceMemberId: 102 }),
+        JSON.stringify({ ...message, actorUserId: 24604 }),
+        JSON.stringify({ ...message, workspaceRole: 'INVALID' })
+    ]) {
+        deliver({ ...update, newValue });
     }
+    assert.deepEqual(updates, []);
+    const inFlight = read();
+    deliver(update);
+    deliver(removal);
+    deliver(update);
+    assert.deepEqual(updates, [[workspaceId, 'MEMBER']]);
+    assert.equal(signals.length, 2);
+    assert.equal((await inFlight).errorCode, 'FORBIDDEN_WORKSPACE_ADMIN');
+    assert.equal((await read()).errorCode, 'FORBIDDEN_WORKSPACE_ADMIN');
+    const current = await teams();
+    assert.equal(current.find(team => team.workspaceId === workspaceId).myRole, 'MEMBER');
+    assert.deepEqual(current.find(team => team.workspaceId === 2), other);
+    const summary = data(await receiver.summary.getDashboardSummary(workspaceId, ownerContext));
+    assert.equal(summary.progressProjectCount, 3);
+    const schedule = data(await receiver.schedule.getDashboardSchedule(workspaceId, {
+        startDate: '2026-10-01', endDate: '2026-10-31'
+    }, ownerContext));
+    const task = schedule.calendarEvents.find(event => event.taskId === 141);
+    assert.ok(task && !Object.hasOwn(task, 'workerAmount'));
+    unsubscribe();
+});
+
+test('applies an owner handover in order before checking the last owner in a second tab', async t => {
+    const sender = await dashboardTab(t);
+    const receiver = await dashboardTab(t);
+    const { signals, deliver } = roleSignals(t);
+    const updates = [];
+    const unsubscribe = receiver.members.subscribeMockWorkspaceRoleChanges(
+        24621, (id, role) => updates.push([id, role])
+    );
+
+    // 제작팀 2의 유일한 소유자가 후임자를 먼저 지정한 뒤 자신의 권한을 낮춥니다.
+    data(await sender.members.updateWorkspaceMemberRole(2, 202, 'OWNER', 24621));
+    data(await sender.members.updateWorkspaceMemberRole(2, 201, 'MEMBER', 24621));
+    signals.forEach(deliver);
+    assert.deepEqual(updates, [[2, 'MEMBER']]);
+    assert.equal(receiver.members.findActiveWorkspaceMemberByUserId(2, 24601).workspaceRole, 'OWNER');
+    assert.equal((await receiver.operations.getDashboardOperations(2, 24621)).errorCode,
+        'FORBIDDEN_WORKSPACE_ADMIN');
+    unsubscribe();
+});
+
+test('blocks the last owner after a co-owner steps down in another tab', async t => {
+    const sender = await dashboardTab(t);
+    const receiver = await dashboardTab(t);
+    const { signals, deliver } = roleSignals(t);
+    const updates = [];
+    const unsubscribe = receiver.members.subscribeMockWorkspaceRoleChanges(
+        ownerUserId, (id, role) => updates.push([id, role])
+    );
+    data(await sender.members.updateWorkspaceMemberRole(workspaceId, 102, 'MEMBER', 24602));
+    signals.forEach(deliver);
+    assert.deepEqual(updates, []);
+    const result = await receiver.members.updateWorkspaceMemberRole(workspaceId, 101, 'MEMBER', ownerUserId);
+    assert.equal(result.errorCode, 'LAST_WORKSPACE_OWNER');
+    assert.equal(signals.length, 2);
+    data(await receiver.operations.getDashboardOperations(workspaceId, ownerUserId));
+    unsubscribe();
+});
+
+test('rechecks the latest account role and workspace access across Dashboard reads', async t => {
+    const {
+        operations: isolatedOperations, summary: isolatedSummary, schedule: isolatedSchedule,
+        members: isolatedMembers, workspaces: isolatedWorkspaces
+    } = await dashboardTab(t);
+
+    const userId = 24601;
+    const staleAdminContext = { userId, workspaceRole: 'ADMIN' };
+    const october = { startDate: '2026-10-01', endDate: '2026-10-31' };
+    const changeRole = role => isolatedMembers.updateWorkspaceMemberRole(
+        workspaceId, 101, role, 24602
+    );
+    const readWorkspaces = async () => data(await isolatedWorkspaces.getWorkspaces(userId));
+    const summaryCount = async () => data(await isolatedSummary.getDashboardSummary(
+        workspaceId, staleAdminContext
+    )).progressProjectCount;
+    const otherWorkerTask = async () => {
+        const schedule = data(await isolatedSchedule.getDashboardSchedule(
+            workspaceId, october, staleAdminContext
+        ));
+        const task = schedule.calendarEvents.find(event => event.taskId === 141);
+        assert.ok(task, 'VIEW 참여 프로젝트의 다른 담당자 일정은 계속 표시합니다.');
+        return task;
+    };
+
+    data(await changeRole('ADMIN'));
+    const adminWorkspaces = await readWorkspaces();
+    const otherWorkspace = adminWorkspaces.find(item => item.workspaceId === 2);
+    assert.ok(otherWorkspace);
+    assert.deepEqual([
+        adminWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
+        await summaryCount()
+    ], ['ADMIN', 4]);
+    assert.equal((await otherWorkerTask()).workerAmount, '500000.00');
+
+    data(await changeRole('MEMBER'));
+    const memberWorkspaces = await readWorkspaces();
+    assert.deepEqual([
+        memberWorkspaces.find(item => item.workspaceId === workspaceId)?.myRole,
+        await summaryCount()
+    ], ['MEMBER', 3]);
+    const memberOperations = await isolatedOperations.getDashboardOperations(
+        workspaceId, userId
+    );
+    assert.equal(memberOperations.errorCode, 'FORBIDDEN_WORKSPACE_ADMIN');
+
+    assert.equal(Object.hasOwn(await otherWorkerTask(), 'workerAmount'), false);
+
+    isolatedMembers.invalidateMockWorkspaceMembership(workspaceId, userId);
+    const [operationsFailure, summaryFailure, scheduleFailure, remainingWorkspaces]
+        = await Promise.all([
+            isolatedOperations.getDashboardOperations(workspaceId, userId),
+            isolatedSummary.getDashboardSummary(workspaceId, staleAdminContext),
+            isolatedSchedule.getDashboardSchedule(
+                workspaceId, october, staleAdminContext
+            ),
+            readWorkspaces()
+        ]);
+    assert.deepEqual(
+        [operationsFailure, summaryFailure, scheduleFailure]
+            .map(response => response.errorCode),
+        Array(3).fill('FORBIDDEN_WORKSPACE_ACCESS')
+    );
+    assert.equal(remainingWorkspaces.some(
+        item => item.workspaceId === workspaceId
+    ), false);
+    assert.deepEqual(
+        remainingWorkspaces.find(item => item.workspaceId === 2),
+        otherWorkspace
+    );
 });
