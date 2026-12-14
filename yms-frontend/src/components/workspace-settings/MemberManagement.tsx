@@ -4,15 +4,19 @@ import { Link, useNavigate } from 'react-router';
 import {
     cancelWorkspaceMemberInvitation,
     createWorkspaceMemberInvitation,
-    getWorkspaceSentInvitations,
+    getWorkspaceSentInvitationPage,
+    type WorkspaceInvitationListRequest,
     isWorkspaceInvitationExpired
 } from '../../api/workspaces/memberInvitations';
 import {
     getWorkspaceMemberDepartureImpact,
-    getWorkspaceMembers,
+    getWorkspaceMemberPage,
+    type WorkspaceMemberListRequest,
     removeWorkspaceMember,
     updateWorkspaceMemberRole
 } from '../../api/workspaces/members';
+import type { ApiResponse } from '../../api/types';
+import type { WorkspaceListPage } from '../../api/workspaces/workspaceListPage';
 import { useAuth } from '../../contexts/AuthContext';
 import { useWorkspace } from '../../hooks/useWorkspace';
 import {
@@ -31,8 +35,9 @@ import type {
 import FeedbackMessage, {
     type FeedbackMessageType
 } from '../common/FeedbackMessage';
+import FilterCard from '../common/FilterCard';
 import WorkspaceDepartureBlocker from '../workspace/WorkspaceDepartureBlocker';
-import SettingsModal from './SettingsModal';
+import ModalDialog from '../common/ModalDialog';
 
 type MemberManagementProps = {
     workspaceId: number;
@@ -62,7 +67,7 @@ const INVITATION_STATUS_LABELS: Record<WorkspaceInvitationStatusFilter, string> 
     ACCEPTED: '수락',
     REJECTED: '거절',
     CANCELLED: '취소',
-    EXPIRED: '만료'
+    EXPIRED: '만료됨'
 };
 
 /** ISO 날짜를 사용자의 브라우저 시간대 기준 간결한 날짜로 표시합니다. */
@@ -86,6 +91,97 @@ function getInvitationDisplayStatus(
         : invitation.status;
 }
 
+const MEMBER_DEFAULTS: Required<WorkspaceMemberListRequest> = {
+    keyword: '', status: 'ACTIVE', professionalRole: 'ALL', workspaceRole: 'ALL'
+};
+const INVITATION_DEFAULTS: Required<WorkspaceInvitationListRequest> = {
+    keyword: '', status: 'PENDING'
+};
+
+/** 멤버와 초대의 검색 조건·페이지·요청 순서를 목록별로 분리합니다. */
+function useManagementPage<Filters extends object, Item>(
+    workspaceId: number,
+    actorId: number | undefined,
+    defaults: Filters,
+    fetchPage: (id: number, query: Filters & { page: number }, actor: number) => Promise<ApiResponse<WorkspaceListPage<Item>>>
+) {
+    const [filters, setFilters] = useState(defaults);
+    const [result, setResult] = useState<WorkspaceListPage<Item> | null>(null);
+    const [loading, setLoading] = useState(true);
+    const [error, setError] = useState('');
+    const requestId = useRef(0);
+    const page = result?.page ?? 1;
+    const totalPages = result ? Math.ceil(result.totalCount / result.size) : 0;
+
+    /** 빠른 필터 변경 도중 이전 요청이 늦게 끝나도 현재 결과를 덮지 않습니다. */
+    const load = useCallback(async (requestedPage: number) => {
+        if (actorId === undefined) return;
+        const id = ++requestId.current;
+        setLoading(true);
+        setError('');
+        try {
+            const response = await fetchPage(workspaceId, { ...filters, page: requestedPage }, actorId);
+            if (id !== requestId.current) return;
+            if (!response.success) {
+                setError(response.message);
+                return;
+            }
+            setResult(response.data);
+        } catch (cause) {
+            if (id !== requestId.current) return;
+            console.error(cause);
+            setError('목록을 불러오지 못했습니다.');
+        } finally {
+            if (id === requestId.current) setLoading(false);
+        }
+    }, [actorId, fetchPage, filters, workspaceId]);
+
+    useEffect(() => {
+        void load(1);
+    }, [load]);
+
+    return {
+        items: result?.items ?? [],
+        filters,
+        change: (values: Partial<Filters>) => setFilters(current => ({ ...current, ...values })),
+        reset: () => setFilters({ ...defaults }),
+        resetDisabled: page === 1 && (Object.keys(defaults) as (keyof Filters)[])
+            .every(key => defaults[key] === filters[key]),
+        loading,
+        error,
+        page,
+        totalPages,
+        load
+    };
+}
+
+/** 한 페이지를 넘는 목록에만 이전·다음 이동을 표시합니다. */
+function ManagementPagination({ label, page, totalPages, load }: {
+    label: string;
+    page: number;
+    totalPages: number;
+    load: (page: number) => Promise<void>;
+}) {
+    if (totalPages <= 1) return null;
+    return (
+        <nav className="project-pagination" aria-label={label}>
+            <button type="button" disabled={page <= 1} onClick={() => void load(page - 1)}>이전</button>
+            <span>{page} / {totalPages}</span>
+            <button type="button" disabled={page >= totalPages} onClick={() => void load(page + 1)}>다음</button>
+        </nav>
+    );
+}
+
+/** 목록을 재조회한 뒤에는 같은 멤버의 동작, 다음 멤버의 첫 동작, 목록 제목 순으로 찾습니다. */
+function memberFocus(member: WorkspaceMember, action: 'role' | 'remove') {
+    const trigger = document.getElementById(`member-${action}-${member.workspaceMemberId}`);
+    if (trigger) return trigger;
+    // 멤버 API의 workspaceMemberId 오름차순을 유지하므로 이전 페이지로 보정된 경우 다음 대상이 없습니다.
+    const next = Array.from(document.querySelectorAll<HTMLElement>('[data-member-id]'))
+        .find(item => Number(item.dataset.memberId) > member.workspaceMemberId);
+    return next?.querySelector<HTMLElement>('button:enabled') ?? document.getElementById('member-management-title');
+}
+
 /**
  * 제작팀 멤버와 발송 초대를 한 탭에서 독립된 목록으로 관리합니다.
  * 서버 Mock의 권한 검증을 최종 기준으로 두고 화면에서는 불가능한 액션을 미리 숨깁니다.
@@ -97,25 +193,12 @@ function MemberManagement({
     const navigate = useNavigate();
     const { user } = useAuth();
     const { currentWorkspace } = useWorkspace();
-    const [members, setMembers] = useState<WorkspaceMember[]>([]);
-    const [memberKeyword, setMemberKeyword] = useState('');
-    const [memberStatus, setMemberStatus] =
-        useState<WorkspaceMemberStatus | 'ALL'>('ACTIVE');
-    const [professionalRole, setProfessionalRole] =
-        useState<UserRole | 'ALL'>('ALL');
-    const [workspaceRole, setWorkspaceRole] =
-        useState<WorkspaceRole | 'ALL'>('ALL');
-    const [membersLoading, setMembersLoading] = useState(true);
-    const [membersError, setMembersError] = useState<string | null>(null);
+    const memberList = useManagementPage(workspaceId, user?.userId, MEMBER_DEFAULTS, getWorkspaceMemberPage);
+    const invitationList = useManagementPage(workspaceId, user?.userId, INVITATION_DEFAULTS, getWorkspaceSentInvitationPage);
+    const { items: members, loading: membersLoading, error: membersError } = memberList;
+    const { items: invitations, loading: invitationsLoading, error: invitationsError } = invitationList;
     const [memberFeedback, setMemberFeedback] =
         useState<FeedbackState | null>(null);
-    const [invitations, setInvitations] =
-        useState<WorkspaceSentInvitation[]>([]);
-    const [invitationKeyword, setInvitationKeyword] = useState('');
-    const [invitationStatus, setInvitationStatus] =
-        useState<WorkspaceInvitationStatusFilter>('PENDING');
-    const [invitationsLoading, setInvitationsLoading] = useState(true);
-    const [invitationsError, setInvitationsError] = useState<string | null>(null);
     const [invitationFeedback, setInvitationFeedback] =
         useState<FeedbackState | null>(null);
     const [editingMember, setEditingMember] =
@@ -125,6 +208,7 @@ function MemberManagement({
     const [activeOwnerCount, setActiveOwnerCount] = useState<number | null>(null);
     const [isCheckingOwnerConstraint, setIsCheckingOwnerConstraint] = useState(false);
     const [isOwnerConfirmationOpen, setIsOwnerConfirmationOpen] = useState(false);
+    const [restoreRoleSubmit, setRestoreRoleSubmit] = useState(false);
     const [ownerConfirmationEmail, setOwnerConfirmationEmail] = useState('');
     const [removingMember, setRemovingMember] =
         useState<WorkspaceMember | null>(null);
@@ -140,8 +224,7 @@ function MemberManagement({
     const [inviteEmailError, setInviteEmailError] = useState('');
     const [modalError, setModalError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [cancellingInvitationIds, setCancellingInvitationIds] =
-        useState<Set<number>>(() => new Set());
+    const [cancellingInvitation, setCancellingInvitation] = useState<WorkspaceSentInvitation | null>(null);
     const inviteEmailRef = useRef<HTMLInputElement>(null);
     const ownerConfirmationRef = useRef<HTMLInputElement>(null);
     const ownerRemovalRef = useRef<HTMLInputElement>(null);
@@ -172,71 +255,16 @@ function MemberManagement({
 
     useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
-    /** 현재 멤버 필터를 서버 Mock에 전달하고 최신 목록으로 교체합니다. */
-    const loadMembers = useCallback(async () => {
-        try {
-            setMembersLoading(true);
-            setMembersError(null);
-            const response = await getWorkspaceMembers(workspaceId, {
-                keyword: memberKeyword,
-                status: memberStatus,
-                professionalRole,
-                workspaceRole
-            });
-
-            setMembers(response.data);
-        } catch (error) {
-            console.error(error);
-            setMembers([]);
-            setMembersError('멤버 목록을 불러오지 못했습니다.');
-        } finally {
-            setMembersLoading(false);
-        }
-    }, [
-        memberKeyword,
-        memberStatus,
-        professionalRole,
-        workspaceId,
-        workspaceRole
-    ]);
-
-    /**
-     * 기존 멤버 목록 API에 ACTIVE·OWNER 조건을 적용해 강등 가능 여부를 조회합니다.
-     * 화면에 적용된 검색 필터와 분리하여 숨겨진 OWNER도 권한 판단에 포함합니다.
-     */
+    /** 화면 필터와 관계없이 전체 활성 소유자 수로 마지막 소유자를 보호합니다. */
     const loadActiveOwnerCount = useCallback(async () => {
-        const response = await getWorkspaceMembers(workspaceId, {
-            status: 'ACTIVE',
-            workspaceRole: 'OWNER'
-        });
-
-        setActiveOwnerCount(response.data.length);
-        return response.data.length;
-    }, [workspaceId]);
-
-    /** 현재 초대 필터를 서버 Mock에 전달하고 발송 내역을 최신순으로 조회합니다. */
-    const loadInvitations = useCallback(async () => {
-        try {
-            setInvitationsLoading(true);
-            setInvitationsError(null);
-            const response = await getWorkspaceSentInvitations(workspaceId, {
-                keyword: invitationKeyword,
-                status: invitationStatus
-            });
-
-            setInvitations(response.data);
-        } catch (error) {
-            console.error(error);
-            setInvitations([]);
-            setInvitationsError('초대 내역을 불러오지 못했습니다.');
-        } finally {
-            setInvitationsLoading(false);
-        }
-    }, [invitationKeyword, invitationStatus, workspaceId]);
-
-    useEffect(() => {
-        void loadMembers();
-    }, [loadMembers]);
+        if (!user) throw new Error('로그인이 필요합니다.');
+        const response = await getWorkspaceMemberPage(workspaceId, {
+            status: 'ACTIVE', workspaceRole: 'OWNER', page: 1, size: 1
+        }, user.userId);
+        if (!response.success) throw new Error(response.message);
+        setActiveOwnerCount(response.data.totalCount);
+        return response.data.totalCount;
+    }, [workspaceId, user]);
 
     useEffect(() => {
         void loadActiveOwnerCount().catch(error => {
@@ -245,12 +273,9 @@ function MemberManagement({
         });
     }, [loadActiveOwnerCount]);
 
-    useEffect(() => {
-        void loadInvitations();
-    }, [loadInvitations]);
-
     /** 선택한 멤버의 현재 권한을 복사해 권한 변경 모달을 엽니다. */
     const openRoleModal = (member: WorkspaceMember) => {
+        setRestoreRoleSubmit(false);
         setEditingMember(member);
         setSelectedWorkspaceRole(member.workspaceRole);
         setIsOwnerConfirmationOpen(false);
@@ -317,6 +342,7 @@ function MemberManagement({
                 return;
             }
 
+            await memberList.load(memberList.page);
             setEditingMember(null);
             setIsOwnerConfirmationOpen(false);
             setOwnerConfirmationEmail('');
@@ -325,7 +351,6 @@ function MemberManagement({
                 message: response.message ?? '멤버 권한을 변경했습니다.'
             });
             onDirtyChange(false);
-            await loadMembers();
             await loadActiveOwnerCount();
         } catch (error) {
             console.error(error);
@@ -352,6 +377,7 @@ function MemberManagement({
             || selectedWorkspaceRole === 'OWNER';
 
         if (crossesOwnerBoundary) {
+            setRestoreRoleSubmit(document.activeElement === event.nativeEvent.submitter);
             // OWNER 강등은 이메일 확인을 요구하기 전에 최신 전체 OWNER 수로 먼저 차단합니다.
             if (
                 editingMember.workspaceRole === 'OWNER'
@@ -481,13 +507,13 @@ function MemberManagement({
                 return;
             }
 
+            await memberList.load(memberList.page);
             setRemovingMember(null);
             setOwnerRemovalEmail('');
             setMemberFeedback({
                 type: 'success',
                 message: response.message ?? '멤버를 제작팀에서 제외했습니다.'
             });
-            await loadMembers();
         } catch (error) {
             console.error(error);
             setModalError('멤버를 제외하지 못했습니다.');
@@ -530,13 +556,12 @@ function MemberManagement({
 
             setIsInviteModalOpen(false);
             setInviteEmail('');
-            setInvitationStatus('PENDING');
+            invitationList.change({ status: 'PENDING' });
             setInvitationFeedback({
                 type: 'success',
                 message: response.message ?? '멤버 초대를 보냈습니다.'
             });
             onDirtyChange(false);
-            await loadInvitations();
         } catch (error) {
             console.error(error);
             setModalError('멤버 초대를 보내지 못했습니다.');
@@ -547,14 +572,11 @@ function MemberManagement({
 
     /** 사용자가 확인한 유효 대기 초대를 취소하고 목록 상태를 갱신합니다. */
     const handleCancelInvitation = async (invitation: WorkspaceSentInvitation) => {
-        if (!window.confirm(`${invitation.email} 주소의 초대를 취소할까요?`)) {
-            return;
-        }
+        if (isSubmitting) return;
 
         try {
-            setCancellingInvitationIds(current => (
-                new Set(current).add(invitation.invitationId)
-            ));
+            setIsSubmitting(true);
+            setModalError(null);
             const response = await cancelWorkspaceMemberInvitation(
                 workspaceId,
                 invitation.invitationId,
@@ -562,24 +584,21 @@ function MemberManagement({
             );
 
             if (!response.success) {
-                setInvitationFeedback({ type: 'error', message: response.message });
+                setModalError(response.message);
                 return;
             }
 
+            await invitationList.load(invitationList.page);
+            setCancellingInvitation(null);
             setInvitationFeedback({
                 type: 'success',
                 message: response.message ?? '멤버 초대를 취소했습니다.'
             });
-            await loadInvitations();
         } catch (error) {
             console.error(error);
-            setInvitationFeedback({ type: 'error', message: '초대를 취소하지 못했습니다.' });
+            setModalError('초대를 취소하지 못했습니다.');
         } finally {
-            setCancellingInvitationIds(current => {
-                const next = new Set(current);
-                next.delete(invitation.invitationId);
-                return next;
-            });
+            setIsSubmitting(false);
         }
     };
 
@@ -598,7 +617,7 @@ function MemberManagement({
             <section className="settings-resource" aria-labelledby="member-management-title">
                 <div className="settings-resource__header">
                     <div>
-                        <h2 id="member-management-title">멤버 관리</h2>
+                        <h2 id="member-management-title" data-modal-list tabIndex={-1}>멤버 관리</h2>
                         <p>전문 역할과 제작팀 권한, 참여 상태를 확인하고 관리합니다.</p>
                         {actorRole === 'OWNER' && (
                             <p className="settings-member-self-exit-guide">
@@ -612,6 +631,8 @@ function MemberManagement({
                     <button
                         type="button"
                         className="settings-button settings-button--primary"
+                        id="member-invite-trigger"
+                        aria-haspopup="dialog"
                         onClick={() => {
                             setInviteEmail('');
                             setInviteEmailError('');
@@ -624,23 +645,27 @@ function MemberManagement({
                     </button>
                 </div>
 
-                <div className="settings-filters" aria-label="멤버 검색 조건">
-                    <label className="settings-filter settings-filter--keyword">
+                <FilterCard
+                    label="멤버 검색 조건"
+                    onReset={memberList.reset}
+                    resetDisabled={memberList.resetDisabled}
+                >
+                    <label>
                         <span>이름 또는 이메일</span>
                         <input
                             type="search"
-                            value={memberKeyword}
+                            value={memberList.filters.keyword}
                             placeholder="멤버 검색"
-                            onChange={event => setMemberKeyword(event.target.value)}
+                            onChange={event => memberList.change({ keyword: event.target.value })}
                         />
                     </label>
-                    <label className="settings-filter">
+                    <label>
                         <span>상태</span>
                         <select
-                            value={memberStatus}
-                            onChange={event => setMemberStatus(
-                                event.target.value as WorkspaceMemberStatus | 'ALL'
-                            )}
+                            value={memberList.filters.status}
+                            onChange={event => memberList.change({
+                                status: event.target.value as WorkspaceMemberStatus | 'ALL'
+                            })}
                         >
                             <option value="ALL">전체</option>
                             {Object.entries(MEMBER_STATUS_LABELS).map(([value, label]) => (
@@ -648,13 +673,13 @@ function MemberManagement({
                             ))}
                         </select>
                     </label>
-                    <label className="settings-filter">
+                    <label>
                         <span>전문 역할</span>
                         <select
-                            value={professionalRole}
-                            onChange={event => setProfessionalRole(
-                                event.target.value as UserRole | 'ALL'
-                            )}
+                            value={memberList.filters.professionalRole}
+                            onChange={event => memberList.change({
+                                professionalRole: event.target.value as UserRole | 'ALL'
+                            })}
                         >
                             <option value="ALL">전체</option>
                             {PROFESSIONAL_ROLE_OPTIONS.map(role => (
@@ -662,13 +687,13 @@ function MemberManagement({
                             ))}
                         </select>
                     </label>
-                    <label className="settings-filter">
+                    <label>
                         <span>제작팀 권한</span>
                         <select
-                            value={workspaceRole}
-                            onChange={event => setWorkspaceRole(
-                                event.target.value as WorkspaceRole | 'ALL'
-                            )}
+                            value={memberList.filters.workspaceRole}
+                            onChange={event => memberList.change({
+                                workspaceRole: event.target.value as WorkspaceRole | 'ALL'
+                            })}
                         >
                             <option value="ALL">전체</option>
                             {Object.entries(WORKSPACE_ROLE_LABELS).map(([value, label]) => (
@@ -676,7 +701,7 @@ function MemberManagement({
                             ))}
                         </select>
                     </label>
-                </div>
+                </FilterCard>
 
                 {memberFeedback && (
                     <FeedbackMessage type={memberFeedback.type} message={memberFeedback.message} />
@@ -687,7 +712,7 @@ function MemberManagement({
                 ) : membersError ? (
                     <div className="settings-state settings-state--error">
                         <FeedbackMessage type="error" message={membersError} />
-                        <button type="button" className="settings-button" onClick={() => void loadMembers()}>
+                        <button type="button" className="settings-button" onClick={() => void memberList.load(memberList.page)}>
                             다시 시도
                         </button>
                     </div>
@@ -701,6 +726,7 @@ function MemberManagement({
                         {members.map(member => (
                             <li
                                 key={member.workspaceMemberId}
+                                data-member-id={member.workspaceMemberId}
                                 className={member.status === 'ACTIVE'
                                     ? 'settings-member-card'
                                     : 'settings-member-card settings-member-card--inactive'
@@ -731,12 +757,13 @@ function MemberManagement({
                                 </div>
                                 <div className="settings-member-card__actions">
                                     {actorRole === 'OWNER' && member.status === 'ACTIVE' && (
-                                        <button type="button" className="settings-button" onClick={() => openRoleModal(member)}>
+                                        <button id={`member-role-${member.workspaceMemberId}`} type="button" className="settings-button" onClick={() => openRoleModal(member)}>
                                             권한 변경
                                         </button>
                                     )}
                                     {canRemoveMember(member) && (
                                         <button
+                                            id={`member-remove-${member.workspaceMemberId}`}
                                             type="button"
                                             className="settings-button settings-button--danger"
                                             disabled={checkingDepartureMemberId !== null}
@@ -753,40 +780,47 @@ function MemberManagement({
                         ))}
                     </ul>
                 )}
+                {!memberList.loading && !memberList.error && (
+                    <ManagementPagination label="멤버 목록 페이지" {...memberList} />
+                )}
             </section>
 
             <section className="settings-resource" aria-labelledby="invitation-management-title">
                 <div className="settings-resource__header">
                     <div>
-                        <h2 id="invitation-management-title">보낸 초대</h2>
+                        <h2 id="invitation-management-title" data-modal-list tabIndex={-1}>보낸 초대</h2>
                         <p>멤버 초대의 진행 상태를 확인하고 유효한 대기 초대를 취소합니다.</p>
                     </div>
                 </div>
 
-                <div className="settings-filters settings-filters--invitation" aria-label="초대 검색 조건">
-                    <label className="settings-filter settings-filter--keyword">
+                <FilterCard
+                    label="초대 검색 조건"
+                    onReset={invitationList.reset}
+                    resetDisabled={invitationList.resetDisabled}
+                >
+                    <label>
                         <span>이메일</span>
                         <input
                             type="search"
-                            value={invitationKeyword}
+                            value={invitationList.filters.keyword}
                             placeholder="초대 이메일 검색"
-                            onChange={event => setInvitationKeyword(event.target.value)}
+                            onChange={event => invitationList.change({ keyword: event.target.value })}
                         />
                     </label>
-                    <label className="settings-filter">
+                    <label>
                         <span>상태</span>
                         <select
-                            value={invitationStatus}
-                            onChange={event => setInvitationStatus(
-                                event.target.value as WorkspaceInvitationStatusFilter
-                            )}
+                            value={invitationList.filters.status}
+                            onChange={event => invitationList.change({
+                                status: event.target.value as WorkspaceInvitationStatusFilter
+                            })}
                         >
                             {Object.entries(INVITATION_STATUS_LABELS).map(([value, label]) => (
                                 <option key={value} value={value}>{label}</option>
                             ))}
                         </select>
                     </label>
-                </div>
+                </FilterCard>
 
                 {invitationFeedback && (
                     <FeedbackMessage type={invitationFeedback.type} message={invitationFeedback.message} />
@@ -797,7 +831,7 @@ function MemberManagement({
                 ) : invitationsError ? (
                     <div className="settings-state settings-state--error">
                         <FeedbackMessage type="error" message={invitationsError} />
-                        <button type="button" className="settings-button" onClick={() => void loadInvitations()}>
+                        <button type="button" className="settings-button" onClick={() => void invitationList.load(invitationList.page)}>
                             다시 시도
                         </button>
                     </div>
@@ -810,7 +844,6 @@ function MemberManagement({
                     <ul className="settings-invitation-list">
                         {invitations.map(invitation => {
                             const displayStatus = getInvitationDisplayStatus(invitation);
-                            const isCancelling = cancellingInvitationIds.has(invitation.invitationId);
 
                             return (
                                 <li key={invitation.invitationId} className="settings-invitation-card">
@@ -826,12 +859,15 @@ function MemberManagement({
                                     </span>
                                     {displayStatus === 'PENDING' && (
                                         <button
+                                            id={`invite-cancel-${invitation.invitationId}`}
                                             type="button"
                                             className="settings-button settings-button--danger"
-                                            disabled={isCancelling}
-                                            onClick={() => void handleCancelInvitation(invitation)}
+                                            onClick={() => {
+                                                setModalError(null);
+                                                setCancellingInvitation(invitation);
+                                            }}
                                         >
-                                            {isCancelling ? '취소 중...' : '초대 취소'}
+                                            초대 취소
                                         </button>
                                     )}
                                 </li>
@@ -839,10 +875,15 @@ function MemberManagement({
                         })}
                     </ul>
                 )}
+                {!invitationList.loading && !invitationList.error && (
+                    <ManagementPagination label="초대 목록 페이지" {...invitationList} />
+                )}
             </section>
 
             {editingMember && !isOwnerConfirmationOpen && (
-                <SettingsModal
+                <ModalDialog
+                    focusFallback={() => memberFocus(editingMember, 'role')}
+                    closeDisabled={isSubmitting || isCheckingOwnerConstraint}
                     titleId="member-role-form-title"
                     title="제작팀 권한 변경"
                     description="전문 역할은 유지하고 제작팀 안에서의 관리 권한만 변경합니다."
@@ -855,9 +896,10 @@ function MemberManagement({
                             <span>{editingMember.email}</span>
                         </p>
                         <div className="settings-field">
-                            <label htmlFor="member-workspace-role">제작팀 권한</label>
+                            <label htmlFor="member-workspace-role">제작팀 권한 <span>필수</span></label>
                             <select
-                                data-autofocus
+                                data-autofocus={!restoreRoleSubmit || undefined}
+                                required
                                 id="member-workspace-role"
                                 value={selectedWorkspaceRole}
                                 disabled={isSubmitting}
@@ -896,7 +938,7 @@ function MemberManagement({
                         </p>
                         <div className="settings-form__actions">
                             <button type="button" className="settings-button" disabled={isSubmitting} onClick={closeEditableModal}>취소</button>
-                            <button type="submit" className="settings-button settings-button--primary" disabled={isSubmitting || isCheckingOwnerConstraint || isEditingLastOwner || !roleFormDirty}>
+                            <button type="submit" data-autofocus={restoreRoleSubmit || undefined} className="settings-button settings-button--primary" disabled={isSubmitting || isCheckingOwnerConstraint || isEditingLastOwner || !roleFormDirty}>
                                 {isCheckingOwnerConstraint
                                     ? '확인 중...'
                                     : isSubmitting ? '저장 중...' : '변경 저장'
@@ -904,11 +946,13 @@ function MemberManagement({
                             </button>
                         </div>
                     </form>
-                </SettingsModal>
+                </ModalDialog>
             )}
 
             {editingMember && isOwnerConfirmationOpen && (
-                <SettingsModal
+                <ModalDialog
+                    focusFallback={() => memberFocus(editingMember, 'role')}
+                    closeDisabled={isSubmitting}
                     titleId="owner-role-confirmation-title"
                     title={isOwnerPromotion
                         ? '소유자 권한을 부여할까요?'
@@ -956,12 +1000,13 @@ function MemberManagement({
 
                         <div className="settings-field">
                             <label htmlFor="owner-confirmation-email">
-                                확인을 위해 <strong>{editingMember.email}</strong>을 입력해 주세요.
+                                확인을 위해 <strong>{editingMember.email}</strong>을 입력해 주세요. (필수)
                             </label>
                             <input
                                 ref={ownerConfirmationRef}
                                 data-autofocus
                                 id="owner-confirmation-email"
+                                required
                                 type="email"
                                 value={ownerConfirmationEmail}
                                 autoComplete="off"
@@ -1004,11 +1049,12 @@ function MemberManagement({
                             </button>
                         </div>
                     </form>
-                </SettingsModal>
+                </ModalDialog>
             )}
 
             {departureMember && departureImpact && (
                 <WorkspaceDepartureBlocker
+                    focusFallback={() => memberFocus(departureMember, 'remove')}
                     workspaceName={currentWorkspace?.name ?? '현재 제작팀'}
                     targetName={departureMember.name}
                     impact={departureImpact}
@@ -1030,7 +1076,9 @@ function MemberManagement({
             )}
 
             {removingMember && (
-                <SettingsModal
+                <ModalDialog
+                    focusFallback={() => memberFocus(removingMember, 'remove')}
+                    closeDisabled={isSubmitting}
                     titleId="member-remove-title"
                     title={isRemovingOwner
                         ? '소유자를 제작팀에서 제외할까요?'
@@ -1066,12 +1114,13 @@ function MemberManagement({
                                 </div>
                                 <div className="settings-field">
                                     <label htmlFor="owner-removal-email">
-                                        확인을 위해 <strong>{removingMember.email}</strong>을 입력해 주세요.
+                                        확인을 위해 <strong>{removingMember.email}</strong>을 입력해 주세요. (필수)
                                     </label>
                                     <input
                                         ref={ownerRemovalRef}
                                         data-autofocus
                                         id="owner-removal-email"
+                                        required
                                         type="email"
                                         value={ownerRemovalEmail}
                                         autoComplete="off"
@@ -1115,12 +1164,40 @@ function MemberManagement({
                             </button>
                         </div>
                     </div>
-                </SettingsModal>
+                </ModalDialog>
+            )}
+
+            {cancellingInvitation && (
+                <ModalDialog
+                    titleId="invitation-cancel-title"
+                    title="초대 취소"
+                    description={`${cancellingInvitation.email} 주소로 보낸 초대를 취소할까요?`}
+                    closeDisabled={isSubmitting}
+                    focusFallback={() => {
+                        const index = invitations.indexOf(cancellingInvitation);
+                        const next = invitations[index + 1];
+                        return document.getElementById(`invite-cancel-${next?.invitationId}`)
+                            ?? document.getElementById('invitation-management-title');
+                    }}
+                    onRequestClose={() => setCancellingInvitation(null)}
+                >
+                    <div className="settings-confirmation">
+                        {modalError && <FeedbackMessage type="error" message={modalError} />}
+                        <div className="settings-form__actions">
+                            <button data-autofocus type="button" className="settings-button" disabled={isSubmitting} onClick={() => setCancellingInvitation(null)}>닫기</button>
+                            <button type="button" className="settings-button settings-button--danger" disabled={isSubmitting} onClick={() => void handleCancelInvitation(cancellingInvitation)}>
+                                {isSubmitting ? '취소 중...' : '초대 취소'}
+                            </button>
+                        </div>
+                    </div>
+                </ModalDialog>
             )}
 
             {isInviteModalOpen && (
-                <SettingsModal
+                <ModalDialog
+                    closeDisabled={isSubmitting}
                     titleId="member-invite-title"
+                    focusFallback={() => document.getElementById('member-invite-trigger')}
                     title="멤버 초대"
                     description="이메일로 초대하며 수락한 사용자는 일반 멤버로 참여합니다."
                     onRequestClose={closeEditableModal}
@@ -1128,11 +1205,12 @@ function MemberManagement({
                     <form className="settings-form" onSubmit={handleInviteSubmit} noValidate>
                         {modalError && <FeedbackMessage type="error" message={modalError} />}
                         <div className="settings-field">
-                            <label htmlFor="member-invite-email">이메일</label>
+                            <label htmlFor="member-invite-email">이메일 <span>필수</span></label>
                             <input
                                 ref={inviteEmailRef}
                                 data-autofocus
                                 id="member-invite-email"
+                                required
                                 type="email"
                                 value={inviteEmail}
                                 maxLength={255}
@@ -1156,7 +1234,7 @@ function MemberManagement({
                             </button>
                         </div>
                     </form>
-                </SettingsModal>
+                </ModalDialog>
             )}
         </div>
     );

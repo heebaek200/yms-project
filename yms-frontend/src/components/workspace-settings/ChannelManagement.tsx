@@ -12,7 +12,7 @@ import type {
 } from '../../types/workspaceSettings';
 import type { WorkspaceRole } from '../../types/workspace';
 import FeedbackMessage, { type FeedbackMessageType } from '../common/FeedbackMessage';
-import SettingsModal from './SettingsModal';
+import ModalDialog from '../common/ModalDialog';
 import { normalizeRateInput } from '../../utils/format';
 
 type ChannelManagementProps = {
@@ -377,7 +377,7 @@ function ChannelManagement({
         <section className="settings-resource" aria-labelledby="channel-management-title">
             <div className="settings-resource__header">
                 <div>
-                    <h2 id="channel-management-title">채널 관리</h2>
+                    <h2 id="channel-management-title" data-modal-list tabIndex={-1}>채널 관리</h2>
                     <p>프로젝트에서 사용할 채널과 YouTube 연동 상태를 관리합니다.</p>
                 </div>
 
@@ -412,7 +412,7 @@ function ChannelManagement({
                         const channelError = channelErrors[channel.channelId];
 
                         return (
-                            <li key={channel.channelId} className={`settings-card ${channel.active ? '' : 'settings-card--inactive'}`}>
+                            <li key={channel.channelId} id={`settings-channel-${channel.channelId}`} className={`settings-card ${channel.active ? '' : 'settings-card--inactive'}`}>
                                 <div className="settings-card__heading">
                                     <div>
                                         <h3>{channel.name}</h3>
@@ -456,8 +456,9 @@ function ChannelManagement({
             )}
 
             {isModalOpen && (
-                <SettingsModal
+                <ModalDialog
                     titleId="channel-form-title"
+                    closeDisabled={isSubmitting}
                     title={editingChannel ? '채널 수정' : '채널 추가'}
                     description="채널명만 필수이며 YouTube 정보는 나중에 입력해도 됩니다."
                     onRequestClose={closeModal}
@@ -468,8 +469,8 @@ function ChannelManagement({
                         )}
 
                         <div className="settings-field">
-                            <label htmlFor="channel-name">채널명</label>
-                            <input data-autofocus id="channel-name" value={formValues.name} maxLength={150} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? 'channel-name-error' : undefined} onChange={event => updateFormValue('name', event.target.value)} />
+                            <label htmlFor="channel-name">채널명 <span>필수</span></label>
+                            <input data-autofocus id="channel-name" required value={formValues.name} maxLength={150} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.name)} aria-describedby={fieldErrors.name ? 'channel-name-error' : undefined} onChange={event => updateFormValue('name', event.target.value)} />
                             {fieldErrors.name && <p id="channel-name-error" className="settings-field__error">{fieldErrors.name}</p>}
                         </div>
 
@@ -483,18 +484,18 @@ function ChannelManagement({
                             <div className="settings-field">
                                 <label htmlFor="channel-long-rate">롱폼 기본 단가 <span>선택</span></label>
                                 <div className="settings-amount-input">
-                                    <input id="channel-long-rate" inputMode="decimal" value={formValues.longFormRate} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.longFormRate)} onChange={event => updateFormValue('longFormRate', event.target.value)} onBlur={() => normalizeRateField('longFormRate')} />
+                                    <input id="channel-long-rate" inputMode="decimal" value={formValues.longFormRate} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.longFormRate)} aria-describedby={fieldErrors.longFormRate ? 'channel-long-rate-error' : undefined} onChange={event => updateFormValue('longFormRate', event.target.value)} onBlur={() => normalizeRateField('longFormRate')} />
                                     <span>원</span>
                                 </div>
-                                {fieldErrors.longFormRate && <p className="settings-field__error">{fieldErrors.longFormRate}</p>}
+                                {fieldErrors.longFormRate && <p id="channel-long-rate-error" className="settings-field__error">{fieldErrors.longFormRate}</p>}
                             </div>
                             <div className="settings-field">
                                 <label htmlFor="channel-short-rate">쇼츠 기본 단가 <span>선택</span></label>
                                 <div className="settings-amount-input">
-                                    <input id="channel-short-rate" inputMode="decimal" value={formValues.shortFormRate} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.shortFormRate)} onChange={event => updateFormValue('shortFormRate', event.target.value)} onBlur={() => normalizeRateField('shortFormRate')} />
+                                    <input id="channel-short-rate" inputMode="decimal" value={formValues.shortFormRate} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.shortFormRate)} aria-describedby={fieldErrors.shortFormRate ? 'channel-short-rate-error' : undefined} onChange={event => updateFormValue('shortFormRate', event.target.value)} onBlur={() => normalizeRateField('shortFormRate')} />
                                     <span>원</span>
                                 </div>
-                                {fieldErrors.shortFormRate && <p className="settings-field__error">{fieldErrors.shortFormRate}</p>}
+                                {fieldErrors.shortFormRate && <p id="channel-short-rate-error" className="settings-field__error">{fieldErrors.shortFormRate}</p>}
                             </div>
                         </div>
 
@@ -502,21 +503,21 @@ function ChannelManagement({
 
                         <div className="settings-field">
                             <label htmlFor="channel-youtube-id">YouTube Channel ID <span>선택</span></label>
-                            <input id="channel-youtube-id" value={formValues.youtubeChannelId} maxLength={64} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.youtubeChannelId)} onChange={event => updateFormValue('youtubeChannelId', event.target.value)} />
-                            {fieldErrors.youtubeChannelId && <p className="settings-field__error">{fieldErrors.youtubeChannelId}</p>}
+                            <input id="channel-youtube-id" value={formValues.youtubeChannelId} maxLength={64} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.youtubeChannelId)} aria-describedby={fieldErrors.youtubeChannelId ? 'channel-youtube-id-error' : undefined} onChange={event => updateFormValue('youtubeChannelId', event.target.value)} />
+                            {fieldErrors.youtubeChannelId && <p id="channel-youtube-id-error" className="settings-field__error">{fieldErrors.youtubeChannelId}</p>}
                         </div>
 
                         <div className="settings-field">
                             <label htmlFor="channel-youtube-url">YouTube Channel URL <span>선택</span></label>
-                            <input id="channel-youtube-url" type="url" value={formValues.youtubeChannelUrl} maxLength={255} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.youtubeChannelUrl)} onChange={event => updateFormValue('youtubeChannelUrl', event.target.value)} />
-                            {fieldErrors.youtubeChannelUrl && <p className="settings-field__error">{fieldErrors.youtubeChannelUrl}</p>}
+                            <input id="channel-youtube-url" type="url" value={formValues.youtubeChannelUrl} maxLength={255} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.youtubeChannelUrl)} aria-describedby={fieldErrors.youtubeChannelUrl ? 'channel-youtube-url-error' : undefined} onChange={event => updateFormValue('youtubeChannelUrl', event.target.value)} />
+                            {fieldErrors.youtubeChannelUrl && <p id="channel-youtube-url-error" className="settings-field__error">{fieldErrors.youtubeChannelUrl}</p>}
                         </div>
 
                         <div className="settings-field">
                             <label htmlFor="channel-description">설명 <span>선택</span></label>
-                            <textarea id="channel-description" value={formValues.description} maxLength={500} rows={4} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.description)} onChange={event => updateFormValue('description', event.target.value)} />
+                            <textarea id="channel-description" value={formValues.description} maxLength={500} rows={4} disabled={isSubmitting} aria-invalid={Boolean(fieldErrors.description)} aria-describedby={fieldErrors.description ? 'channel-description-error' : undefined} onChange={event => updateFormValue('description', event.target.value)} />
                             <div className="settings-field__meta">
-                                {fieldErrors.description && <p className="settings-field__error">{fieldErrors.description}</p>}
+                                {fieldErrors.description && <p id="channel-description-error" className="settings-field__error">{fieldErrors.description}</p>}
                                 <span>{formValues.description.length}/500</span>
                             </div>
                         </div>
@@ -532,12 +533,17 @@ function ChannelManagement({
                             </button>
                         </div>
                     </form>
-                </SettingsModal>
+                </ModalDialog>
             )}
 
             {removingChannel && (
-                <SettingsModal
+                <ModalDialog
                     titleId="channel-remove-title"
+                    closeDisabled={deletingChannelIds.has(removingChannel.channelId)}
+                    focusFallback={() => {
+                        const next = channels[channels.indexOf(removingChannel) + 1];
+                        return document.querySelector<HTMLElement>(`#settings-channel-${next?.channelId} button:enabled`);
+                    }}
                     title="채널을 관리에서 제거"
                     description={`${removingChannel.name} 채널을 YMS 관리 목록에서 제거합니다.`}
                     onRequestClose={() => {
@@ -576,7 +582,7 @@ function ChannelManagement({
                             </button>
                         </div>
                     </div>
-                </SettingsModal>
+                </ModalDialog>
             )}
         </section>
     );

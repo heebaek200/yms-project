@@ -3,52 +3,133 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>SCR-11 작업자 정산</title>
+    <title>SCR-11A 정산 관리 / SCR-11B 내 정산</title>
     <link rel="stylesheet" href="./wireframe.css">
 </head>
 <body>
 <main class="wireframe-page">
     <header class="wireframe-header">
-        <h1>SCR-11. 작업자 정산</h1>
-        <p>관리: OWNER / ADMIN · 개인 조회: 작업자 본인</p>
+        <h1>SCR-11A 정산 관리 / SCR-11B 내 정산</h1>
+        <p>정산 관리(OWNER / ADMIN) · 내 정산(MEMBER 본인)</p>
     </header>
 
-    <div class="toolbar">
-        <input type="month">
-        <select><option>상태: 전체</option><option>DRAFT</option><option>CONFIRMED</option><option>PAID</option></select>
-        <button class="small-button" type="button">+ 정산 생성</button>
-    </div>
-
-    <section class="screen-frame">
-        <h2 class="section-title">관리자 정산 목록</h2>
+    <section class="screen-frame" aria-labelledby="workspace-settlement-title">
+        <div class="row between wrap">
+            <h2 class="section-title" id="workspace-settlement-title" tabindex="-1">SCR-11A. 정산 관리</h2>
+            <button class="small-button" type="button">정산 생성</button>
+        </div>
+        <div class="toolbar filter-row" role="group" aria-label="정산 필터">
+            <div class="filter-fields">
+                <label class="filter-field">
+                    <span>시작일</span>
+                    <input type="date">
+                </label>
+                <label class="filter-field">
+                    <span>종료일</span>
+                    <input type="date">
+                </label>
+                <label class="filter-field">
+                    <span>작업자 이름 검색</span>
+                    <input type="search" value="이" role="combobox" aria-autocomplete="list" aria-expanded="true"
+                           aria-controls="worker-results" aria-describedby="selected-worker">
+                </label>
+                <label class="filter-field">
+                    <span>상태</span>
+                    <select><option>전체</option><option>초안</option><option>확정</option><option>지급 완료</option></select>
+                </label>
+            </div>
+            <button class="small-button filter-reset" type="button" aria-label="정산 관리 필터 초기화">초기화</button>
+        </div>
+        <section class="panel" aria-label="작업자 검색 결과">
+            <p id="selected-worker">선택한 작업자 <strong>김편집</strong></p>
+            <ul id="worker-results" class="list" role="listbox" aria-label="작업자 선택">
+                <li class="list-item" role="option" aria-selected="false">전체</li>
+                <li class="list-item" role="option" aria-selected="false">이디자</li>
+                <li class="list-item" role="option" aria-selected="false">이촬영 · 탈퇴</li>
+                <li class="list-item" role="option" aria-selected="false">이작가 · 제외됨</li>
+            </ul>
+            <nav class="row wrap" aria-label="작업자 검색 결과 페이지">
+                <button class="small-button" type="button">이전</button>
+                <span aria-current="page">2 / 3</span>
+                <button class="small-button" type="button">다음</button>
+            </nav>
+        </section>
+        <h3 id="workspace-settlement-list-title" tabindex="-1">정산 목록</h3>
         <div class="table-wrap">
-            <table class="table">
-                <tr><th>작업자</th><th>작업 수</th><th>금액</th><th>상태</th><th>액션</th></tr>
-                <tr><td>김편집</td><td>5</td><td>1,200,000</td><td>DRAFT</td><td><button class="small-button">재계산</button> <button class="small-button">확정</button></td></tr>
-                <tr><td>이디자</td><td>2</td><td>350,000</td><td>CONFIRMED</td><td><button class="small-button">PAID 처리</button></td></tr>
-                <tr><td>박자막</td><td>3</td><td>420,000</td><td>PAID</td><td>-</td></tr>
+            <table class="table" aria-labelledby="workspace-settlement-list-title">
+                <tr><th>작업자</th><th>기간</th><th>작업 수</th><th>금액</th><th>상태</th><th>상세</th></tr>
+                <tr><td>김편집</td><td>2026년 9월</td><td>2</td><td>1,200,000원</td><td>초안</td><td><button class="small-button" type="button" disabled>선택됨</button></td></tr>
+                <tr><td>김편집</td><td>2026년 8월</td><td>2</td><td>350,000원</td><td>확정</td><td><button class="small-button" type="button">상세 보기</button></td></tr>
+                <tr><td>김편집</td><td>2026년 7월</td><td>3</td><td>420,000원</td><td>지급 완료</td><td><button class="small-button" type="button">상세 보기</button></td></tr>
             </table>
         </div>
+        <section class="panel" aria-labelledby="workspace-settlement-detail-title">
+            <h3 class="section-title" id="workspace-settlement-detail-title" tabindex="-1">김편집 · 2026년 9월 <span class="badge">초안</span></h3>
+            <ul class="list">
+                <li class="list-item">카메라 리뷰 · 종합 편집 · 09-15 · 700,000원</li>
+                <li class="list-item">여름 브이로그 · 종합 편집 · 09-21 · 500,000원</li>
+            </ul>
+            <div class="row between wrap">
+                <strong>합계 1,200,000원</strong>
+                <div class="row wrap">
+                    <button class="small-button" type="button">재계산</button>
+                    <button class="small-button" type="button" aria-haspopup="dialog" aria-controls="settlement-confirm">정산 확정</button>
+                    <button class="small-button" type="button">초안 삭제</button>
+                </div>
+            </div>
+        </section>
+        <section class="modal-preview" style="margin-top: 16px;">
+            <div class="screen-label">SCR-11A-M01. 정산 확정 확인 모달</div>
+            <div class="modal-box" id="settlement-confirm" role="dialog" aria-labelledby="confirm-title">
+                <div class="row between modal-header">
+                    <h3 id="confirm-title">정산 확정</h3>
+                    <button class="small-button" type="button" aria-label="정산 확정 닫기">×</button>
+                </div>
+                <p>김편집 · 2026년 9월 · 작업 2건</p>
+                <ul class="list" aria-label="확정할 작업">
+                    <li class="list-item">카메라 리뷰 · 종합 편집 · 09-15 · 700,000원</li>
+                    <li class="list-item">여름 브이로그 · 종합 편집 · 09-21 · 500,000원</li>
+                </ul>
+                <p>합계 1,200,000원 · 확정을 되돌릴 수 없습니다.</p>
+                <div class="row modal-actions">
+                    <button class="small-button" type="button">취소</button>
+                    <button class="small-button" type="button">정산 확정</button>
+                </div>
+            </div>
+        </section>
     </section>
 
-    <div class="grid-2" style="margin-top:16px;">
-        <section class="panel">
-            <h2 class="section-title">선택 정산 상세</h2>
+    <section class="screen-frame" aria-labelledby="my-settlement-title" style="margin-top:16px;">
+        <h2 class="section-title" id="my-settlement-title" tabindex="-1">SCR-11B. 내 정산</h2>
+        <div class="toolbar filter-row" role="group" aria-label="내 정산 필터">
+            <div class="filter-fields">
+                <label class="filter-field">
+                    <span>시작일</span>
+                    <input type="date">
+                </label>
+                <label class="filter-field">
+                    <span>종료일</span>
+                    <input type="date">
+                </label>
+                <label class="filter-field">
+                    <span>상태</span>
+                    <select><option>전체</option><option>초안</option><option>확정</option><option>지급 완료</option></select>
+                </label>
+            </div>
+            <button class="small-button filter-reset" type="button" aria-label="내 정산 필터 초기화">초기화</button>
+        </div>
+        <h3 id="my-settlement-list-title" tabindex="-1">정산 목록</h3>
+        <p>2026년 9월 · 작업 3건 · 지급 대기 금액 550,000원 <span class="badge">확정</span></p>
+        <section class="panel" aria-labelledby="my-settlement-detail-title">
+            <h3 class="section-title" id="my-settlement-detail-title" tabindex="-1">선택 정산 상세</h3>
             <ul class="list">
-                <li class="list-item">카메라 리뷰 · 종합 편집 · 300,000원</li>
-                <li class="list-item">여름 브이로그 · 가편집 · 150,000원</li>
-                <li class="list-item">Shorts #1 · 편집 · 100,000원</li>
+                <li class="list-item">카메라 리뷰 · 종합 편집 · 09-15 · 300,000원</li>
+                <li class="list-item">여름 브이로그 · 가편집 · 09-21 · 150,000원</li>
+                <li class="list-item">Shorts #1 · 편집 · 09-24 · 100,000원</li>
             </ul>
             <p><strong>합계: 550,000원</strong></p>
         </section>
-
-        <section class="panel">
-            <h2 class="section-title">작업자 개인 화면 예시</h2>
-            <p>2026년 9월</p>
-            <p>확정 금액: 550,000원</p>
-            <p>상태: <span class="badge">CONFIRMED</span></p>
-        </section>
-    </div>
+    </section>
 </main>
 </body>
 </html>

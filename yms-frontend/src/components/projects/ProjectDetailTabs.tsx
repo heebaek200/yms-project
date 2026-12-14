@@ -1,7 +1,5 @@
 import { NavLink, useLocation } from 'react-router';
 
-import './ProjectDetailTabs.css';
-
 type ProjectDetailTabsProps = {
     projectId: number;
 };

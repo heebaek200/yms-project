@@ -11,6 +11,12 @@ export type ApiErrorKind =
     | 'TIMEOUT'
     | 'UNKNOWN';
 
+/** 같은 조회 요청으로 복구할 수 있는 연결·시간 초과·일시적 서버 장애만 재시도합니다. */
+export function isRetryableReadError(errorCode: string): boolean {
+    return ['NETWORK_ERROR', 'REQUEST_TIMEOUT', 'INTERNAL_SERVER_ERROR', 'SERVICE_UNAVAILABLE',
+        'HTTP_408', 'HTTP_500', 'HTTP_502', 'HTTP_503', 'HTTP_504'].includes(errorCode);
+}
+
 /**
  * 화면과 API 모듈이 동일한 방식으로 처리할 수 있는 통신 오류입니다.
  * 서버 오류라면 HTTP 상태·업무 오류 코드·필드 오류를 함께 보존합니다.

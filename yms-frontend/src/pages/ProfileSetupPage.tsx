@@ -1,8 +1,10 @@
+import Brand from '../components/common/Brand';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import type { UserRole } from '../types/auth';
 import { PROFESSIONAL_ROLE_OPTIONS } from '../professionalRoles';
 import { isValidName } from '../utils/validation';
+import './AuthForm.css';
 import './ProfileSetupPage.css';
 import { getProfile, updateProfile } from '../api/users/profile';
 import { loadStoredAuth } from '../auth/authStorage';
@@ -26,6 +28,7 @@ function ProfileSetupPage() {
         user?.roles ?? []
     );
     const [nameError, setNameError] = useState('');
+    const [rolesError, setRolesError] = useState('');
 
     const [nameFlash, setNameFlash] = useState(0);
 
@@ -81,6 +84,7 @@ function ProfileSetupPage() {
      * 복수 역할을 허용하되 동일한 역할은 한 번만 포함되도록 토글합니다.
      */
     const handleRoleChange = (role: UserRole) => {
+        setRolesError('');
         setSelectedRoles(prev =>
             prev.includes(role)
                 ? prev.filter(item => item !== role)
@@ -102,6 +106,7 @@ function ProfileSetupPage() {
         let hasError = false;
 
         setNameError("");
+        setRolesError('');
         setSetupError("");
 
         if (!name.trim()) {
@@ -143,6 +148,11 @@ function ProfileSetupPage() {
                             setNameFlash(prev => prev + 1);
                             handled = true;
                         }
+
+                        if (error.field === 'roles') {
+                            setRolesError(error.reason);
+                            handled = true;
+                        }
                     });
 
                     if (!handled) {
@@ -182,23 +192,17 @@ function ProfileSetupPage() {
         <main className="setup-page">
             <section className="setup-panel">
                 <header className="setup-header">
-                    <img
-                        src="/icons/yms-icon-128x128.png"
-                        alt="YMS"
-                    />
-
+                    <Brand />
                     <h1>프로필 설정</h1>
                 </header>
 
-                <form className="setup-form" onSubmit={handleSetupSubmit}>
+                <form className="setup-form" noValidate onSubmit={handleSetupSubmit}>
 
                     <section className="setup-section">
                         <h2>기본 프로필 정보</h2>
 
                         <div className="form-field">
-                            <label htmlFor="setup-email">
-                                이메일
-                            </label>
+                            <label htmlFor="setup-email">이메일 <span>읽기 전용</span></label>
 
                             <input
                                 id="setup-email"
@@ -215,30 +219,39 @@ function ProfileSetupPage() {
                             }`
                             : ""
                             }`}>
-                            <label htmlFor="setup-name">
-                                이름 / 닉네임
-                            </label>
+                            <label htmlFor="setup-name">이름 / 닉네임 <span>필수</span></label>
 
                             <input
                                 id="setup-name"
+                                aria-invalid={Boolean(nameError)}
+                                aria-describedby={nameError ? 'setup-name-error' : undefined}
                                 type="text"
                                 value={name}
                                 required
                                 minLength={2}
                                 maxLength={50}
-                                onChange={(e) => setName(e.target.value)}
+                                onChange={(e) => {
+                                    setName(e.target.value);
+                                    setNameError('');
+                                }}
                             />
 
                             {nameError && (
-                                <p className="form-error">{nameError}</p>
+                                <p id="setup-name-error" className="form-error" role="alert">{nameError}</p>
                             )}
                         </div>
                     </section>
 
                     <section className="setup-section">
-                        <h2>전문 역할 설정</h2>
+                        <h2 id="setup-roles-title">전문 역할 설정 <span>필수 · 1개 이상</span></h2>
 
-                        <div className="role-options">
+                        <div
+                            className="role-options"
+                            role="group"
+                            aria-labelledby="setup-roles-title"
+                            aria-invalid={Boolean(rolesError)}
+                            aria-describedby={`setup-role-guide${hasRole ? '' : ' setup-role-hint'}${rolesError ? ' setup-roles-error' : ''}`}
+                        >
                             {PROFESSIONAL_ROLE_OPTIONS.map(role => (
                                 <label key={role.value} className="role-option">
                                     <input
@@ -251,17 +264,21 @@ function ProfileSetupPage() {
                             ))}
                         </div>
 
-                        <p className="setup-role-guide">전문 역할은 멤버 검색과 소개에 사용되며 기능 권한을 바꾸지 않습니다.</p>
+                        {rolesError && (
+                            <p id="setup-roles-error" className="form-error" role="alert">{rolesError}</p>
+                        )}
+
+                        <p id="setup-role-guide" className="setup-role-guide">전문 역할은 멤버 검색과 소개에 사용되며 기능 권한을 바꾸지 않습니다.</p>
                     </section>
 
                     {!hasRole && (
-                        <p className="form-hint">
+                        <p id="setup-role-hint" className="form-hint">
                             하나 이상의 전문 역할을 선택해 주세요.
                         </p>
                     )}
 
                     {setupError && (
-                        <p className="form-error">
+                        <p className="form-error" role="alert">
                             {setupError}
                         </p>
                     )}

@@ -1,4 +1,5 @@
 import type { AuthUser, UserRole } from '../../types/auth';
+import { PROFESSIONAL_ROLE_OPTIONS } from '../../professionalRoles';
 import type { WorkspaceRole } from '../../types/workspace';
 import type {
     WorkspaceDepartureImpact,
@@ -13,6 +14,7 @@ import {
     readWorkspaceDepartureProjectImpact
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
+import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 
 type StoredWorkspaceMember = Omit<WorkspaceMember, 'ownedProjectCount'>;
 
@@ -21,6 +23,12 @@ export type WorkspaceMemberListRequest = {
     status?: WorkspaceMemberStatus | 'ALL';
     professionalRole?: UserRole | 'ALL';
     workspaceRole?: WorkspaceRole | 'ALL';
+};
+
+export type WorkspaceMemberPageRequest = WorkspaceMemberListRequest & {
+    workspaceMemberId?: number;
+    page?: number;
+    size?: number;
 };
 
 export type WorkspaceMemberListResponse =
@@ -198,22 +206,15 @@ export function updateMockWorkspaceMemberProfiles(user: AuthUser) {
     }
 }
 
-/**
- * 이름·이메일과 상태, 전문 역할, 제작팀 권한 조건을 AND로 적용해 멤버를 조회합니다.
- * 기본 상태는 ACTIVE이며 다중 전문 역할은 선택 역할을 하나라도 포함하면 일치합니다.
- */
-export async function getWorkspaceMembers(
-    workspaceId: number,
-    request: WorkspaceMemberListRequest = {}
-): Promise<WorkspaceMemberListResponse> {
-    await new Promise(resolve => setTimeout(resolve, 220));
-
+/** 단일 멤버 복원도 같은 제작팀의 이름·이메일, 상태, 전문 역할 및 권한 필터를 거칩니다. */
+function filterMembers(workspaceId: number, request: WorkspaceMemberPageRequest) {
     const keyword = request.keyword?.trim().toLocaleLowerCase() ?? '';
     const status = request.status ?? 'ACTIVE';
     const professionalRole = request.professionalRole ?? 'ALL';
     const workspaceRole = request.workspaceRole ?? 'ALL';
 
-    const members = getMemberStore(workspaceId).filter(member => {
+    return getMemberStore(workspaceId).filter(member => {
+        if (request.workspaceMemberId !== undefined && request.workspaceMemberId !== member.workspaceMemberId) return false;
         const matchesKeyword = !keyword
             || member.name.toLocaleLowerCase().includes(keyword)
             || member.email.toLocaleLowerCase().includes(keyword);
@@ -228,10 +229,59 @@ export async function getWorkspaceMembers(
             && matchesProfessionalRole
             && matchesWorkspaceRole;
     });
+}
+
+/** 온보딩에서 제작팀별 본인 멤버십을 확인하는 기존 배열 응답을 유지합니다. */
+export async function getWorkspaceMembers(
+    workspaceId: number,
+    request: WorkspaceMemberListRequest = {}
+): Promise<WorkspaceMemberListResponse> {
+    await new Promise(resolve => setTimeout(resolve, 220));
 
     return {
         success: true,
-        data: members.map(member => toWorkspaceMember(workspaceId, member))
+        data: filterMembers(workspaceId, request).map(member => toWorkspaceMember(workspaceId, member))
+    };
+}
+
+/** 제작팀 관리자에게 멤버 검색 결과를 ID 순으로 반환하고 선택한 정산 작업자의 개별 조회를 지원합니다. */
+export async function getWorkspaceMemberPage(
+    workspaceId: number,
+    request: WorkspaceMemberPageRequest,
+    actorUserId: number
+): Promise<ApiResponse<WorkspaceListPage<WorkspaceMember>>> {
+    await new Promise(resolve => setTimeout(resolve, 220));
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, actorUserId);
+    if (!actor || actor.workspaceRole === 'MEMBER') {
+        return {
+            success: false,
+            errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+            message: '현재 제작팀의 멤버 목록을 조회할 권한이 없습니다.',
+            errors: null
+        };
+    }
+
+    const { status, workspaceRole, professionalRole, workspaceMemberId } = request;
+    if (workspaceMemberId !== undefined && (!Number.isSafeInteger(workspaceMemberId) || workspaceMemberId < 1)) {
+        return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '멤버 번호를 확인해 주세요.', errors: null };
+    }
+    if ((status !== undefined && !['ACTIVE', 'LEFT', 'REMOVED', 'ALL'].includes(status))
+        || (workspaceRole !== undefined && !['OWNER', 'ADMIN', 'MEMBER', 'ALL'].includes(workspaceRole))
+        || (professionalRole !== undefined && professionalRole !== 'ALL'
+            && !PROFESSIONAL_ROLE_OPTIONS.some(role => role.value === professionalRole))) {
+        return { success: false, errorCode: 'INVALID_FILTER_OPTION', message: '멤버 검색 조건을 확인해 주세요.', errors: null };
+    }
+
+    const members = filterMembers(workspaceId, request)
+        .sort((left, right) => left.workspaceMemberId - right.workspaceMemberId);
+    const response = workspaceListPage(members, request);
+    if (!response.success) return response;
+    return {
+        success: true,
+        data: {
+            ...response.data,
+            items: response.data.items.map(member => toWorkspaceMember(workspaceId, member))
+        }
     };
 }
 

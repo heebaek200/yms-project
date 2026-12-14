@@ -8,7 +8,7 @@ import {
 } from '../../api/workspaces/taskTypes';
 import type { WorkspaceTaskType } from '../../types/workspaceSettings';
 import FeedbackMessage, { type FeedbackMessageType } from '../common/FeedbackMessage';
-import SettingsModal from './SettingsModal';
+import ModalDialog from '../common/ModalDialog';
 
 type TaskTypeManagementProps = {
     workspaceId: number;
@@ -35,13 +35,12 @@ function TaskTypeManagement({
     const [modalError, setModalError] = useState<string | null>(null);
     const [editingTaskType, setEditingTaskType] =
         useState<WorkspaceTaskType | null>(null);
+    const [removingTaskType, setRemovingTaskType] = useState<WorkspaceTaskType | null>(null);
     const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
     const [name, setName] = useState('');
     const [nameError, setNameError] = useState('');
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [updatingTaskTypeIds, setUpdatingTaskTypeIds] =
-        useState<Set<number>>(() => new Set());
-    const [deletingTaskTypeIds, setDeletingTaskTypeIds] =
         useState<Set<number>>(() => new Set());
     const [taskTypeErrors, setTaskTypeErrors] =
         useState<Record<number, string>>({});
@@ -230,14 +229,10 @@ function TaskTypeManagement({
 
     /** 사용 이력이 없는 Task Type을 확인 후 물리 삭제하고 카드 목록에서 제거합니다. */
     const handleDelete = async (taskType: WorkspaceTaskType) => {
-        if (!window.confirm(
-            `${taskType.name} 작업 종류를 삭제할까요? 삭제하면 되돌릴 수 없습니다.`
-        )) {
-            return;
-        }
+        if (isSubmitting) return;
 
         try {
-            setDeletingTaskTypeIds(current => new Set(current).add(taskType.taskTypeId));
+            setIsSubmitting(true);
             setTaskTypeErrors(current => {
                 const nextErrors = { ...current };
                 delete nextErrors[taskType.taskTypeId];
@@ -272,11 +267,8 @@ function TaskTypeManagement({
                 [taskType.taskTypeId]: '작업 종류를 삭제하지 못했습니다. 잠시 후 다시 시도해 주세요.'
             }));
         } finally {
-            setDeletingTaskTypeIds(current => {
-                const nextIds = new Set(current);
-                nextIds.delete(taskType.taskTypeId);
-                return nextIds;
-            });
+            setIsSubmitting(false);
+            setRemovingTaskType(null);
         }
     };
 
@@ -284,7 +276,7 @@ function TaskTypeManagement({
         <section className="settings-resource" aria-labelledby="task-type-management-title">
             <div className="settings-resource__header">
                 <div>
-                    <h2 id="task-type-management-title">작업 종류 관리</h2>
+                    <h2 id="task-type-management-title" data-modal-list tabIndex={-1}>작업 종류 관리</h2>
                     <p>제작 흐름에 맞는 작업 종류를 자유롭게 추가하고 관리합니다.</p>
                 </div>
 
@@ -313,12 +305,11 @@ function TaskTypeManagement({
                 <ul className="settings-card-list settings-card-list--compact">
                     {taskTypes.map(taskType => {
                         const isUpdating = updatingTaskTypeIds.has(taskType.taskTypeId);
-                        const isDeleting = deletingTaskTypeIds.has(taskType.taskTypeId);
-                        const isPending = isUpdating || isDeleting;
+                        const isPending = isUpdating || (isSubmitting && removingTaskType === taskType);
                         const taskTypeError = taskTypeErrors[taskType.taskTypeId];
 
                         return (
-                            <li key={taskType.taskTypeId} className={`settings-card settings-card--compact ${taskType.active ? '' : 'settings-card--inactive'}`}>
+                            <li key={taskType.taskTypeId} id={`settings-task-type-${taskType.taskTypeId}`} className={`settings-card settings-card--compact ${taskType.active ? '' : 'settings-card--inactive'}`}>
                                 <div className="settings-card__heading">
                                     <div>
                                         <h3>{taskType.name}</h3>
@@ -343,8 +334,8 @@ function TaskTypeManagement({
                                     <button type="button" className="settings-button" disabled={isPending} onClick={() => void handleActiveChange(taskType)}>
                                         {isUpdating ? '처리 중...' : taskType.active ? '비활성화' : '재활성화'}
                                     </button>
-                                    <button type="button" className="settings-button settings-button--danger" disabled={isPending} onClick={() => void handleDelete(taskType)}>
-                                        {isDeleting ? '삭제 중...' : '삭제'}
+                                    <button type="button" className="settings-button settings-button--danger" disabled={isPending} onClick={() => setRemovingTaskType(taskType)}>
+                                        삭제
                                     </button>
                                 </div>
 
@@ -359,9 +350,33 @@ function TaskTypeManagement({
                 </ul>
             )}
 
+            {removingTaskType && (
+                <ModalDialog
+                    titleId="task-type-remove-title"
+                    title="작업 종류 삭제"
+                    description={`${removingTaskType.name} 작업 종류를 삭제할까요? 삭제하면 되돌릴 수 없습니다.`}
+                    closeDisabled={isSubmitting}
+                    focusFallback={() => {
+                        const next = taskTypes[taskTypes.indexOf(removingTaskType) + 1];
+                        return document.querySelector<HTMLElement>(`#settings-task-type-${next?.taskTypeId} button:enabled`);
+                    }}
+                    onRequestClose={() => setRemovingTaskType(null)}
+                >
+                    <div className="settings-confirmation">
+                        <div className="settings-form__actions">
+                            <button data-autofocus type="button" className="settings-button" disabled={isSubmitting} onClick={() => setRemovingTaskType(null)}>취소</button>
+                            <button type="button" className="settings-button settings-button--danger" disabled={isSubmitting} onClick={() => void handleDelete(removingTaskType)}>
+                                {isSubmitting ? '삭제 중...' : '삭제'}
+                            </button>
+                        </div>
+                    </div>
+                </ModalDialog>
+            )}
+
             {isModalOpen && (
-                <SettingsModal
+                <ModalDialog
                     titleId="task-type-form-title"
+                    closeDisabled={isSubmitting}
                     title={editingTaskType ? '작업 종류 이름 수정' : '작업 종류 추가'}
                     description="기본 작업 종류와 새 작업 종류에 같은 관리 규칙을 적용합니다."
                     onRequestClose={closeModal}
@@ -372,11 +387,12 @@ function TaskTypeManagement({
                         )}
 
                         <div className="settings-field">
-                            <label htmlFor="task-type-name">작업 종류 이름</label>
+                            <label htmlFor="task-type-name">작업 종류 이름 <span>필수</span></label>
                             <input
                                 ref={nameInputRef}
                                 data-autofocus
                                 id="task-type-name"
+                                required
                                 value={name}
                                 maxLength={100}
                                 disabled={isSubmitting}
@@ -401,7 +417,7 @@ function TaskTypeManagement({
                             </button>
                         </div>
                     </form>
-                </SettingsModal>
+                </ModalDialog>
             )}
         </section>
     );

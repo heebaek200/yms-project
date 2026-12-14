@@ -19,9 +19,9 @@
  */
 .app-header__inner {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-rows: 52px 40px;
-    column-gap: 24px;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: 52px 48px;
+    column-gap: 16px;
     row-gap: 0;
     align-items: center;
 
@@ -30,17 +30,16 @@
     max-width: var(--content-width);
     height: var(--app-header-height);
     margin: 0 auto;
-    padding: 0 24px;
+    padding: 0 var(--page-padding);
 }
 
 .app-header__brand {
+    display: inline-flex;
     grid-column: 1;
     grid-row: 1;
-    flex-shrink: 0;
-
-    color: var(--color-primary);
-    font-size: 22px;
-    font-weight: 800;
+    align-items: center;
+    justify-self: start;
+    min-height: var(--control-height);
 }
 
 .workspace-switcher {
@@ -58,7 +57,8 @@
 
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: flex-end;
+    gap: 4px;
 
     min-width: 0;
 }
@@ -79,7 +79,6 @@
 
     scrollbar-color: var(--color-border) transparent;
     scrollbar-width: thin;
-    scroll-snap-type: x proximity;
 }
 
 /* 업무와 관리 메뉴를 각각 하나의 둥근 윤곽으로 묶어 영역의 차이를 보여 줍니다. */
@@ -87,15 +86,14 @@
     display: flex;
     align-items: stretch;
 
-    height: 38px;
+    height: calc(var(--control-height) + 6px);
     min-width: max-content;
     padding: 2px;
 
     /* Header의 글래스 배경이 그룹 안에서도 그대로 비치도록 별도 면을 칠하지 않습니다. */
     background: transparent;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    scroll-snap-align: start;
+    border-radius: var(--radius-ui);
 }
 
 .app-nav__group--work {
@@ -106,8 +104,7 @@
     flex: 3 0 max-content;
 }
 
-.app-nav__link,
-.app-nav__link:not(:first-child) {
+.app-nav__link {
     position: relative;
 
     display: inline-flex;
@@ -117,16 +114,16 @@
 
     flex: 1 0 max-content;
     min-width: 104px;
-    min-height: 32px;
+    min-height: var(--control-height);
     margin-left: 0;
     padding: 0 12px;
 
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     font-weight: 600;
     white-space: nowrap;
 
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
     transition:
         color 0.15s ease,
         background 0.15s ease;
@@ -143,8 +140,9 @@
 }
 
 .app-nav__link--active {
-    color: var(--color-primary);
-    background: var(--color-surface-active);
+    color: var(--color-accent-text);
+    background: #fff0f2;
+    box-shadow: inset 0 -2px var(--color-primary);
 }
 
 .app-nav__icon {
@@ -161,37 +159,39 @@
 }
 
 .app-header__user {
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
 
-    min-height: 36px;
+    min-height: var(--control-height);
     padding: 0 8px;
 
     background: transparent;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     color: var(--color-text);
 }
 
 .app-header__notification {
+    flex: 0 0 var(--control-height);
     position: relative;
 
     display: inline-flex;
     align-items: center;
     justify-content: center;
 
-    width: 36px;
-    height: 36px;
+    width: var(--control-height);
+    height: var(--control-height);
     padding: 0;
 
-    font-size: 17px;
+    font-size: var(--font-size-base);
 
     background: transparent;
     border: 0;
-    border-radius: 50%;
+    border-radius: var(--radius-ui);
 }
 
 .app-header__notification:hover,
@@ -214,13 +214,13 @@
     padding: 0 4px;
 
     color: #fff;
-    font-size: 10px;
+    font-size: var(--font-size-note);
     font-weight: 800;
     line-height: 1;
 
     background: var(--color-primary);
     border: 2px solid rgb(255 255 255 / 88%);
-    border-radius: 9px;
+    border-radius: var(--radius-ui);
 }
 
 .app-header__user:hover {
@@ -228,7 +228,10 @@
 }
 
 .app-header__user-name {
-    font-size: 14px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--font-size-base);
     font-weight: 600;
     white-space: nowrap;
 }
@@ -239,12 +242,15 @@
     right: 0;
     z-index: 110;
 
-    min-width: 240px;
+    width: min(280px, calc(100vw - 32px));
+    max-height: calc(100dvh - 64px);
+    overflow: auto;
+    overflow-wrap: anywhere;
     padding: 6px;
 
     background: var(--color-background);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
     box-shadow: 0 12px 32px rgb(24 24 27 / 14%);
 }
 
@@ -257,12 +263,12 @@
 }
 
 .app-user-menu__identity strong {
-    font-size: 0.88rem;
+    font-size: var(--font-size-base);
 }
 
 .app-user-menu__identity span {
-    color: #737480;
-    font-size: 0.78rem;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-note);
     overflow-wrap: anywhere;
     user-select: text;
 }
@@ -273,7 +279,7 @@
 
     background: transparent;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     color: var(--color-text);
     text-align: left;
@@ -291,31 +297,26 @@
 }
 
 .app-user-menu__item--danger {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
-
 
 /* Mobile: 구조는 유지하고 1행 높이와 간격만 줄입니다. */
 @media (max-width: 768px) {
     .app-header__inner {
-        grid-template-rows: 48px 40px;
-        column-gap: 10px;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.4fr);
+        grid-template-rows: 52px 56px;
+        column-gap: 6px;
 
-        height: 88px;
-        padding: 0 16px;
+        height: var(--app-header-height);
+        padding: 0 var(--page-padding);
     }
 
-    .app-header__brand {
-        font-size: 20px;
-    }
-
-    .app-nav__link,
-    .app-nav__link:not(:first-child) {
+    .app-nav__link {
         flex: 0 0 auto;
         min-width: 100px;
         gap: 4px;
         padding: 0 10px;
-        font-size: 12px;
+        font-size: var(--font-size-base);
     }
 
     .app-nav__group--work,
@@ -335,11 +336,14 @@
 
     .app-header__user {
         min-width: 36px;
-        min-height: 36px;
+        min-height: var(--control-height);
         padding: 0 6px;
     }
+}
 
-    .app-header__user-name {
+@media (max-width: 420px) {
+    .app-header__user-icon,
+    .workspace-switcher__icon {
         display: none;
     }
 }

@@ -4,6 +4,7 @@ import { isValidEmail, isValidPassword } from '../../utils/validation';
 import { login } from '../../api/auth/login';
 import { useAuth } from '../../contexts/AuthContext';
 
+/** 로그인 필수 항목과 각 필드의 검증 결과를 표시합니다. */
 function LoginForm() {
     const { signIn } = useAuth();
     const navigate = useNavigate();
@@ -20,6 +21,7 @@ function LoginForm() {
     const [loginEmailFlash, setLoginEmailFlash] = useState(0);
     const [loginPasswordFlash, setLoginPasswordFlash] = useState(0);
 
+    /** 입력값 검증 후 로그인을 요청하고 성공한 세션을 저장합니다. */
     const handleLoginSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
         e.preventDefault();
 
@@ -38,7 +40,7 @@ function LoginForm() {
             setLoginEmailError("이메일을 입력해 주세요.");
             setLoginEmailFlash((prev) => prev + 1);
             hasError = true;
-        } else if (!isValidEmail(loginEmail)) {
+        } else if (!isValidEmail(loginEmail) || e.currentTarget.querySelector<HTMLInputElement>('input[type="email"]')?.validity.typeMismatch) {
             setLoginEmailError("올바른 이메일 형식으로 입력해 주세요.");
             setLoginEmailFlash((prev) => prev + 1);
             hasError = true;
@@ -117,7 +119,7 @@ function LoginForm() {
     };
 
     return (
-        <form className="login-form" onSubmit={handleLoginSubmit}>
+        <form className="login-form" noValidate onSubmit={handleLoginSubmit}>
             <div className={`form-field ${loginEmailError
                 ? `form-field--error ${loginEmailFlash % 2 === 0
                     ? "form-field--flash-a"
@@ -125,23 +127,26 @@ function LoginForm() {
                 }`
                 : ""
                 }`}>
-                <label htmlFor="login-email">
-                    이메일
-                </label>
+                <label htmlFor="login-email">이메일 <span>필수</span></label>
 
                 <input
                     id="login-email"
+                    aria-invalid={Boolean(loginEmailError)}
+                    aria-describedby={loginEmailError ? 'login-email-error' : undefined}
                     type="email"
                     autoComplete="email"
                     placeholder="user@example.com"
                     value={loginEmail}
                     required
                     pattern="^[^\s@]+@[^\s@]+\.[^\s@]+$"
-                    onChange={(e) => setLoginEmail(e.target.value)}
+                    onChange={(e) => {
+                        setLoginEmail(e.target.value);
+                        setLoginEmailError('');
+                    }}
                 />
 
                 {loginEmailError && (
-                    <p className="form-error">{loginEmailError}</p>
+                    <p id="login-email-error" className="form-error" role="alert">{loginEmailError}</p>
                 )}
             </div>
 
@@ -153,27 +158,30 @@ function LoginForm() {
                 }`
                 : ""
                 }`}>
-                <label htmlFor="login-password">
-                    비밀번호
-                </label>
+                <label htmlFor="login-password">비밀번호 <span>필수</span></label>
 
                 <input
                     id="login-password"
+                    aria-invalid={Boolean(loginPasswordError)}
+                    aria-describedby={loginPasswordError ? 'login-password-error' : undefined}
                     type="password"
                     autoComplete="current-password"
                     value={loginPassword}
                     required
                     minLength={6}
-                    onChange={(e) => setLoginPassword(e.target.value)}
+                    onChange={(e) => {
+                        setLoginPassword(e.target.value);
+                        setLoginPasswordError('');
+                    }}
                 />
 
                 {loginPasswordError && (
-                    <p className="form-error">{loginPasswordError}</p>
+                    <p id="login-password-error" className="form-error" role="alert">{loginPasswordError}</p>
                 )}
             </div>
 
             {loginError && (
-                <p className="form-error">
+                <p className="form-error" role="alert">
                     {loginError}
                 </p>
             )}

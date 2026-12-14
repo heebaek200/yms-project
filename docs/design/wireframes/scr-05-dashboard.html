@@ -10,16 +10,39 @@
 <main class="wireframe-page">
     <header class="wireframe-header">
         <h1>SCR-05. 메인 대시보드 및 스케줄러</h1>
-        <p>접근 권한: 현재 Workspace 멤버</p>
+        <p>접근 권한: 현재 제작팀 멤버 · 관리자 화면 예시</p>
     </header>
 
-    <div class="topbar">
-        <strong>YMS</strong>
-        <span>제작팀: YMS Media Team</span>
-        <span class="grow"></span>
-        <span>알림 <span class="badge">4</span></span>
-        <span>김편집</span>
-    </div>
+    <header class="workspace-header">
+        <div class="topbar">
+            <strong>▶ YMS</strong>
+            <button class="small-button workspace-switcher" type="button" popovertarget="team-menu">YMS Media Team ▾</button>
+            <button class="small-button" type="button">알림 <span class="badge">4</span></button>
+            <button class="small-button profile-menu" type="button" popovertarget="user-menu">김편집 ▾</button>
+        </div>
+        <div class="name-preview" id="team-menu" popover>
+            <p>현재 제작팀 · <strong>YMS Media Team</strong></p>
+            <a href="./scr-03-workspace.html">전체 제작팀 보기</a>
+        </div>
+        <div class="name-preview" id="user-menu" popover>
+            <p><strong>김편집</strong><br>editor@example.com</p>
+            <a href="./scr-02-profile.html">프로필 설정</a>
+            <button type="button" class="small-button">로그아웃</button>
+        </div>
+        <nav class="workspace-menu" aria-label="제작팀 메뉴">
+            <div role="group" aria-label="일반 업무">
+                <a href="./scr-05-dashboard.html" aria-current="page">대시보드</a>
+                <a href="./scr-07-projects.html">프로젝트</a>
+                <a href="./scr-09-messenger.html">메신저</a>
+                <a href="./scr-11-settlement.html#workspace-settlement-title">정산 관리</a>
+            </div>
+            <div role="group" aria-label="관리">
+                <a href="./scr-12-analytics.html">분석</a>
+                <a href="./scr-10-finance.html">비용·수익</a>
+                <a href="./scr-04-workspace-admin.html">제작팀 관리</a>
+            </div>
+        </nav>
+    </header>
 
     <div class="row between">
         <div>
@@ -36,18 +59,46 @@
         <article class="card metric-card"><span>마감 임박</span><strong>1</strong></article>
     </section>
 
-    <div class="toolbar">
-        <select><option>상태: 전체</option></select>
-        <select><option>채널: 전체</option></select>
-        <select><option>역할: 전체</option></select>
-        <select><option>내 작업만</option></select>
-        <input type="search" placeholder="프로젝트 / 작업 검색">
+    <div class="toolbar filter-row" role="group" aria-label="일정 필터">
+        <div class="filter-fields">
+            <label class="filter-field"><span>프로젝트 상태</span><select><option>전체</option></select></label>
+            <label class="filter-field">
+                <span>전문 역할</span>
+                <select name="role">
+                    <option value="ALL">전체</option>
+                    <option value="CREATOR">크리에이터</option>
+                    <option value="PLANNER">콘텐츠 기획자</option>
+                    <option value="WRITER">작가</option>
+                    <option value="VIDEOGRAPHER">촬영 담당</option>
+                    <option value="EDITOR" selected>영상 편집자</option>
+                    <option value="THUMBNAILER">썸네일 디자이너</option>
+                </select>
+            </label>
+            <label class="filter-field"><span>내 작업만 보기</span><input type="checkbox" name="mineOnly" checked></label>
+            <label class="filter-field"><span>채널</span><select><option>전체</option></select></label>
+            <label class="filter-field"><span>프로젝트 / 작업 검색</span><input type="search" placeholder="프로젝트 또는 작업 유형 검색"></label>
+        </div>
+        <button class="small-button filter-reset" type="button" aria-describedby="schedule-reset">초기화</button>
     </div>
+    <p id="schedule-reset" class="help-text">선택한 전문 역할과 내 작업 조건을 일정과 오늘 마감에 함께 적용합니다. 초기화해도 조회 기간과 보기 방식은 유지됩니다.</p>
 
     <div class="main-layout">
         <section class="fake-calendar">
-            <h2 class="section-title">월간 스케줄러</h2>
-            <div class="table-wrap">
+            <h2 class="section-title">스케줄러</h2>
+            <div class="row between wrap">
+                <div class="row wrap" role="group" aria-label="조회 기간">
+                    <button class="small-button" type="button">이전</button>
+                    <button class="small-button" type="button">다음</button>
+                    <button class="small-button" type="button">오늘</button>
+                </div>
+                <div role="group" aria-label="보기 방식">
+                    <button class="small-button" type="button">월간</button>
+                    <button class="small-button" type="button">주간</button>
+                    <button class="small-button" type="button">목록</button>
+                </div>
+            </div>
+            <div class="table-wrap month-preview">
+                <h3>2026년 6월</h3>
                 <div class="calendar-grid">
                     <div class="calendar-cell"><strong>1</strong></div>
                     <div class="calendar-cell"><strong>2</strong><div class="calendar-task">A프로젝트 가편집</div></div>
@@ -64,6 +115,13 @@
                     <div class="calendar-cell"><strong>13</strong></div>
                     <div class="calendar-cell"><strong>14</strong></div>
                 </div>
+            </div>
+            <div class="agenda-preview">
+                <h3>6월 1일~7일 · 주간 목록</h3>
+                <ul class="list">
+                    <li class="list-item">2일 · A프로젝트 가편집</li>
+                    <li class="list-item">4일 · B프로젝트 썸네일</li>
+                </ul>
             </div>
         </section>
 

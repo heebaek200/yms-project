@@ -1,179 +1,5 @@
-.login-page {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-
-    min-height: 100vh;
-    padding: 12px;
-
-    background: var(--color-surface);
-}
-
-.login-panel {
-    width: 100%;
-    max-width: 420px;
-    padding: 28px 32px;
-
-    background: var(--color-background);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-}
-
-.login-header {
-    margin-bottom: 20px;
-    text-align: center;
-}
-
-.login-header img {
-    width: 56px;
-    height: 56px;
-    margin-bottom: 10px;
-}
-
-.login-header h1 {
-    margin: 0 0 6px;
-
-    font-size: 28px;
-    font-weight: 700;
-}
-
-.login-header p {
-    margin: 0;
-
-    color: var(--color-text-muted);
-    font-size: 14px;
-    line-height: 1.4;
-}
-
 .auth-tabs {
-    display: flex;
-    gap: 6px;
-
-    margin-bottom: 16px;
-    padding: 4px;
-
-    background: var(--color-surface);
-    border-radius: var(--radius-md);
-}
-
-.auth-tab {
-    flex: 1;
-
-    padding: 10px 8px;
-
-    border: 0;
-    border-radius: var(--radius-sm);
-
-    background: transparent;
-    color: var(--color-text-muted);
-
-    font-weight: 600;
-}
-
-.auth-tab:hover {
-    color: var(--color-text);
-    background: var(--color-surface-hover);
-}
-
-.auth-tab.active {
-    background: var(--color-background);
-    color: var(--color-primary);
-
-    box-shadow: 0 0 0 1px var(--color-border);
-}
-
-.login-form {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
-}
-
-.form-field {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.form-field label {
-    font-size: 14px;
-    font-weight: 600;
-}
-
-.form-field input {
-    width: 100%;
-    height: 42px;
-    padding: 0 12px;
-}
-
-.form-error {
-    min-height: 0;
-    margin: 6px 0 0;
-
-    color: #d32f2f;
-    font-size: 0.875rem;
-    font-weight: 600;
-}
-
-.form-field--error {
-    border-radius: 8px;
-}
-
-.form-field--error input {
-    border-color: #d32f2f;
-}
-
-.form-field--flash-a {
-    animation: error-glow-a 1.5s ease-out;
-}
-
-.form-field--flash-b {
-    animation: error-glow-b 1.5s ease-out;
-}
-
-@keyframes error-glow-a {
-    0% {
-        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
-    }
-
-    20% {
-        box-shadow: 0 0 16px rgba(211, 47, 47, 0.6);
-    }
-
-    100% {
-        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
-    }
-}
-
-@keyframes error-glow-b {
-    0% {
-        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
-    }
-
-    20% {
-        box-shadow: 0 0 16px rgba(211, 47, 47, 0.6);
-    }
-
-    100% {
-        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
-    }
-}
-
-.login-button {
-    height: 42px;
-    margin-top: 2px;
-
-    border: 0;
-    border-radius: var(--radius-sm);
-
-    background: var(--color-primary);
-    color: #ffffff;
-
-    font-weight: 600;
-}
-
-.login-button:disabled {
-    cursor: not-allowed;
-    opacity: 0.6;
+    margin-bottom: var(--card-gap);
 }
 
 .auth-divider {
@@ -188,26 +14,6 @@
 }
 
 @media (max-width: 480px) {
-    .login-page {
-        padding: 8px;
-    }
-
-    .login-panel {
-        padding: 22px 20px;
-    }
-
-    .login-header {
-        margin-bottom: 16px;
-    }
-
-    .auth-tabs {
-        margin-bottom: 16px;
-    }
-
-    .login-form {
-        gap: 12px;
-    }
-
     .auth-divider {
         margin: 16px 0 14px;
     }
@@ -226,16 +32,16 @@
     gap: 8px;
 
     width: 100%;
-    min-height: 42px;
+    min-height: var(--control-height);
     padding: 0 12px;
 
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     background: var(--color-background);
     color: var(--color-text);
 
-    font-size: 14px;
+    font-size: var(--font-size-base);
     font-weight: 500;
     text-align: left;
 }
@@ -245,7 +51,7 @@
 
     background: #f3f4f6;
     border-color: #e5e7eb;
-    color: #a1a1aa;
+    color: var(--color-text-muted);
 
     opacity: 1;
 }
@@ -256,7 +62,7 @@
 }
 
 .social-button:disabled .coming-soon {
-    color: #a1a1aa;
+    color: var(--color-text-muted);
 }
 
 .social-icon {
@@ -267,15 +73,15 @@
     width: 24px;
     height: 24px;
 
-    border-radius: 50%;
+    border-radius: var(--radius-ui);
 
     background: var(--color-surface);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     font-weight: 700;
 }
 
 .coming-soon {
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-weight: 400;
 }

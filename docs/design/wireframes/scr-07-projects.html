@@ -10,29 +10,35 @@
 <main class="wireframe-page">
     <header class="wireframe-header">
         <h1>SCR-07. 프로젝트 목록 / 생성 / 보관함</h1>
-        <p>접근 권한: Workspace 멤버</p>
+        <p>접근 권한: 제작팀 멤버 · 관리자 보관함 예시</p>
     </header>
 
-    <nav class="tab-row">
-        <a class="tab is-active" href="./scr-07-projects.html">프로젝트</a>
+    <nav class="tab-row" aria-label="프로젝트 영역">
+        <a class="tab is-active" href="./scr-07-projects.html" aria-current="page">프로젝트</a>
         <a class="tab" href="./scr-06-project-group.html">프로젝트 그룹</a>
     </nav>
 
     <div class="row between">
-        <nav class="tab-row" style="margin: 0;">
-            <a class="tab is-active" href="?view=active" aria-current="page">진행 프로젝트</a>
-            <a class="tab" href="?view=archived">보관함</a>
-        </nav>
-        <button class="small-button" type="button">+ 새 프로젝트</button>
+        <h2 class="section-title" id="project-list-title" tabindex="-1">프로젝트</h2>
+        <button class="small-button" type="button" aria-haspopup="dialog" aria-controls="project-create">+ 새 프로젝트</button>
     </div>
 
-    <div class="toolbar">
-        <select><option>상태: 전체</option></select>
-        <select><option>채널: 전체</option></select>
-        <select><option>프로젝트 그룹: 전체</option></select>
-        <select><option>참여 여부: 전체</option></select>
-        <input type="search" placeholder="프로젝트 검색">
+    <nav class="tab-row" aria-label="프로젝트 보기">
+        <a class="tab" href="?view=active">진행 프로젝트</a>
+        <a class="tab is-active" href="?view=archived" aria-current="page">보관함</a>
+    </nav>
+
+    <div class="toolbar filter-row" role="group" aria-label="프로젝트 필터">
+        <div class="filter-fields">
+            <label class="filter-field"><span>검색</span><input type="search" placeholder="제목 또는 내용"></label>
+            <label class="filter-field"><span>상태</span><select><option>전체</option></select></label>
+            <label class="filter-field"><span>채널</span><select><option>전체</option></select></label>
+            <label class="filter-field"><span>프로젝트 그룹</span><select><option>전체</option></select></label>
+            <label class="filter-field"><span>참여 여부</span><select><option>전체</option><option>내가 참여한 프로젝트</option></select></label>
+        </div>
+        <button class="small-button filter-reset" type="button" aria-describedby="project-reset-help">초기화</button>
     </div>
+    <p class="help-text" id="project-reset-help">보관함만 선택해도 초기화할 수 있습니다. 초기화하면 현재 브라우저 이력의 URL을 <code>/projects</code>로 교체하고 진행 프로젝트 첫 페이지를 표시합니다.</p>
 
     <div class="table-wrap">
         <table class="table">
@@ -40,31 +46,38 @@
                 <tr><th>프로젝트</th><th>채널</th><th>프로젝트 그룹</th><th>상태</th><th>제작 마감</th><th>업로드 예정</th><th>진행률</th></tr>
             </thead>
             <tbody>
-                <tr><td>여름 휴가 브이로그</td><td>일상 채널</td><td>-</td><td>EDITING</td><td>09-25</td><td>09-28</td><td>60%</td></tr>
-                <tr><td>카메라 리뷰</td><td>테크 리뷰</td><td>신제품 협찬</td><td>REVIEW</td><td>09-22</td><td>09-23</td><td>85%</td></tr>
+                <tr><td>카메라 리뷰</td><td>테크 리뷰</td><td>신제품 협찬</td><td>CANCELLED</td><td>09-22</td><td>09-23</td><td>85%</td></tr>
                 <tr><td>Shorts #1</td><td>쇼츠 채널</td><td>신제품 협찬</td><td>UPLOADED</td><td>09-18</td><td>09-19</td><td>100%</td></tr>
             </tbody>
         </table>
     </div>
 
-    <section class="modal-box modal-preview" style="margin-top: 24px;">
-        <h2 class="section-title">Project 생성 모달 예시</h2>
-        <div class="form-group"><label>제목</label><input type="text" value="새 영상 프로젝트"></div>
-        <div class="form-group"><label>기획 내용 (선택)</label><textarea rows="3"></textarea></div>
-        <div class="grid-2">
-            <div class="form-group"><label>Channel</label><select><option>테크 리뷰</option></select></div>
-            <div class="form-group"><label>프로젝트 그룹 (선택, OWNER / ADMIN)</label><select><option>선택 안 함</option><option>신제품 협찬</option></select></div>
+    <section class="modal-preview" style="margin-top: 24px;">
+        <div class="screen-label">SCR-07-M01. 프로젝트 생성 모달</div>
+        <div class="modal-box" id="project-create" role="dialog" aria-labelledby="project-create-title">
+            <div class="row between modal-header">
+                <h2 class="section-title" id="project-create-title">새 프로젝트</h2>
+                <button class="small-button" type="button" aria-label="프로젝트 생성 닫기">×</button>
+            </div>
+            <div class="form-group"><label for="project-title">제목 (필수)</label><input id="project-title" type="text" value="새 영상 프로젝트" required></div>
+            <div class="form-group"><label for="project-plan">기획 내용 (선택)</label><textarea id="project-plan" rows="3"></textarea></div>
+            <div class="grid-2">
+                <div class="form-group"><label for="project-channel">채널 (필수)</label><select id="project-channel" required><option>테크 리뷰</option></select></div>
+                <div class="form-group"><label for="project-group">프로젝트 그룹 (선택, OWNER / ADMIN)</label><select id="project-group"><option>선택 안 함</option><option>신제품 협찬</option></select></div>
+            </div>
+            <div class="grid-2">
+                <div class="form-group"><label for="project-content-type">기본 콘텐츠 유형 (필수)</label><select id="project-content-type" required><option value="">선택해 주세요</option><option>롱폼</option><option>쇼츠</option></select></div>
+                <div class="form-group"><label for="project-status">초기 상태 (필수)</label><select id="project-status" required><option>기획 중</option><option>편집 중</option></select></div>
+            </div>
+            <div class="grid-2">
+                <div class="form-group"><label for="project-due-date">제작 마감일 (선택)</label><input id="project-due-date" type="date"></div>
+                <div class="form-group"><label for="project-upload-date">업로드 예정일 (선택)</label><input id="project-upload-date" type="date"></div>
+            </div>
+            <div class="row modal-actions">
+                <button class="small-button" type="button">취소</button>
+                <button class="small-button" type="button">저장</button>
+            </div>
         </div>
-        <div class="grid-2">
-            <div class="form-group"><label>기본 콘텐츠 유형</label><select><option>선택해 주세요</option><option>롱폼</option><option>쇼츠</option></select></div>
-            <div class="form-group"><label>초기 상태</label><select><option>기획 중</option><option>편집 중</option></select></div>
-        </div>
-        <div class="grid-2">
-            <div class="form-group"><label>제작 마감일</label><input type="date"></div>
-            <div class="form-group"><label>업로드 예정일</label><input type="date"></div>
-        </div>
-        <p class="help-text">기본 콘텐츠 유형은 직접 선택해야 하며, 두 날짜는 필요한 항목만 입력할 수 있습니다.</p>
-        <div class="row"><button class="small-button" type="button">취소</button><button class="action-button" type="button">생성</button></div>
     </section>
 </main>
 </body>

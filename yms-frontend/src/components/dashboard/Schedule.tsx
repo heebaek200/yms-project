@@ -10,6 +10,7 @@ import {
 import SchedulerCalendar, { type SchedulerDateRange, type SchedulerEventClickData } from './SchedulerCalendar';
 import { toFullCalendarEvents } from './schedulerCalendarAdapter';
 import DeadlineFeed from './DeadlineFeed';
+import { isRetryableReadError } from '../../api/errors';
 import FeedbackMessage from '../common/FeedbackMessage';
 import type { DashboardRequestContext } from '../../api/dashboard/types';
 
@@ -21,6 +22,7 @@ type DashboardScheduleProps = {
     onAccessDenied: () => void;
     status: ScheduleStatusFilter;
     role: ScheduleRoleFilter;
+    mineOnly: boolean;
     channelId: number | null;
     keyword: string;
     children?: ReactNode;
@@ -37,6 +39,7 @@ function DashboardSchedule({
     onAccessDenied,
     status,
     role,
+    mineOnly,
     channelId,
     keyword,
     children
@@ -44,6 +47,7 @@ function DashboardSchedule({
 
     const navigate = useNavigate();
 
+    const [retry, setRetry] = useState(0);
     const [isLoading, setIsLoading] = useState(true);       // 초기 호출 동작 중 로딩
     const [mockData, setMockData] = useState<DashboardScheduleResponse | null>(null);
 
@@ -100,6 +104,7 @@ function DashboardSchedule({
                             endDate: dateRange.endDate,
                             status,
                             role,
+                            mineOnly,
                             channelId: channelId ?? undefined,
                             keyword
                         },
@@ -127,7 +132,7 @@ function DashboardSchedule({
 
                 setMockData({
                     success: false,
-                    errorCode: 'UNKNOWN_ERROR',
+                    errorCode: 'NETWORK_ERROR',
                     message: '일정을 불러오지 못했습니다.',
                     errors: null
                 });
@@ -146,10 +151,12 @@ function DashboardSchedule({
         };
         
     }, [
+        retry,
         dateRange,
         workspaceId,
         status,
         role,
+        mineOnly,
         channelId,
         keyword,
         onAccessDenied,
@@ -183,25 +190,20 @@ function DashboardSchedule({
         ? mockData.data.todayDeadlines
         : [];
 
-    const errorMessage =
-        mockData && !mockData.success
-            ? mockData.message
-            : null;
-
-    // Calendar와 마감 피드가 공유하는 요청 오류는 두 영역보다 상위에서 한 번만 표시합니다.
-    if (errorMessage) {
-        return (
-            <FeedbackMessage
-                type="error"
-                message={errorMessage}
-            />
-        );
-    }
+    const failure = mockData && !mockData.success ? mockData : null;
+    const canRetry = failure && isRetryableReadError(failure.errorCode);
 
     return (
         <div className="dashboard-schedule-layout">
-            {/* Calendar는 넓은 주 영역을 사용하고 조회 중임을 별도 상태 문구로 알립니다. */}
             <div className="dashboard-schedule-calendar">
+                {/* 오류가 나도 캘린더를 유지해 재시도 시 같은 기간과 보기로 조회합니다. */}
+                {failure && (
+                    <FeedbackMessage
+                        type="error"
+                        message={failure.message}
+                        onRetry={canRetry ? () => setRetry(value => value + 1) : undefined}
+                    />
+                )}
                 <SchedulerCalendar
                     events={calendarEvents}
                     isLoading={isLoading}
@@ -212,11 +214,13 @@ function DashboardSchedule({
 
             <aside className="dashboard-schedule-sidebar">
                 {/* 같은 Schedule 응답의 마감 목록을 우측 피드로 전달해 중복 호출을 방지합니다. */}
-                <DeadlineFeed
-                    deadlines={todayDeadlines}
-                    isLoading={isLoading}
-                    onDeadlineClick={handleDeadlineClick}
-                />
+                {!failure && (
+                    <DeadlineFeed
+                        deadlines={todayDeadlines}
+                        isLoading={isLoading}
+                        onDeadlineClick={handleDeadlineClick}
+                    />
+                )}
 
                 {/* 알림은 자체 상태를 유지하면서 Dashboard가 같은 보조 열에 조합합니다. */}
                 {children}

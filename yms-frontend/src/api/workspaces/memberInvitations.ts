@@ -5,7 +5,8 @@ import type {
 import type { WorkspaceRole } from '../../types/workspace';
 import type { ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
-import { findMockWorkspaceMemberByEmail } from './members';
+import { findActiveWorkspaceMemberByUserId, findMockWorkspaceMemberByEmail } from './members';
+import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 import {
     addMockWorkspaceInvitation,
     getMockWorkspaceInvitationStore,
@@ -63,9 +64,33 @@ export async function getWorkspaceSentInvitations(
 
             return invitation.status === status;
         })
-        .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt));
+        .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt)
+            || right.invitationId - left.invitationId);
 
     return { success: true, data: invitations.map(toWorkspaceSentInvitation) };
+}
+
+/** 활성 관리자 권한과 검색 조건을 확인하고 발송한 초대의 해당 페이지만 반환합니다. */
+export async function getWorkspaceSentInvitationPage(
+    workspaceId: number,
+    request: WorkspaceInvitationListRequest & { page?: number; size?: number },
+    actorUserId: number
+): Promise<ApiResponse<WorkspaceListPage<WorkspaceSentInvitation>>> {
+    const result = await getWorkspaceSentInvitations(workspaceId, request);
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, actorUserId);
+    if (!actor || actor.workspaceRole === 'MEMBER') {
+        return {
+            success: false,
+            errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+            message: '현재 제작팀의 발송 초대를 조회할 권한이 없습니다.',
+            errors: null
+        };
+    }
+    if (request.status !== undefined
+        && !['ALL', 'PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(request.status)) {
+        return { success: false, errorCode: 'INVALID_FILTER_OPTION', message: '초대 상태를 확인해 주세요.', errors: null };
+    }
+    return workspaceListPage(result.data, request);
 }
 
 /** 공용 내부 초대 레코드에서 관리 화면에 필요한 발송 초대 필드만 반환합니다. */

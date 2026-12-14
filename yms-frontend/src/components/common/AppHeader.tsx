@@ -1,3 +1,4 @@
+import Brand from './Brand';
 import './AppHeader.css';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../../contexts/AuthContext'
@@ -24,6 +25,7 @@ function AppHeader() {
     const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
     const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
     const notificationButtonRef = useRef<HTMLButtonElement>(null);
+    const profileRef = useRef<HTMLButtonElement>(null);
     const navigationRef = useRef<HTMLElement>(null);
     const navigationItems = currentWorkspace
         ? getNavigationItems(currentWorkspace.myRole)
@@ -82,6 +84,31 @@ function AppHeader() {
         });
     }, [location.pathname]);
 
+    // 프로필 메뉴 밖으로 이동하면 닫고 Escape로 닫을 때만 호출 버튼으로 복귀합니다.
+    useEffect(() => {
+        if (!isUserMenuOpen) return;
+
+        const dismissOutside = (event: Event) => {
+            if (event.target instanceof Element && !event.target.closest('.app-header__user, .app-user-menu')) {
+                setIsUserMenuOpen(false);
+            }
+        };
+        const dismissOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsUserMenuOpen(false);
+                profileRef.current?.focus();
+            }
+        };
+        document.addEventListener('pointerdown', dismissOutside);
+        document.addEventListener('focusin', dismissOutside);
+        document.addEventListener('keydown', dismissOnEscape);
+        return () => {
+            document.removeEventListener('pointerdown', dismissOutside);
+            document.removeEventListener('focusin', dismissOutside);
+            document.removeEventListener('keydown', dismissOnEscape);
+        };
+    }, [isUserMenuOpen]);
+
     /** Route 또는 현재 제작팀이 바뀌면 열린 Header UI를 목적지 포커스를 빼앗지 않고 정리합니다. */
     useEffect(() => {
         closeNotificationDrawerWithoutFocus();
@@ -109,7 +136,7 @@ function AppHeader() {
                     to="/dashboard"
                     className="app-header__brand"
                 >
-                    YMS
+                    <Brand />
                 </NavLink>
 
                 {/* 모든 Workspace 하위 화면에서 사용할 현재 업무 범위를 선택합니다. */}
@@ -185,15 +212,15 @@ function AppHeader() {
 
                     <button
                         type="button"
+                        ref={profileRef}
                         className="app-header__user"
                         onClick={() => {
                             setIsNotificationDrawerOpen(false);
                             setIsUserMenuOpen(prev => !prev);
                         }}
                         aria-expanded={isUserMenuOpen}
-                        aria-haspopup="menu"
                     >
-                        <span>👤</span>
+                        <span className="app-header__user-icon" aria-hidden="true">👤</span>
 
                         <span className="app-header__user-name">
                             {user?.name} 님
@@ -203,7 +230,6 @@ function AppHeader() {
                     {isUserMenuOpen && (
                         <div
                             className="app-user-menu"
-                            role="menu"
                         >
                             <div className="app-user-menu__identity">
                                 <strong>{user?.name}</strong>

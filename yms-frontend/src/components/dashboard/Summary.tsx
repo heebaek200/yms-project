@@ -4,6 +4,7 @@ import {
     getDashboardSummary,
     type DashboardSummaryData
 } from '../../api/dashboard/summary';
+import { isRetryableReadError } from '../../api/errors';
 import FeedbackMessage from '../common/FeedbackMessage';
 import type { DashboardRequestContext } from '../../api/dashboard/types';
 
@@ -43,9 +44,10 @@ type DashboardSummaryProps = {
 /** 최신 멤버십 범위의 요약을 표시하고 제작팀 접근 상실은 대시보드에서 함께 처리합니다. */
 function DashboardSummary({ workspaceId, context, onAccessDenied }: DashboardSummaryProps) {
 
+    const [retry, setRetry] = useState(0);
     const [isLoading, setIsLoading] = useState(true);
     const [summaryData, setSummaryData] = useState<DashboardSummaryData | null>(null);
-    const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const [failure, setFailure] = useState<{ message: string; retryable: boolean } | null>(null);
 
     // Header에서 Workspace를 전환하면 요약 카드도 같은 업무 범위로 다시 조회합니다.
     useEffect(() => {
@@ -57,7 +59,7 @@ function DashboardSummary({ workspaceId, context, onAccessDenied }: DashboardSum
 
                 // Workspace 전환 중 이전 Workspace의 수치나 오류가 남아 보이지 않도록 초기화합니다.
                 setSummaryData(null);
-                setErrorMessage(null);
+                setFailure(null);
 
                 const response = await getDashboardSummary(workspaceId, context);
 
@@ -76,14 +78,14 @@ function DashboardSummary({ workspaceId, context, onAccessDenied }: DashboardSum
                     return;
                 }
 
-                setErrorMessage(response.message);
+                setFailure({ message: response.message, retryable: isRetryableReadError(response.errorCode) });
             } catch (error) {
                 if (!isCurrentRequest) {
                     return;
                 }
 
                 console.error(error);
-                setErrorMessage('작업 현황을 불러오지 못했습니다.');
+                setFailure({ message: '작업 현황을 불러오지 못했습니다.', retryable: true });
             } finally {
                 if (isCurrentRequest) {
                     setIsLoading(false);
@@ -96,13 +98,14 @@ function DashboardSummary({ workspaceId, context, onAccessDenied }: DashboardSum
         return () => {
             isCurrentRequest = false;
         };
-    }, [context, onAccessDenied, workspaceId]);
+    }, [context, onAccessDenied, workspaceId, retry]);
 
-    if (errorMessage) {
+    if (failure) {
         return (
             <FeedbackMessage
                 type="error"
-                message={errorMessage}
+                message={failure.message}
+                onRetry={failure.retryable ? () => setRetry(value => value + 1) : undefined}
             />
         );
     }

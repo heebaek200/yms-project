@@ -31,13 +31,14 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
     const isOpen = Boolean(session && openRoom?.session === session && openRoom.projectId === projectId);
     const closeChat = () => {
         setOpenRoom(null);
-        trigger.current?.focus();
+        // 모바일에서 숨겨졌던 탭이 복원된 뒤 버튼으로 돌아갑니다.
+        window.requestAnimationFrame(() => trigger.current?.focus());
     };
     const closeDeniedChat = () => {
         const focused = document.activeElement;
-        // The composer may already have unmounted while confirming access.
+        // 접근 권한 확인 중 대화 입력창이 먼저 사라질 수 있습니다.
         if (focused === document.body || focused === trigger.current || document.getElementById(`project-chat-${projectId}`)?.contains(focused)) {
-            heading.current?.focus();
+            window.requestAnimationFrame(() => heading.current?.focus());
         }
         setOpenRoom(null);
     };
@@ -64,7 +65,7 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
         <header className="project-detail-shell__header">
             <div>
                 <p className="project-detail-shell__eyebrow">PROJECT</p>
-                <h1 ref={heading} tabIndex={-1}>{title}</h1>
+                <h1 data-modal-detail ref={heading} tabIndex={-1}>{title}</h1>
                 <p>{channelName} · 소유자 {ownerName}</p>
             </div>
             <div className="project-detail-shell__actions">

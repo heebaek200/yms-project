@@ -1,38 +1,30 @@
-/* 참여자 관리 화면은 기존 프로젝트 영역의 글래스 표면과 버튼 체계를 그대로 사용합니다. */
+/* 참여자 관리 화면은 프로젝트 영역의 공통 카드와 버튼 체계를 그대로 사용합니다. */
 .project-members-toolbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 1rem;
-    padding: 1rem;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: rgb(255 255 255 / 42%);
+    gap: var(--card-gap);
 }
 
 .project-members-toolbar h2 {
     margin: 0 0 0.3rem;
-    font-size: 1.05rem;
 }
 
 .project-members-toolbar p {
     margin: 0;
-    color: #737480;
-    font-size: 0.84rem;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-note);
 }
 
 .project-members-guide {
     margin: 1rem 0;
-    padding: 0.9rem 1rem;
-    border-radius: 12px;
-    background: rgb(255 247 220 / 68%);
     color: #765b16;
 }
 
 /* 고정 Grid 열은 카드별 액션 수가 달라도 이름·권한·날짜의 세로선을 맞춥니다. */
 .project-member-list {
     display: grid;
-    gap: 0.75rem;
+    gap: var(--card-gap);
     margin-top: 1rem;
 }
 
@@ -40,15 +32,11 @@
     display: grid;
     grid-template-columns: minmax(170px, 1.35fr) minmax(150px, 1fr) minmax(130px, 0.8fr) minmax(140px, 0.85fr) minmax(240px, auto);
     align-items: center;
-    gap: 1rem;
-    padding: 1rem;
-    border: 1px solid #dedfe5;
-    border-radius: 14px;
-    background: rgb(255 255 255 / 42%);
+    gap: var(--card-gap);
 }
 
 .project-member-card--inactive {
-    background: rgb(240 240 243 / 65%);
+    background-color: var(--color-surface-hover);
     color: #858690;
 }
 
@@ -67,8 +55,8 @@
 .project-member-card__identity span,
 .project-member-card__date span {
     overflow: hidden;
-    color: #737480;
-    font-size: 0.86rem;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-base);
     text-overflow: ellipsis;
     white-space: nowrap;
 }
@@ -82,10 +70,10 @@
 
 .project-member-card__roles span {
     padding: 0.25rem 0.48rem;
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
     background: #f5f5f7;
     color: #696a74;
-    font-size: 0.74rem;
+    font-size: var(--font-size-note);
     font-weight: 700;
 }
 
@@ -95,7 +83,7 @@
 
 .project-member-card__actions .project-button {
     padding: 0.45rem 0.58rem;
-    font-size: 0.76rem;
+    font-size: var(--font-size-base);
     white-space: nowrap;
 }
 
@@ -110,8 +98,8 @@
 .project-member-badge {
     width: fit-content;
     padding: 0.28rem 0.55rem;
-    border-radius: 999px;
-    font-size: 0.76rem;
+    border-radius: var(--radius-ui);
+    font-size: var(--font-size-note);
     font-weight: 800;
 }
 
@@ -127,8 +115,8 @@
     width: 100%;
     padding: 0.9rem 1rem;
     border: 1px solid #dedfe5;
-    border-radius: 12px;
-    background: rgb(255 255 255 / 30%);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
     color: #5f606a;
     font-weight: 800;
     text-align: left;
@@ -141,15 +129,15 @@
 /* 모달 내부는 선택 후보가 늘어나도 액션을 하단에서 안정적으로 찾도록 구성합니다. */
 .project-member-modal {
     display: grid;
-    gap: 1rem;
+    gap: var(--card-gap);
 }
 
 .project-member-permission {
     display: flex;
-    gap: 1rem;
+    gap: var(--card-gap);
     padding: 0.9rem 1rem;
     border: 1px solid #dedfe5;
-    border-radius: 12px;
+    border-radius: var(--radius-ui);
 }
 
 .project-member-permission legend {
@@ -170,7 +158,7 @@
     gap: 0.7rem;
     padding: 0.8rem;
     border: 1px solid #dedfe5;
-    border-radius: 12px;
+    border-radius: var(--radius-ui);
 }
 
 .project-member-candidates > label > span {
@@ -181,7 +169,7 @@
 .project-member-candidates small,
 .project-member-candidates em {
     color: #70717c;
-    font-size: 0.8rem;
+    font-size: var(--font-size-note);
     font-style: normal;
 }
 
@@ -220,8 +208,8 @@
     width: fit-content;
     max-width: 100%;
     padding: 0.55rem 0.7rem;
-    border-radius: 8px;
-    background: rgb(244 245 248 / 85%);
+    border-radius: var(--radius-ui);
+    background-color: var(--color-surface-hover);
     overflow-wrap: anywhere;
     user-select: text;
 }
@@ -229,12 +217,12 @@
 .project-owner-transfer input {
     padding: 0.8rem;
     border: 1px solid #d7d8df;
-    border-radius: 10px;
+    border-radius: var(--radius-ui);
 }
 
 .project-member-history {
     display: grid;
-    gap: 0.75rem;
+    gap: var(--card-gap);
     max-height: 50vh;
     margin: 0;
     padding: 0;
@@ -251,10 +239,10 @@
 
 .project-member-history span {
     color: #777883;
-    font-size: 0.84rem;
+    font-size: var(--font-size-note);
 }
 
-@media (max-width: 1100px) {
+@container project-content (max-width: 960px) {
     .project-member-card {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -265,7 +253,7 @@
     }
 }
 
-@media (max-width: 640px) {
+@container project-content (max-width: 600px) {
     .project-members-toolbar {
         align-items: stretch;
         flex-direction: column;

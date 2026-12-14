@@ -1,0 +1,72 @@
+/* 모달은 Sticky Header보다 위에서 현재 폼에 집중할 수 있게 표시합니다. */
+.modal-dialog-backdrop {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    place-items: center;
+    padding: 20px;
+    background: rgb(15 23 42 / 0.48);
+}
+
+.modal-dialog {
+    width: min(650px, 100%);
+    max-height: calc(100dvh - 40px);
+    overflow-y: auto;
+    padding: var(--card-padding);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
+    box-shadow: 0 24px 70px rgb(0 0 0 / 0.22);
+}
+
+.modal-dialog__header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--card-gap);
+    margin-bottom: var(--card-gap);
+}
+
+.modal-dialog__header h2 {
+    margin: 0 0 5px;
+}
+
+.modal-dialog__header p {
+    margin: 0;
+    color: var(--color-text-muted);
+    font-size: var(--font-size-label);
+    line-height: 1.5;
+}
+
+.modal-dialog__close {
+    position: relative;
+    flex-shrink: 0;
+    width: var(--control-height);
+    height: var(--control-height);
+    padding: 0;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
+    color: var(--color-text-muted);
+}
+
+.modal-dialog__close:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text);
+}
+
+@media (max-width: 768px) {
+    .modal-dialog-backdrop {
+        align-items: end;
+        padding: 0;
+    }
+
+    .modal-dialog {
+        width: 100%;
+        max-height: calc(100dvh - 24px);
+        padding: var(--card-padding);
+        border-radius: var(--radius-ui);
+    }
+}

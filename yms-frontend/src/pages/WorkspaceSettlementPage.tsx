@@ -4,11 +4,10 @@ import {
     confirmWorkspaceSettlement, createWorkspaceSettlement, deleteWorkspaceSettlementDraft, getWorkspaceSettlement,
     listWorkspaceSettlements, markWorkspaceSettlementPaid, recalculateWorkspaceSettlement
 } from '../api/settlements/settlements';
-import { getWorkspaceMembers } from '../api/workspaces/members';
 import FeedbackMessage from '../components/common/FeedbackMessage';
-import FilterResetButton from '../components/common/FilterResetButton';
-import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import ModalDialog from '../components/common/ModalDialog';
 import SettlementCreateForm from '../components/settlements/SettlementCreateForm';
+import SettlementFilters from '../components/settlements/SettlementFilters';
 import { SettlementChanges, SettlementHistory, SettlementItems, SettlementStatusBadge, SettlementWorker } from '../components/settlements/SettlementDetails';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
@@ -21,7 +20,6 @@ import './ProjectGroupPage.css';
 import './WorkspaceSettlementPage.css';
 
 type List = { items: SettlementSummary[]; totalCount: number; page: number; size: number };
-type Worker = { workspaceMemberId: number; name: string; status: SettlementSummary['memberStatus'] };
 type Action = 'confirm' | 'pay' | 'delete';
 type Notice = { type: 'error' | 'success'; message: string };
 const ACTIONS = {
@@ -55,8 +53,6 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const query = useMemo(() => readSettlementQuery(new URLSearchParams(listKey)), [listKey]);
     const [listState, setListState] = useState<{ key: string; data?: List; error?: string }>();
     const [detailState, setDetailState] = useState<{ id: number; data?: SettlementDetail; error?: string }>();
-    const [workerResult, setWorkerResult] = useState<{ items: Worker[]; error?: string }>();
-    const [reloadWorkers, setReloadWorkers] = useState(0);
     const [reloadList, setReloadList] = useState(0);
     const [reloadDetail, setReloadDetail] = useState(0);
     const [createOpen, setCreateOpen] = useState(false);
@@ -70,6 +66,9 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const mounted = useRef(false);
     const activeLocation = useRef(location);
     const detailHeading = useRef<HTMLHeadingElement>(null);
+    const listHeading = useRef<HTMLHeadingElement>(null);
+    const listRows = useRef<HTMLUListElement>(null);
+    const deletedRow = useRef<{ key: string; page: number; index: number } | null>(null);
     useLayoutEffect(() => {
         activeLocation.current = location;
     }, [location]);
@@ -95,17 +94,6 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
         mounted.current = true;
         return () => { mounted.current = false; };
     }, []);
-
-    useEffect(() => {
-        let active = true;
-        getWorkspaceMembers(workspaceId, { status: 'ALL' }).then(response => {
-            if (!active) return;
-            setWorkerResult(response.success ? { items: response.data } : { items: [], error: response.message });
-        }).catch(() => {
-            if (active) setWorkerResult({ items: [], error: '작업자 목록을 불러오지 못했습니다.' });
-        });
-        return () => { active = false; };
-    }, [workspaceId, reloadWorkers]);
 
     useEffect(() => {
         let active = true;
@@ -144,6 +132,19 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const list = listState?.key === listKey ? listState : undefined;
     const detailResult = detailState?.id === selectedId ? detailState : undefined;
     const detail = detailResult?.data;
+
+    // 삭제 후 목록이 재조회될 때까지 다른 곳으로 이동하지 않은 경우에만 다음 행으로 복귀합니다.
+    useEffect(() => {
+        const target = deletedRow.current;
+        if (!target || !list) return;
+        deletedRow.current = null;
+        if (selectedId || listKey !== target.key
+            || (document.activeElement !== document.body && document.activeElement !== listHeading.current)) return;
+        const next = list.data?.page === target.page
+            ? listRows.current?.children[target.index]?.querySelector('button')
+            : undefined;
+        (next ?? listHeading.current)?.focus();
+    }, [list, listKey, selectedId]);
 
     /** 필터를 바꿀 때 페이지를 되돌리고, 선택 변경은 브라우저 이력에 남깁니다. */
     function updateQuery(fields: Record<string, string>, resetPage = false, replace = false) {
@@ -275,6 +276,8 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             setChanges(undefined);
             if (response.data) setDetailState({ id: settlement.settlementId, data: response.data });
             else {
+                const index = list?.data?.items.findIndex(item => item.settlementId === settlement.settlementId) ?? -1;
+                deletedRow.current = { key: listKey, page, index };
                 setDetailState(undefined);
                 updateQuery({ settlementId: '' }, false, true);
             }
@@ -290,7 +293,6 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const pageCount = list?.data ? Math.max(1, Math.ceil(list.data.totalCount / list.data.size)) : 1;
     const button = 'project-group-button';
     const primary = `${button} project-group-button--primary`;
-    const workers = workerResult?.items ?? [];
     const activeConfirmation = confirmation?.settlement.settlementId === selectedId ? confirmation : undefined;
 
     return (
@@ -300,32 +302,15 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                 <button className={primary} disabled={saving} type="button" onClick={() => { setModalError(''); setCreateOpen(true); }}>정산 생성</button>
             </header>
 
-            <div className="settlement-filters" aria-label="정산 필터">
-                <label className="project-group-field"><span>시작일</span><input type="date" disabled={saving} value={query.periodStart ?? ''} onChange={event => updateQuery({ periodStart: event.target.value }, true)} /></label>
-                <label className="project-group-field"><span>종료일</span><input type="date" disabled={saving} value={query.periodEnd ?? ''} onChange={event => updateQuery({ periodEnd: event.target.value }, true)} /></label>
-                <label className="project-group-field"><span>작업자</span><select value={query.workerMemberId ?? ''} disabled={saving || !workerResult || Boolean(workerResult.error)} onChange={event => updateQuery({ workerMemberId: event.target.value }, true)}>
-                    <option value="">{workerResult ? '전체' : '불러오는 중…'}</option>
-                    {query.workerMemberId && !workers.some(worker => worker.workspaceMemberId === query.workerMemberId) && <option value={query.workerMemberId}>지정된 작업자</option>}
-                    {workers.map(worker => <option key={worker.workspaceMemberId} value={worker.workspaceMemberId}><SettlementWorker name={worker.name} status={worker.status} /></option>)}
-                </select></label>
-                <label className="project-group-field"><span>상태</span><select value={query.status ?? ''} disabled={saving} onChange={event => updateQuery({ status: event.target.value }, true)}>
-                    <option value="">전체</option><option value="DRAFT">초안</option><option value="CONFIRMED">확정</option><option value="PAID">지급 완료</option>
-                </select></label>
-                <FilterResetButton disabled={saving} onClick={() => updateQuery({ periodStart: '', periodEnd: '', workerMemberId: '', status: '' }, true)} />
-                {workerResult?.error && <div className="settlement-inline-actions settlement-worker-error">
-                    <small role="alert">{workerResult.error}</small>
-                    <button className={`${button} project-group-button--small`} type="button" onClick={() => {
-                        setWorkerResult(undefined);
-                        setReloadWorkers(value => value + 1);
-                    }}>작업자 다시 불러오기</button>
-                </div>}
-            </div>
+            <SettlementFilters workspaceId={workspaceId} userId={userId} query={query} saving={saving}
+                onChange={fields => updateQuery(fields, true)} />
 
             {notice && <FeedbackMessage {...notice} />}
+            <h2 ref={listHeading} tabIndex={-1} data-modal-list>정산 목록</h2>
             {!list && <p role="status">정산 목록을 불러오는 중입니다.</p>}
             {list?.error && <div className="settlement-inline-actions"><FeedbackMessage type="error" message={list.error} /><button type="button" className={button} onClick={refreshList}>다시 불러오기</button></div>}
             {list?.data && (list.data.items.length === 0 ? <p className="project-group-section__empty">조회 조건에 맞는 정산이 없습니다.</p> :
-                <ul className="settlement-list" aria-label="정산 목록">
+                <ul className="settlement-list" aria-label="정산 목록" ref={listRows}>
                     {list.data.items.map(settlement => (
                         <li key={settlement.settlementId}>
                             <div>
@@ -349,7 +334,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
 
             {selectedId && <section className="settlement-detail" aria-label="정산 상세">
                 <header className="project-group-section__header">
-                    <div><h2 ref={detailHeading} tabIndex={-1}>정산 상세</h2>
+                    <div><h2 ref={detailHeading} tabIndex={-1} data-modal-detail>정산 상세</h2>
                         {detail && <p><SettlementWorker name={detail.workerName} status={detail.memberStatus} /> · {detail.periodStart} ~ {detail.periodEnd}</p>}
                     </div>
                     <button className={button} type="button" disabled={saving} onClick={() => updateQuery({ settlementId: '' })}>상세 닫기</button>
@@ -372,18 +357,23 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                 </>}
             </section>}
 
-            {createOpen && <ProjectGroupModal titleId="settlement-create-title" title="정산 생성" description="기간을 선택하고 지급할 작업자를 지정합니다." onRequestClose={() => { if (!lock.current) setCreateOpen(false); }}>
+            {createOpen && <ModalDialog titleId="settlement-create-title" title="정산 생성" description="기간을 선택하고 지급할 작업자를 지정합니다."
+                closeDisabled={saving} onRequestClose={() => { if (!lock.current) setCreateOpen(false); }}>
                 <SettlementCreateForm workspaceId={workspaceId} userId={userId} saving={saving} saveError={modalError} candidateRevision={candidateRevision}
                     initialPeriod={{ periodStart: query.periodStart ?? '', periodEnd: query.periodEnd ?? '' }} initialWorker={query.workerMemberId}
                     onCreate={request => void createDraft(request)} onCancel={() => setCreateOpen(false)} />
-            </ProjectGroupModal>}
+            </ModalDialog>}
 
-            {activeConfirmation && <ProjectGroupModal titleId="settlement-action-title" title={ACTIONS[activeConfirmation.action].title}
-                description={ACTIONS[activeConfirmation.action].help} onRequestClose={() => { if (!lock.current) setConfirmation(undefined); }}>
+            {activeConfirmation && <ModalDialog titleId="settlement-action-title" title={ACTIONS[activeConfirmation.action].title}
+                description={ACTIONS[activeConfirmation.action].help} closeDisabled={saving}
+                onRequestClose={() => { if (!lock.current) setConfirmation(undefined); }}>
                 <div className="project-group-form">
                     {modalError && <FeedbackMessage type="error" message={modalError} />}
-                    <p><strong>{activeConfirmation.settlement.workerName}</strong> · 작업 {activeConfirmation.settlement.settlementItems.length}건 · {formatMoney(activeConfirmation.settlement.totalAmount)}원</p>
+                    <p><strong><SettlementWorker name={activeConfirmation.settlement.workerName} status={activeConfirmation.settlement.memberStatus} /></strong>
+                        {' · '}{activeConfirmation.settlement.periodStart} ~ {activeConfirmation.settlement.periodEnd}
+                        {' · '}작업 {activeConfirmation.settlement.settlementItems.length}건</p>
                     {activeConfirmation.action === 'confirm' && <SettlementItems items={activeConfirmation.settlement.settlementItems} linkProjects={false} />}
+                    <strong>합계 {formatMoney(activeConfirmation.settlement.totalAmount)}원</strong>
                     <div className="project-group-form__actions">
                         <button className={button} data-autofocus type="button" disabled={saving} onClick={() => setConfirmation(undefined)}>취소</button>
                         <button className={activeConfirmation.action === 'delete' ? `${button} project-group-button--danger` : primary} type="button" disabled={saving} onClick={() => void executeAction(activeConfirmation.action, activeConfirmation.settlement)}>
@@ -391,7 +381,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                         </button>
                     </div>
                 </div>
-            </ProjectGroupModal>}
+            </ModalDialog>}
         </section>
     );
 }

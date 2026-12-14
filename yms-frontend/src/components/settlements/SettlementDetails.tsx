@@ -15,7 +15,7 @@ export function SettlementStatusBadge({ status }: { status: SettlementStatus }) 
 
 /** 이탈한 작업자의 상태를 이름과 함께 표시합니다. */
 export function SettlementWorker({ name, status }: { name: string; status: SettlementMemberStatus }) {
-    return <>{name}{status === 'LEFT' && ' · 탈퇴'}{status === 'REMOVED' && ' · 제외'}</>;
+    return <>{name}{status === 'LEFT' && ' · 탈퇴'}{status === 'REMOVED' && ' · 제외됨'}</>;
 }
 
 /** 작업별 프로젝트 출처와 금액을 표시하며 삭제된 프로젝트의 링크를 숨깁니다. */

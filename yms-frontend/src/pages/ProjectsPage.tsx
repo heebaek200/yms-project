@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { getWorkspaceChannels } from '../api/workspaces/channels';
+import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
+import type { ApiFailureResponse } from '../api/types';
 import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/projects/projects';
 import {
     changeVideoContentPrimaryProject,
@@ -19,10 +21,10 @@ import {
 } from '../api/projects/youtube';
 import CompositionSafeSearchInput from '../components/common/CompositionSafeSearchInput';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
-import FilterResetButton from '../components/common/FilterResetButton';
+import FilterCard from '../components/common/FilterCard';
 import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
 import ProjectAreaTabs from '../components/project-groups/ProjectAreaTabs';
-import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
@@ -40,12 +42,26 @@ import '../components/common/ResourceNavigationLink.css';
 
 type FormValues = { title: string; content: string; channelId: string; projectGroupId: string; videoType: '' | ProjectVideoType; status: ProjectStatus; dueDate: string; plannedUploadDate: string };
 type Feedback = { type: FeedbackMessageType; message: string };
-type Errors = Partial<Record<keyof FormValues, string>>;
+type Errors = Partial<Record<keyof FormValues | 'form', string>>;
 type ContentFormField = 'title' | 'youtubeVideo' | 'channelId' | 'publishedAt' | 'customRevenuePerView';
+type YouTubeFormErrors = { fieldErrors: Partial<Record<ContentFormField, string>>; error: string | null };
+
+/** 현재 모달에서 수정할 수 있는 오류는 해당 입력 아래에, 나머지는 폼 하단에 표시합니다. */
+function youtubeFormErrors(response: ApiFailureResponse<unknown>, fields: ContentFormField[]): YouTubeFormErrors {
+    const fieldErrors = Object.fromEntries(
+        (response.errors ?? []).filter(error => fields.includes(error.field as ContentFormField)).map(error => [error.field, error.reason])
+    );
+    if (Object.keys(fieldErrors).length > 0) {
+        window.requestAnimationFrame(() => document.querySelector<HTMLElement>('#youtube-management-modal-title')?.closest('[role="dialog"]')?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
+        return { fieldErrors, error: null };
+    }
+    return { fieldErrors, error: response.message };
+}
+
 type YouTubeModalState =
-    | { kind: 'CONTENT_FORM'; content: VideoContentResponse | null; title: string; videoType: ProjectVideoType; youtubeVideo: string; channelId: string; publishedAt: string; revenueOption: ProjectRevenueOption; customRate: string; confirmation: DefaultRateChangeConfirmation | null; duplicateLocation: DuplicateYouTubeVideoLocation | null; fieldErrors: Partial<Record<ContentFormField, string>>; error: string | null }
-    | { kind: 'PUBLICATION_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse | null; youtubeVideo: string; channelId: string; publishedAt: string; revenueOption: ProjectRevenueOption; customRate: string; confirmation: DefaultRateChangeConfirmation | null; duplicateLocation: DuplicateYouTubeVideoLocation | null; fieldError: string | null }
-    | { kind: 'REVENUE_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse; revenueOption: ProjectRevenueOption; customRate: string; fieldError: string | null }
+    | { kind: 'CONTENT_FORM'; content: VideoContentResponse | null; title: string; videoType: ProjectVideoType; youtubeVideo: string; channelId: string; publishedAt: string; revenueOption: ProjectRevenueOption; customRate: string; confirmation: DefaultRateChangeConfirmation | null; duplicateLocation: DuplicateYouTubeVideoLocation | null } & YouTubeFormErrors
+    | { kind: 'PUBLICATION_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse | null; youtubeVideo: string; channelId: string; publishedAt: string; revenueOption: ProjectRevenueOption; customRate: string; confirmation: DefaultRateChangeConfirmation | null; duplicateLocation: DuplicateYouTubeVideoLocation | null } & YouTubeFormErrors
+    | { kind: 'REVENUE_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse; revenueOption: ProjectRevenueOption; customRate: string } & YouTubeFormErrors
     | { kind: 'CONNECTIONS'; content: VideoContentResponse; connectedProjects: VideoContentProjectCandidate[]; candidates: VideoContentProjectCandidate[]; keyword: string; appliedKeyword: string; page: number; totalPages: number; requestId: number; readOnly: boolean; loading: boolean; error: string | null }
     | { kind: 'PRIMARY_FORM'; content: VideoContentResponse; candidates: VideoContentProjectCandidate[]; projectId: string; reasonType: PrimaryProjectChangeReasonType; reason: string; needsPerformanceConfirmation: boolean; error: string | null }
     | { kind: 'CONTENT_DELETE'; content: VideoContentResponse; error: string | null }
@@ -113,7 +129,7 @@ function ProjectsPage() {
     const [detail, setDetail] = useState<ProjectDetailResponse | null>(null);
     const [channels, setChannels] = useState<WorkspaceChannelListItem[]>([]);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<{ message: string; retryable?: boolean } | null>(null);
     const [feedback, setFeedback] = useState<Feedback | null>(null);
     const [modalOpen, setModalOpen] = useState(false);
     const [editingProject, setEditingProject] = useState<ProjectDetailResponse | null>(null);
@@ -160,12 +176,12 @@ function ProjectsPage() {
         const requestContextKey = activeViewContextRef.current;
         setDetail(null);
         setLoading(true); setError(null);
-        const response = await getWorkspaceProjects(currentWorkspace.workspaceId, { view: params.get('view') === 'archived' ? 'archived' : 'active', status: (params.get('status') as ProjectStatus | 'ALL') ?? 'ALL', channelId: Number(params.get('channelId')) || null, projectGroupId: Number(params.get('projectGroupId')) || null, participation: params.get('participation') === 'MINE' ? 'MINE' : 'ALL', keyword: params.get('keyword') ?? '', page: Number(params.get('page')) || 1 }, context);
+        const response = await getWorkspaceProjects(currentWorkspace.workspaceId, { view: params.get('view') === 'archived' ? 'archived' : 'active', status: (params.get('status') as ProjectStatus | 'ALL') ?? 'ALL', channelId: Number(params.get('channelId')) || null, projectGroupId: Number(params.get('projectGroupId')) || null, participation: params.get('participation') === 'MINE' ? 'MINE' : 'ALL', keyword: params.get('keyword') ?? '', page: Number(params.get('page')) || 1 }, context).catch(toApiFailureResponse);
         if (requestId !== latestReadRequestIdRef.current || activeViewContextRef.current !== requestContextKey) return;
         if (response.success) {
             setProjects(response.data.items);
             setTotalPages(response.data.totalPages);
-        } else setError(response.message);
+        } else setError({ message: response.message, retryable: isRetryableReadError(response.errorCode) });
         setLoading(false);
     }, [context, currentWorkspace, params, projectId]);
 
@@ -175,14 +191,14 @@ function ProjectsPage() {
         const requestId = ++latestReadRequestIdRef.current;
         const requestContextKey = activeViewContextRef.current;
         setLoading(true); setError(null);
-        const response = await getWorkspaceProject(currentWorkspace.workspaceId, projectId, context);
+        const response = await getWorkspaceProject(currentWorkspace.workspaceId, projectId, context).catch(toApiFailureResponse);
         if (requestId !== latestReadRequestIdRef.current || activeViewContextRef.current !== requestContextKey) return;
-        if (response.success) setDetail(response.data); else { setDetail(null); setError(response.message); }
+        if (response.success) setDetail(response.data); else { setDetail(null); setError({ message: response.message, retryable: isRetryableReadError(response.errorCode) }); }
         setLoading(false);
     }, [context, currentWorkspace, projectId]);
 
     useEffect(() => { void loadChannels(); }, [loadChannels]);
-    useEffect(() => { if (projectId === null) void loadList(); else if (Number.isInteger(projectId)) void loadDetail(); else { latestReadRequestIdRef.current += 1; setLoading(false); setError('올바르지 않은 프로젝트 주소입니다.'); } }, [loadDetail, loadList, projectId]);
+    useEffect(() => { if (projectId === null) void loadList(); else if (Number.isInteger(projectId)) void loadDetail(); else { latestReadRequestIdRef.current += 1; setLoading(false); setError({ message: '올바르지 않은 프로젝트 주소입니다.' }); } }, [loadDetail, loadList, projectId]);
     useEffect(() => { setDetail(null); setProjects([]); setFeedback(null); setModalOpen(false); setEditingProject(null); }, [currentWorkspace?.workspaceId]);
     useEffect(() => { setYoutubeModal(null); }, [currentWorkspace?.workspaceId, projectId]);
     useEffect(() => {
@@ -301,8 +317,12 @@ function ProjectsPage() {
         const response = editingProject ? await updateWorkspaceProject(currentWorkspace.workspaceId, editingProject.projectId, { ...base, confirmContentPerformanceMove }, context) : await createWorkspaceProject(currentWorkspace.workspaceId, base, context);
         setSubmitting(false);
         if (!response.success) {
-            const next: Errors = {}; response.errors?.forEach(item => { if (item.field in EMPTY_FORM) next[item.field as keyof FormValues] = item.reason; }); setErrors(next);
-            if (Object.keys(next).length === 0) setFeedback({ type: 'error', message: response.message });
+            const next: Errors = {};
+            response.errors?.forEach(item => {
+                if (item.field in EMPTY_FORM) next[item.field as keyof FormValues] = item.reason;
+            });
+            if (Object.keys(next).length === 0) next.form = response.message;
+            setErrors(next);
             window.requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()); return;
         }
         setModalOpen(false); setEditingProject(null); setFeedback({ type: 'success', message: response.message ?? '프로젝트를 저장했습니다.' });
@@ -405,25 +425,18 @@ function ProjectsPage() {
         } else if (response.errorCode === 'VIDEO_CONTENT_VERSION_CONFLICT' || response.errorCode === 'YOUTUBE_PUBLICATION_VERSION_CONFLICT') {
             await handleYouTubeConflict(response.message);
         } else {
-            const fieldErrors = Object.fromEntries(
-                (response.errors ?? [])
-                    .filter(error => ['title', 'youtubeVideo', 'channelId', 'publishedAt', 'customRevenuePerView'].includes(error.field))
-                    .map(error => [error.field, error.reason])
-            ) as Partial<Record<ContentFormField, string>>;
+            const errors = youtubeFormErrors(response, ['title', 'youtubeVideo', 'channelId', 'publishedAt', 'customRevenuePerView']);
             const duplicateLocation = response.errorCode === 'DUPLICATE_YOUTUBE_VIDEO' && isDuplicateYouTubeVideoLocation(response.data) ? response.data : null;
             setYoutubeModal(current => current?.kind === 'CONTENT_FORM'
-                ? { ...current, duplicateLocation, fieldErrors, error: Object.keys(fieldErrors).length > 0 ? null : response.message }
+                ? { ...current, duplicateLocation, ...errors }
                 : current);
-            if (Object.keys(fieldErrors).length > 0) {
-                window.requestAnimationFrame(() => document.querySelector<HTMLElement>('#youtube-management-modal-title')?.closest('[role="dialog"]')?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-            }
         }
     };
 
     /** 게시물 등록 또는 일반 정보 수정 모달을 엽니다. */
     const openPublicationForm = (content: VideoContentResponse, publication: YouTubePublicationResponse | null = null) => {
         if (!detail) return;
-        setYoutubeModal({ kind: 'PUBLICATION_FORM', content, publication, youtubeVideo: '', channelId: String(publication?.channelId ?? detail.channelId), publishedAt: publication ? toLocalDateTimeValue(publication.publishedAt) : currentLocalDateTimeValue(), revenueOption: publication?.revenueOption ?? 'DEFAULT', customRate: publication?.revenueOption === 'CUSTOM' ? publication.appliedRate ?? '' : '', confirmation: null, duplicateLocation: null, fieldError: null });
+        setYoutubeModal({ kind: 'PUBLICATION_FORM', content, publication, youtubeVideo: '', channelId: String(publication?.channelId ?? detail.channelId), publishedAt: publication ? toLocalDateTimeValue(publication.publishedAt) : currentLocalDateTimeValue(), revenueOption: publication?.revenueOption ?? 'DEFAULT', customRate: publication?.revenueOption === 'CUSTOM' ? publication.appliedRate ?? '' : '', confirmation: null, duplicateLocation: null, fieldErrors: {}, error: null });
     };
 
     /** 게시물 등록·수정을 처리하고 DEFAULT 단가 영향은 같은 모달에서 재확인합니다. */
@@ -441,17 +454,18 @@ function ProjectsPage() {
             setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode === 'DEFAULT_REVENUE_RATE_CHANGE_CONFIRMATION_REQUIRED' && isDefaultRateChangeConfirmation(response.data)) {
             const confirmation = response.data;
-            setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, confirmation, duplicateLocation: null, fieldError: null } : value);
+            setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, confirmation, duplicateLocation: null, fieldErrors: {}, error: null } : value);
         } else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
         else {
             const duplicateLocation = response.errorCode === 'DUPLICATE_YOUTUBE_VIDEO' && isDuplicateYouTubeVideoLocation(response.data) ? response.data : null;
-            setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, duplicateLocation, fieldError: response.message } : value);
+            const errors = youtubeFormErrors(response, youtubeModal.publication ? ['channelId', 'publishedAt'] : ['youtubeVideo', 'channelId', 'publishedAt', 'customRevenuePerView']);
+            setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, duplicateLocation, ...errors } : value);
         }
     };
 
     /** 게시물 수익 설정 모달을 엽니다. */
     const openRevenueForm = (content: VideoContentResponse, publication: YouTubePublicationResponse) => {
-        setYoutubeModal({ kind: 'REVENUE_FORM', content, publication, revenueOption: publication.revenueOption ?? 'DEFAULT', customRate: publication.revenueOption === 'CUSTOM' ? publication.appliedRate ?? '' : '', fieldError: null });
+        setYoutubeModal({ kind: 'REVENUE_FORM', content, publication, revenueOption: publication.revenueOption ?? 'DEFAULT', customRate: publication.revenueOption === 'CUSTOM' ? publication.appliedRate ?? '' : '', fieldErrors: {}, error: null });
     };
 
     /** 관리자 전용 게시물 예상 수익 방식을 저장합니다. */
@@ -462,7 +476,10 @@ function ProjectsPage() {
         setYoutubeSubmitting(false);
         if (response.success) { setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
         else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
-        else setYoutubeModal(value => value?.kind === 'REVENUE_FORM' ? { ...value, fieldError: response.message } : value);
+        else {
+            const errors = youtubeFormErrors(response, ['customRevenuePerView']);
+            setYoutubeModal(value => value?.kind === 'REVENUE_FORM' ? { ...value, ...errors } : value);
+        }
     };
 
     /** 연결 관리 모달의 현재 연결과 검색 후보를 다시 조회합니다. */
@@ -502,7 +519,9 @@ function ProjectsPage() {
             else setYoutubeModal(null);
             setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
-        else setFeedback({ type: 'error', message: response.message });
+        else setYoutubeModal(current => current?.kind === 'CONNECTIONS'
+            ? { ...current, error: response.message }
+            : current);
     };
 
     /** 대표 Project 변경 모달에 연결 Project 이름과 그룹을 준비합니다. */
@@ -579,9 +598,9 @@ function ProjectsPage() {
     const canManage = isAdmin || activeMember?.isOwner === true;
     return <section className="project-area-page">
         {projectId === null
-            ? <><ProjectAreaTabs /><ProjectList projects={projects} channels={channels} groups={groups} loading={loading} error={error} params={params} totalPages={totalPages} onFilter={setFilter} onResetFilters={() => setParams(new URLSearchParams(), { replace: true })} onCreate={requestCreateForm} /></>
-            : <ProjectDetailView detail={detail} loading={loading} error={error} feedback={feedback} canSeeRevenue={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
-        {modalOpen && <ProjectGroupModal titleId="project-form-title" title={editingProject ? '프로젝트 수정' : '새 프로젝트'} description={editingProject ? '프로젝트 기본 정보와 일정을 수정합니다.' : '영상 제작 과정의 기본 정보와 시작 상태를 설정합니다.'} onRequestClose={closeForm}><ProjectForm formRef={formRef} values={form} errors={errors} channels={channels} groups={groups} edit={editingProject !== null} admin={isAdmin} submitting={submitting} onChange={change} onSubmit={submit} onCancel={closeForm} /></ProjectGroupModal>}
+            ? <><ProjectAreaTabs /><ProjectList projects={projects} channels={channels} groups={groups} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadList : undefined} params={params} totalPages={totalPages} onFilter={setFilter} onResetFilters={() => setParams(new URLSearchParams(), { replace: true })} onCreate={requestCreateForm} /></>
+            : <ProjectDetailView detail={detail} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadDetail : undefined} feedback={feedback} canSeeRevenue={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
+        {modalOpen && <ModalDialog closeDisabled={submitting} titleId="project-form-title" title={editingProject ? '프로젝트 수정' : '새 프로젝트'} description={editingProject ? '프로젝트 기본 정보와 일정을 수정합니다.' : '영상 제작 과정의 기본 정보와 시작 상태를 설정합니다.'} onRequestClose={closeForm}><ProjectForm formRef={formRef} values={form} errors={errors} channels={channels} groups={groups} edit={editingProject !== null} admin={isAdmin} submitting={submitting} onChange={change} onSubmit={submit} onCancel={closeForm} /></ModalDialog>}
         {youtubeModal && <YouTubeManagementModal state={youtubeModal} channels={channels} canSeeRevenue={isAdmin} submitting={youtubeSubmitting} onChange={setYoutubeModal} onClose={() => setYoutubeModal(null)} onOpenDuplicateLocation={openDuplicateLocation} onSubmitContent={() => void submitContentForm()} onSubmitContentDeletion={() => void submitContentDeletion()} onSubmitPublication={() => void submitPublicationForm()} onSubmitRevenue={() => void submitRevenueForm()} onSearchConnections={(keyword, page) => youtubeModal.kind === 'CONNECTIONS' && void loadConnectionCandidates(youtubeModal.content, keyword, page)} onMutateConnection={candidate => void mutateConnection(candidate)} onSubmitPrimary={() => void submitPrimaryForm()} />}
     </section>;
 }
@@ -710,7 +729,7 @@ function ProjectAccessBadge({ project, open, pinned, onPreview, onPreviewEnd, on
 }
 
 /** 프로젝트 URL 필터와 카드 목록을 표시합니다. */
-function ProjectList({ projects, channels, groups, loading, error, params, totalPages, onFilter, onResetFilters, onCreate }: { projects: ProjectListItemResponse[]; channels: WorkspaceChannelListItem[]; groups: ReturnType<typeof getProjectGroupOptions>; loading: boolean; error: string | null; params: URLSearchParams; totalPages: number; onFilter: (key: string, value: string) => void; onResetFilters: () => void; onCreate: () => void }) {
+function ProjectList({ projects, channels, groups, loading, error, onRetry, params, totalPages, onFilter, onResetFilters, onCreate }: { projects: ProjectListItemResponse[]; channels: WorkspaceChannelListItem[]; groups: ReturnType<typeof getProjectGroupOptions>; loading: boolean; error: string | null; onRetry?: () => void; params: URLSearchParams; totalPages: number; onFilter: (key: string, value: string) => void; onResetFilters: () => void; onCreate: () => void }) {
     const [openAccess, setOpenAccess] = useState<OpenProjectAccess | null>(null);
     const archived = params.get('view') === 'archived';
     const page = Number(params.get('page')) || 1;
@@ -733,12 +752,21 @@ function ProjectList({ projects, channels, groups, loading, error, params, total
     return (
         <>
             <header className="project-header">
-                <div><p className="project-group-eyebrow">VIDEO PROJECTS</p><h1>프로젝트</h1><p>영상 한 편의 기획부터 업로드와 성과까지 관리합니다.</p></div>
+                <div><p className="project-group-eyebrow">VIDEO PROJECTS</p><h1 data-modal-list tabIndex={-1}>프로젝트</h1><p>영상 한 편의 기획부터 업로드와 성과까지 관리합니다.</p></div>
                 <button className="project-button project-button--primary" onClick={onCreate}>새 프로젝트</button>
             </header>
-            <nav className="project-view-tabs"><button className={!archived ? 'is-active' : ''} onClick={() => onFilter('view', 'active')}>활성 프로젝트</button><button className={archived ? 'is-active' : ''} onClick={() => onFilter('view', 'archived')}>보관함</button></nav>
-            <div className="project-filters"><label><span>검색</span><CompositionSafeSearchInput value={params.get('keyword') ?? ''} placeholder="제목 또는 내용" onValueChange={value => onFilter('keyword', value)} /></label><label><span>상태</span><select value={params.get('status') ?? 'ALL'} onChange={event => onFilter('status', event.target.value)}><option value="ALL">전체</option>{Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label><label><span>채널</span><select value={params.get('channelId') ?? ''} onChange={event => onFilter('channelId', event.target.value)}><option value="">전체</option>{channels.map(item => <option key={item.channelId} value={item.channelId}>{item.name}</option>)}</select></label><label><span>그룹</span><select value={params.get('projectGroupId') ?? ''} onChange={event => onFilter('projectGroupId', event.target.value)}><option value="">전체</option>{groups.map(item => <option key={item.projectGroupId} value={item.projectGroupId}>{item.name}</option>)}</select></label><label><span>참여</span><select value={params.get('participation') ?? 'ALL'} onChange={event => onFilter('participation', event.target.value)}><option value="ALL">전체</option><option value="MINE">내가 참여한 프로젝트</option></select></label><div className="project-filter-actions"><FilterResetButton disabled={params.size === 0} onClick={onResetFilters} /></div></div>
-            {loading ? <p className="project-state">프로젝트를 불러오는 중...</p> : error ? <FeedbackMessage type="error" message={error} /> : projects.length === 0 ? <div className="project-state"><strong>조건에 맞는 프로젝트가 없습니다.</strong></div> : (
+            <nav className="project-view-tabs" aria-label="프로젝트 보기">
+                <button aria-current={!archived ? 'page' : undefined} className={!archived ? 'is-active' : ''} onClick={() => onFilter('view', 'active')}>진행 프로젝트</button>
+                <button aria-current={archived ? 'page' : undefined} className={archived ? 'is-active' : ''} onClick={() => onFilter('view', 'archived')}>보관함</button>
+            </nav>
+            <FilterCard label="프로젝트 필터" onReset={onResetFilters} resetDisabled={params.size === 0}>
+                <label><span>검색</span><CompositionSafeSearchInput value={params.get('keyword') ?? ''} placeholder="제목 또는 내용" onValueChange={value => onFilter('keyword', value)} /></label>
+                <label><span>상태</span><select value={params.get('status') ?? 'ALL'} onChange={event => onFilter('status', event.target.value)}><option value="ALL">전체</option>{Object.entries(STATUS_LABEL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+                <label><span>채널</span><select value={params.get('channelId') ?? ''} onChange={event => onFilter('channelId', event.target.value)}><option value="">전체</option>{channels.map(item => <option key={item.channelId} value={item.channelId}>{item.name}</option>)}</select></label>
+                <label><span>프로젝트 그룹</span><select value={params.get('projectGroupId') ?? ''} onChange={event => onFilter('projectGroupId', event.target.value)}><option value="">전체</option>{groups.map(item => <option key={item.projectGroupId} value={item.projectGroupId}>{item.name}</option>)}</select></label>
+                <label><span>참여 여부</span><select value={params.get('participation') ?? 'ALL'} onChange={event => onFilter('participation', event.target.value)}><option value="ALL">전체</option><option value="MINE">내가 참여한 프로젝트</option></select></label>
+            </FilterCard>
+            {loading ? <p className="project-state">프로젝트를 불러오는 중...</p> : error ? <FeedbackMessage type="error" message={error} onRetry={onRetry} /> : projects.length === 0 ? <div className="project-state"><strong>조건에 맞는 프로젝트가 없습니다.</strong></div> : (
                 <>
                     <ul className="project-list">
                         {projects.map(project => {
@@ -781,6 +809,7 @@ type ProjectDetailViewProps = {
     detail: ProjectDetailResponse | null;
     loading: boolean;
     error: string | null;
+    onRetry?: () => void;
     feedback: Feedback | null;
     canSeeRevenue: boolean;
     canEdit: boolean;
@@ -868,7 +897,7 @@ function PublicationTimeline({ content, publications, canEdit, canSeeRevenue, on
 }
 
 /** URL 탭에 따라 프로젝트 기본 정보와 영상 결과물을 분리해 표시합니다. */
-function ProjectDetailView({ detail, loading, error, feedback, canSeeRevenue, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
+function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRevenue, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
     const location = useLocation();
     const [searchParams] = useSearchParams();
     const [selectedStatus, setSelectedStatus] = useState<ProjectStatus>(detail?.status ?? 'PLANNING');
@@ -899,7 +928,7 @@ function ProjectDetailView({ detail, loading, error, feedback, canSeeRevenue, ca
     }, [detail, targetContentId, videoView]);
 
     if (loading) return <p className="project-state">프로젝트를 불러오는 중...</p>;
-    if (!detail || error) return <FeedbackMessage type="error" message={error ?? '프로젝트를 찾을 수 없습니다.'} />;
+    if (!detail || error) return <FeedbackMessage type="error" message={error ?? '프로젝트를 찾을 수 없습니다.'} onRetry={onRetry} />;
 
     const back = (location.state as { listSearch?: string } | null)?.listSearch;
     const archiveActionAvailable = isArchiveActionAvailable(detail);
@@ -1055,12 +1084,13 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
                         : state.kind === 'CONTENT_DELETE' ? 'YouTube 동영상이 연결되지 않은 콘텐츠를 완전히 삭제합니다.'
                         : '저장된 변경 기록을 최신순으로 확인합니다.';
 
-    return <ProjectGroupModal titleId="youtube-management-modal-title" title={title} description={description} onRequestClose={onClose}>
+    return <ModalDialog closeDisabled={submitting} titleId="youtube-management-modal-title" title={title} description={description} onRequestClose={onClose}>
         {state.kind === 'CONTENT_FORM' && <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitContent(); }} noValidate>
             <label>
-                <span>콘텐츠 제목</span>
+                <span>콘텐츠 제목 <em>필수</em></span>
                 <input
                     id="video-content-title"
+                    required
                     data-autofocus
                     value={state.title}
                     maxLength={150}
@@ -1077,14 +1107,14 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
                     <p>이미 YouTube에 올린 동영상이 있다면 URL 또는 영상 ID를 입력하세요. 비워 두면 콘텐츠만 저장됩니다.</p>
                 </div>
                 <label>
-                    <span>YouTube URL 또는 영상 ID</span>
+                    <span>YouTube URL 또는 영상 ID <em>선택</em></span>
                     <input value={state.youtubeVideo} placeholder="YouTube URL 또는 11자리 영상 ID" aria-invalid={Boolean(state.fieldErrors.youtubeVideo)} aria-describedby={state.fieldErrors.youtubeVideo ? 'initial-youtube-video-error' : undefined} onChange={event => onChange({ ...state, youtubeVideo: event.target.value, duplicateLocation: null, fieldErrors: { ...state.fieldErrors, youtubeVideo: undefined }, error: null })} />
                     {state.fieldErrors.youtubeVideo && <small id="initial-youtube-video-error" role="alert">{state.fieldErrors.youtubeVideo}</small>}
                 </label>
                 {state.youtubeVideo.trim() && <div className="youtube-initial-publication__details">
                     <label>
-                        <span>게시 채널</span>
-                        <select value={state.channelId} aria-invalid={Boolean(state.fieldErrors.channelId)} aria-describedby={state.fieldErrors.channelId ? 'initial-channel-error' : undefined} onChange={event => onChange({ ...state, channelId: event.target.value, fieldErrors: { ...state.fieldErrors, channelId: undefined }, error: null })}>{channels.map(channel => <option key={channel.channelId} value={channel.channelId}>{channel.name}</option>)}</select>
+                        <span>게시 채널 <em>필수</em></span>
+                        <select required value={state.channelId} aria-invalid={Boolean(state.fieldErrors.channelId)} aria-describedby={state.fieldErrors.channelId ? 'initial-channel-error' : undefined} onChange={event => onChange({ ...state, channelId: event.target.value, fieldErrors: { ...state.fieldErrors, channelId: undefined }, error: null })}>{channels.map(channel => <option key={channel.channelId} value={channel.channelId}>{channel.name}</option>)}</select>
                         {state.fieldErrors.channelId && <small id="initial-channel-error" role="alert">{state.fieldErrors.channelId}</small>}
                     </label>
                     <label>
@@ -1095,8 +1125,8 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
                     {canSeeRevenue ? <>
                         <ProjectChoiceField name="initial-publication-revenue-option" legend="예상 수익 방식" value={state.revenueOption} options={[{ value: 'DEFAULT', label: '채널 기본 단가' }, { value: 'CUSTOM', label: '동영상 개별 단가' }, { value: 'DISABLED', label: '수익 계산 안 함' }]} onChange={value => onChange({ ...state, revenueOption: value as ProjectRevenueOption, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} />
                         {state.revenueOption === 'CUSTOM' && <label>
-                            <span>조회당 개별 단가</span>
-                            <input inputMode="decimal" value={state.customRate} placeholder="0" aria-invalid={Boolean(state.fieldErrors.customRevenuePerView)} aria-describedby={state.fieldErrors.customRevenuePerView ? 'initial-custom-rate-error' : undefined} onChange={event => onChange({ ...state, customRate: event.target.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined } } : { ...state, fieldErrors: { ...state.fieldErrors, customRevenuePerView: result.message } }); }} />
+                            <span>조회당 개별 단가 <em>필수</em></span>
+                            <input required inputMode="decimal" value={state.customRate} placeholder="0" aria-invalid={Boolean(state.fieldErrors.customRevenuePerView)} aria-describedby={state.fieldErrors.customRevenuePerView ? 'initial-custom-rate-error' : undefined} onChange={event => onChange({ ...state, customRate: event.target.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined } } : { ...state, fieldErrors: { ...state.fieldErrors, customRevenuePerView: result.message } }); }} />
                             {state.fieldErrors.customRevenuePerView && <small id="initial-custom-rate-error" role="alert">{state.fieldErrors.customRevenuePerView}</small>}
                         </label>}
                     </> : <p className="youtube-helper-text">채널 기본 단가 방식이 적용되며 금액 정보는 제작팀 소유자와 관리자만 확인할 수 있습니다.</p>}
@@ -1112,27 +1142,47 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
             const selectedChannelId = Number(state.channelId);
             const current = state.content.publications.find(item => item.publicationId !== state.publication?.publicationId && item.channelId === selectedChannelId && item.lifecycleStatus === 'CURRENT');
             return <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitPublication(); }} noValidate>
-                {!state.publication && <label><span>YouTube URL 또는 영상 ID</span><input data-autofocus value={state.youtubeVideo} placeholder="YouTube URL 또는 11자리 영상 ID" onChange={event => onChange({ ...state, youtubeVideo: event.target.value, duplicateLocation: null, fieldError: null })} /></label>}
-                <label><span>게시 채널</span><select value={state.channelId} disabled={Boolean(state.publication && state.publication.lifecycleStatus !== 'CURRENT')} onChange={event => onChange({ ...state, channelId: event.target.value, confirmation: null, fieldError: null })}>{channels.map(channel => <option key={channel.channelId} value={channel.channelId}>{channel.name}</option>)}</select></label>
-                <label><span>실제 게시 일시 <em>선택</em></span><input type="datetime-local" value={state.publishedAt} onChange={event => onChange({ ...state, publishedAt: event.target.value, confirmation: null, fieldError: null })} /></label>
+                {!state.publication && <label>
+                    <span>YouTube URL 또는 영상 ID <em>필수</em></span>
+                    <input required data-autofocus value={state.youtubeVideo} placeholder="YouTube URL 또는 11자리 영상 ID" aria-invalid={Boolean(state.fieldErrors.youtubeVideo)} aria-describedby={state.fieldErrors.youtubeVideo ? 'publication-video-error' : undefined} onChange={event => onChange({ ...state, youtubeVideo: event.target.value, duplicateLocation: null, fieldErrors: { ...state.fieldErrors, youtubeVideo: undefined }, error: null })} />
+                    {state.fieldErrors.youtubeVideo && <small id="publication-video-error" role="alert">{state.fieldErrors.youtubeVideo}</small>}
+                </label>}
+                <label>
+                    <span>게시 채널 <em>필수</em></span>
+                    <select required value={state.channelId} disabled={Boolean(state.publication && state.publication.lifecycleStatus !== 'CURRENT')} aria-invalid={Boolean(state.fieldErrors.channelId)} aria-describedby={state.fieldErrors.channelId ? 'publication-channel-error' : undefined} onChange={event => onChange({ ...state, channelId: event.target.value, confirmation: null, fieldErrors: { ...state.fieldErrors, channelId: undefined }, error: null })}>{channels.map(channel => <option key={channel.channelId} value={channel.channelId}>{channel.name}</option>)}</select>
+                    {state.fieldErrors.channelId && <small id="publication-channel-error" role="alert">{state.fieldErrors.channelId}</small>}
+                </label>
+                <label>
+                    <span>실제 게시 일시 <em>선택</em></span>
+                    <input type="datetime-local" value={state.publishedAt} aria-invalid={Boolean(state.fieldErrors.publishedAt)} aria-describedby={state.fieldErrors.publishedAt ? 'publication-published-at-error' : undefined} onChange={event => onChange({ ...state, publishedAt: event.target.value, confirmation: null, fieldErrors: { ...state.fieldErrors, publishedAt: undefined }, error: null })} />
+                    {state.fieldErrors.publishedAt && <small id="publication-published-at-error" role="alert">{state.fieldErrors.publishedAt}</small>}
+                </label>
                 {!state.publication && canSeeRevenue && <>
-                    <ProjectChoiceField name="publication-revenue-option" legend="예상 수익 방식" value={state.revenueOption} options={[{ value: 'DEFAULT', label: '채널 기본 단가' }, { value: 'CUSTOM', label: '동영상 개별 단가' }, { value: 'DISABLED', label: '수익 계산 안 함' }]} onChange={value => onChange({ ...state, revenueOption: value as ProjectRevenueOption, fieldError: null })} />
-                    {state.revenueOption === 'CUSTOM' && <label><span>조회당 개별 단가</span><input inputMode="decimal" value={state.customRate} placeholder="0" onChange={event => onChange({ ...state, customRate: event.target.value, fieldError: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldError: null } : { ...state, fieldError: result.message }); }} /></label>}
+                    <ProjectChoiceField name="publication-revenue-option" legend="예상 수익 방식" value={state.revenueOption} options={[{ value: 'DEFAULT', label: '채널 기본 단가' }, { value: 'CUSTOM', label: '동영상 개별 단가' }, { value: 'DISABLED', label: '수익 계산 안 함' }]} onChange={value => onChange({ ...state, revenueOption: value as ProjectRevenueOption, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} />
+                    {state.revenueOption === 'CUSTOM' && <label>
+                        <span>조회당 개별 단가 <em>필수</em></span>
+                        <input required inputMode="decimal" value={state.customRate} placeholder="0" aria-invalid={Boolean(state.fieldErrors.customRevenuePerView)} aria-describedby={state.fieldErrors.customRevenuePerView ? 'publication-custom-rate-error' : undefined} onChange={event => onChange({ ...state, customRate: event.target.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null } : { ...state, fieldErrors: { ...state.fieldErrors, customRevenuePerView: result.message } }); }} />
+                        {state.fieldErrors.customRevenuePerView && <small id="publication-custom-rate-error" role="alert">{state.fieldErrors.customRevenuePerView}</small>}
+                    </label>}
                 </>}
                 {!state.publication && !canSeeRevenue && <p className="youtube-helper-text">채널 기본 단가 방식이 적용되며 금액 정보는 제작팀 소유자와 관리자만 확인할 수 있습니다.</p>}
                 {current && <p className="youtube-replacement-notice"><strong>{current.channelName}</strong>의 게시 중 동영상 #{current.publicationId}을 대체합니다. 기존 성과와 상태 이력은 보존됩니다.</p>}
                 {state.duplicateLocation && <DuplicateYouTubeVideoNotice duplicate={state.duplicateLocation} onOpen={onOpenDuplicateLocation} />}
                 {state.confirmation && <DefaultRateImpactNotice confirmation={state.confirmation} canSeeRevenue={canSeeRevenue} />}
-                {state.fieldError && <FeedbackMessage type="error" message={state.fieldError} />}
+                {state.error && <FeedbackMessage type="error" message={state.error} />}
                 <ProjectModalActions onCancel={onClose} submitLabel={state.confirmation ? '영향 확인 후 저장' : state.publication ? '저장' : '등록'} submitting={submitting} />
             </form>;
         })()}
 
         {state.kind === 'REVENUE_FORM' && <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitRevenue(); }} noValidate>
-            <ProjectChoiceField name="revenue-setting-option" legend="예상 수익 방식" value={state.revenueOption} options={[{ value: 'DEFAULT', label: '채널 기본 단가' }, { value: 'CUSTOM', label: '동영상 개별 단가' }, { value: 'DISABLED', label: '수익 계산 안 함' }]} onChange={value => onChange({ ...state, revenueOption: value as ProjectRevenueOption, fieldError: null })} />
-            {state.revenueOption === 'CUSTOM' && <label><span>조회당 개별 단가</span><input data-autofocus inputMode="decimal" value={state.customRate} placeholder="0" onChange={event => onChange({ ...state, customRate: event.target.value, fieldError: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldError: null } : { ...state, fieldError: result.message }); }} /></label>}
+            <ProjectChoiceField name="revenue-setting-option" legend="예상 수익 방식" value={state.revenueOption} options={[{ value: 'DEFAULT', label: '채널 기본 단가' }, { value: 'CUSTOM', label: '동영상 개별 단가' }, { value: 'DISABLED', label: '수익 계산 안 함' }]} onChange={value => onChange({ ...state, revenueOption: value as ProjectRevenueOption, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} />
+            {state.revenueOption === 'CUSTOM' && <label>
+                <span>조회당 개별 단가 <em>필수</em></span>
+                <input required data-autofocus inputMode="decimal" value={state.customRate} placeholder="0" aria-invalid={Boolean(state.fieldErrors.customRevenuePerView)} aria-describedby={state.fieldErrors.customRevenuePerView ? 'publication-custom-rate-error' : undefined} onChange={event => onChange({ ...state, customRate: event.target.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null })} onBlur={() => { const result = normalizeRateInput(state.customRate); onChange(result.success ? { ...state, customRate: result.value, fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }, error: null } : { ...state, fieldErrors: { ...state.fieldErrors, customRevenuePerView: result.message } }); }} />
+                {state.fieldErrors.customRevenuePerView && <small id="publication-custom-rate-error" role="alert">{state.fieldErrors.customRevenuePerView}</small>}
+            </label>}
             <p className="youtube-helper-text">이 설정은 예상 플랫폼 수익에만 사용되며 실제 수익·손익·ROI에는 포함되지 않습니다.</p>
-            {state.fieldError && <FeedbackMessage type="error" message={state.fieldError} />}
+            {state.error && <FeedbackMessage type="error" message={state.error} />}
             <ProjectModalActions onCancel={onClose} submitLabel="저장" submitting={submitting} />
         </form>}
 
@@ -1164,12 +1214,12 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
             <ProjectModalActions onCancel={onClose} cancelLabel="닫기" />
         </div>}
 
-        {state.kind === 'PRIMARY_FORM' && <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitPrimary(); }} noValidate>
-            <label><span>새 성과 집계 프로젝트</span><select data-autofocus value={state.projectId} onChange={event => onChange({ ...state, projectId: event.target.value, error: null, needsPerformanceConfirmation: false })}><option value="">선택</option>{state.candidates.map(candidate => <option key={candidate.projectId} value={candidate.projectId}>{candidate.title} · {candidate.projectGroupName ?? '그룹 없음'}</option>)}</select></label>
+        {state.kind === 'PRIMARY_FORM' && <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitPrimary(); }}>
+            <label><span>새 성과 집계 프로젝트 <em>필수</em></span><select required data-autofocus value={state.projectId} onChange={event => onChange({ ...state, projectId: event.target.value, error: null, needsPerformanceConfirmation: false })}><option value="">선택</option>{state.candidates.map(candidate => <option key={candidate.projectId} value={candidate.projectId}>{candidate.title} · {candidate.projectGroupName ?? '그룹 없음'}</option>)}</select></label>
             {state.candidates.length === 0 && <p className="youtube-helper-text">변경할 수 있는 활성 연결 프로젝트가 없습니다. 먼저 `연결 관리`에서 프로젝트를 연결해 주세요.</p>}
             <ProjectChoiceField name="primary-change-reason" legend="변경 사유" value={state.reasonType} options={Object.entries(PRIMARY_REASON_LABEL).map(([value, label]) => ({ value, label }))} onChange={value => onChange({ ...state, reasonType: value as PrimaryProjectChangeReasonType, error: null })} />
             <label><span>사유 메모 <em>선택</em></span><textarea value={state.reason} maxLength={255} rows={3} onChange={event => onChange({ ...state, reason: event.target.value, error: null })} /></label>
-            {state.needsPerformanceConfirmation && <label className="youtube-replacement-confirm"><input type="checkbox" required /><span>콘텐츠 성과가 새 프로젝트 그룹으로 이동하고 실제 비용·수익은 이동하지 않음을 확인했습니다.</span></label>}
+            {state.needsPerformanceConfirmation && <label className="youtube-replacement-confirm"><input type="checkbox" required /><span>콘텐츠 성과가 새 프로젝트 그룹으로 이동하고 실제 비용·수익은 이동하지 않음을 확인했습니다. (필수)</span></label>}
             {state.error && <FeedbackMessage type={state.needsPerformanceConfirmation ? 'info' : 'error'} message={state.error} />}
             <ProjectModalActions onCancel={onClose} submitLabel={state.needsPerformanceConfirmation ? '영향 확인 후 변경' : '변경'} submitting={submitting} submittingLabel="변경 중…" submitDisabled={!state.projectId} />
         </form>}
@@ -1184,7 +1234,7 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
         {state.kind === 'CONTENT_HISTORY' && <div className="youtube-history-list">{state.content.primaryProjectHistory.length === 0 ? <p>변경 이력이 없습니다.</p> : <ol>{[...state.content.primaryProjectHistory].reverse().map((history, index) => <li key={`${history.changedAt}-${index}`}><strong>{PRIMARY_REASON_LABEL[history.reasonType]}</strong><span>{history.fromProjectName ?? '없음'} → {history.toProjectName}</span><small>{history.fromProjectGroupName ?? '그룹 없음'} → {history.toProjectGroupName ?? '그룹 없음'} · {history.reason ?? '메모 없음'} · {history.changedByName} · {new Date(history.changedAt).toLocaleString('ko-KR')}</small></li>)}</ol>}<ProjectModalActions onCancel={onClose} cancelLabel="닫기" /></div>}
 
         {state.kind === 'PUBLICATION_HISTORY' && <div className="youtube-history-list">{state.publication.statusHistory.length === 0 ? <p>변경 이력이 없습니다.</p> : <ol>{[...state.publication.statusHistory].reverse().map((history, index) => <li key={`${history.changedAt}-${index}`}><strong>{history.fromStatus ? PUBLICATION_STATUS_LABEL[history.fromStatus] : '등록'} → {PUBLICATION_STATUS_LABEL[history.toStatus]}</strong><span>{history.reason ?? '사유 없음'}</span><small>{history.changedByName} · {new Date(history.changedAt).toLocaleString('ko-KR')}{history.relatedPublicationId ? ` · 관련 동영상 #${history.relatedPublicationId}` : ''}</small></li>)}</ol>}<ProjectModalActions onCancel={onClose} cancelLabel="닫기" /></div>}
-    </ProjectGroupModal>;
+    </ModalDialog>;
 }
 
 type ProjectModalActionsProps = {
@@ -1224,7 +1274,7 @@ function ProjectChoiceField({ name, legend, value, options, error, onChange }: {
             aria-invalid={Boolean(error)}
             aria-describedby={error ? errorId : undefined}
         >
-            <legend>{legend}</legend>
+            <legend>{legend} <em>필수</em></legend>
             <div className="project-choice-options">
                 {options.map(option => (
                     <label
@@ -1236,6 +1286,7 @@ function ProjectChoiceField({ name, legend, value, options, error, onChange }: {
                     >
                         <input
                             type="radio"
+                            required
                             name={name}
                             value={option.value}
                             checked={value === option.value}
@@ -1262,25 +1313,27 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
 
     return (
         <form ref={formRef} className="project-form" onSubmit={onSubmit} noValidate>
+            {errors.form && <FeedbackMessage type="error" message={errors.form} />}
             {/* 제목과 내용은 자유 입력값이므로 기존 텍스트 필드를 유지합니다. */}
             <label>
-                <span>프로젝트 제목</span>
-                <input data-autofocus value={values.title} maxLength={150} aria-invalid={Boolean(errors.title)} onChange={event => onChange('title', event.target.value)} />
-                {errors.title && <small>{errors.title}</small>}
+                <span>프로젝트 제목 <em>필수</em></span>
+                <input data-autofocus value={values.title} maxLength={150} required aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'project-title-error' : undefined} onChange={event => onChange('title', event.target.value)} />
+                {errors.title && <small id="project-title-error" role="alert">{errors.title}</small>}
             </label>
             <label>
                 <span>내용 <em>선택</em></span>
-                <textarea value={values.content} maxLength={2000} rows={4} onChange={event => onChange('content', event.target.value)} />
+                <textarea value={values.content} maxLength={2000} rows={4} aria-invalid={Boolean(errors.content)} aria-describedby={errors.content ? 'project-content-error' : undefined} onChange={event => onChange('content', event.target.value)} />
+                {errors.content && <small id="project-content-error" role="alert">{errors.content}</small>}
             </label>
 
             {/* 채널은 증가 가능한 자원이고 영상 유형은 고정 선택지이므로 조작 방식을 구분합니다. */}
             <label>
-                <span>채널</span>
-                <select value={values.channelId} aria-invalid={Boolean(errors.channelId)} onChange={event => onChange('channelId', event.target.value)}>
+                <span>채널 <em>필수</em></span>
+                <select value={values.channelId} required aria-invalid={Boolean(errors.channelId)} aria-describedby={errors.channelId ? 'project-channel-id-error' : undefined} onChange={event => onChange('channelId', event.target.value)}>
                     <option value="">선택</option>
                     {channels.map(item => <option key={item.channelId} value={item.channelId}>{item.name}</option>)}
                 </select>
-                {errors.channelId && <small>{errors.channelId}</small>}
+                {errors.channelId && <small id="project-channel-id-error" role="alert">{errors.channelId}</small>}
             </label>
             <ProjectChoiceField
                 name="project-video-type"
@@ -1297,6 +1350,7 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             {/* 상태 변경은 상세 정보 탭에서 처리하고 생성 시에만 초기 상태 두 개를 제공합니다. */}
             {!edit && <ProjectChoiceField
                 name="project-status"
+                error={errors.status}
                 legend="프로젝트 상태"
                 value={values.status}
                 options={statusOptions}
@@ -1305,10 +1359,11 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             {admin && (
                 <label>
                     <span>프로젝트 그룹 <em>선택</em></span>
-                    <select value={values.projectGroupId} onChange={event => onChange('projectGroupId', event.target.value)}>
+                    <select value={values.projectGroupId} aria-invalid={Boolean(errors.projectGroupId)} aria-describedby={errors.projectGroupId ? 'project-group-id-error' : undefined} onChange={event => onChange('projectGroupId', event.target.value)}>
                         <option value="">그룹 없음</option>
                         {groups.map(item => <option key={item.projectGroupId} value={item.projectGroupId}>{item.name}</option>)}
                     </select>
+                    {errors.projectGroupId && <small id="project-group-id-error" role="alert">{errors.projectGroupId}</small>}
                 </label>
             )}
 
@@ -1316,12 +1371,13 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             <div className="project-form__columns">
                 <label>
                     <span>마감일 <em>선택</em></span>
-                    <input type="date" value={values.dueDate} onChange={event => onChange('dueDate', event.target.value)} />
+                    <input type="date" value={values.dueDate} aria-invalid={Boolean(errors.dueDate)} aria-describedby={errors.dueDate ? 'project-due-date-error' : undefined} onChange={event => onChange('dueDate', event.target.value)} />
+                    {errors.dueDate && <small id="project-due-date-error" role="alert">{errors.dueDate}</small>}
                 </label>
                 <label>
                     <span>업로드 예정일 <em>선택</em></span>
-                    <input type="date" value={values.plannedUploadDate} aria-invalid={Boolean(errors.plannedUploadDate)} onChange={event => onChange('plannedUploadDate', event.target.value)} />
-                    {errors.plannedUploadDate && <small>{errors.plannedUploadDate}</small>}
+                    <input type="date" value={values.plannedUploadDate} aria-invalid={Boolean(errors.plannedUploadDate)} aria-describedby={errors.plannedUploadDate ? 'project-planned-upload-date-error' : undefined} onChange={event => onChange('plannedUploadDate', event.target.value)} />
+                    {errors.plannedUploadDate && <small id="project-planned-upload-date-error" role="alert">{errors.plannedUploadDate}</small>}
                 </label>
             </div>
             <div className="project-form__actions">

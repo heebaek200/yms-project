@@ -1,42 +1,44 @@
+/* 루트 글자 크기를 유지해 rem 모서리와 사용자 확대 설정을 보존합니다. */
 :root {
-    --color-primary: #e5484d;
-    --color-primary-hover: #cf343a;
-
-    --color-background: #ffffff;
-
-    --color-surface: #f8f9fa;
-    --color-surface-hover: #eef0f2;
-    --color-surface-active: #e4e4e7;
-
-    --color-text: #18181b;
-    --color-text-muted: #71717a;
-
-    --color-border: #e4e4e7;
-
-    --radius-sm: 6px;
-    --radius-md: 10px;
-
+    --color-primary: #ff0033;
+    --color-primary-hover: #cf002a;
+    --color-accent-text: #ba0025;
+    --color-background: #fff;
+    --color-surface: #faf8f3;
+    --color-surface-hover: #f3f0e9;
+    --color-surface-active: #ebe7de;
+    --color-text: #191816;
+    --color-text-muted: #615e58;
+    --color-border: #dedad0;
+    --color-input-border: #c9c5bd;
+    --radius-ui: .375rem;
+    --font-size-base: 14px;
+    --font-size-input: var(--font-size-base);
+    --font-size-label: 13px;
+    --font-size-note: 12px;
+    --control-height: 38px;
+    --card-padding: 16px;
+    --filter-padding: 14px;
+    --card-gap: 12px;
+    --field-gap: 10px;
+    --page-padding: 24px;
     --content-width: 1200px;
-
-    /* 전역 컨텍스트 1행 52px + 주요 nav 2행 40px */
-    --app-header-height: 92px;
-
-    font-family:
-        Inter,
-        Pretendard,
-        -apple-system,
-        BlinkMacSystemFont,
-        "Segoe UI",
-        sans-serif;
-
+    --app-header-height: 100px;
+    font-family: Inter, Pretendard, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     color: var(--color-text);
     background: var(--color-background);
 }
 
 @media (max-width: 768px) {
     :root {
-        /* 모바일 헤더 1행 48px + nav 2행 40px */
-        --app-header-height: 88px;
+        --font-size-input: 16px;
+        --control-height: 44px;
+        --card-padding: 12px;
+        --filter-padding: 12px;
+        --card-gap: 8px;
+        --field-gap: 8px;
+        --page-padding: 16px;
+        --app-header-height: 108px;
     }
 }
 
@@ -44,28 +46,46 @@
     box-sizing: border-box;
 }
 
-html,
-body,
-#root {
+html, body, #root {
     min-height: 100%;
+}
+
+html {
+    scroll-padding-top: calc(var(--app-header-height) + 8px);
 }
 
 body {
     margin: 0;
     min-width: 320px;
-
+    font-size: var(--font-size-base);
+    line-height: 1.5;
     background: var(--color-background);
     color: var(--color-text);
+    overflow-wrap: anywhere;
 }
 
-button,
-input,
-textarea,
-select {
+h1 { font-size: 24px; }
+h2 { font-size: 20px; }
+h3 { font-size: 18px; }
+h4 { font-size: 16px; }
+h5 { font-size: 15px; }
+h6 { font-size: var(--font-size-base); }
+
+a {
+    color: inherit;
+    text-decoration: none;
+}
+
+/* 폼·버튼·키보드 조작의 공통 크기와 포커스 표시 */
+button, input, textarea, select {
     font: inherit;
+    color: inherit;
+    border-radius: var(--radius-ui);
 }
 
 button {
+    font-size: var(--font-size-base);
+    min-height: var(--control-height);
     cursor: pointer;
 }
 
@@ -73,23 +93,145 @@ button:disabled {
     cursor: not-allowed;
 }
 
-a {
-    color: inherit;
-    text-decoration: none;
-}
-
-input,
-textarea,
-select {
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
-    background: var(--color-background);
+input, textarea, select {
+    min-width: 0;
+    max-width: 100%;
+    font-size: var(--font-size-input);
+    border: 1px solid var(--color-input-border);
+    background-color: var(--color-background);
     color: var(--color-text);
+    accent-color: var(--color-primary);
 }
 
-input:focus,
-textarea:focus,
-select:focus {
-    outline: 2px solid var(--color-primary);
-    outline-offset: 1px;
+input:not([type="checkbox"], [type="radio"]), textarea, select {
+    min-height: var(--control-height);
+}
+
+:focus-visible {
+    outline: 2px solid var(--color-accent-text);
+    outline-offset: 2px;
+}
+
+/* 인쇄면에만 잔결을 두고 글자와 입력 영역에는 질감을 적용하지 않습니다. */
+:where(.paper-card,
+    .login-panel, .setup-panel, .workspace-route-status__panel, .not-found-panel,
+    .workspace-onboarding-section, .workspace-card, .workspace-invitation-card,
+    .settings-resource, .settings-card, .settings-member-card, .settings-invitation-card,
+    .dashboard-summary-card, .dashboard-notifications, .deadline-feed, .dashboard-operations,
+    .dashboard-operations-panel, .scheduler-calendar, .project-group-card,
+    .project-group-detail-header, .project-group-metrics article, .project-group-section,
+    .project-list > li, .project-detail-grid article, .project-section, .project-video-content,
+    .project-status-editor, .project-members-toolbar, .project-youtube-metrics article,
+    .project-publication, .project-task-history article, .project-performance-summary, .project-task-card, .project-member-card, .project-task-guide,
+    .project-members-guide, .messenger-rooms, .messenger-placeholder, .chat-conversation,
+    .finance-entry, .settlement-list > li, .settlement-items > li, .settlement-detail, .analytics-summary__card,
+    .analytics-section, .analytics-chart, .analytics-comparison-card, .analytics-direct-list > li,
+    .analytics-source-groups > article, .analytics-project-groups > article,
+    .analytics-source-list > li, .analytics-sync > ul > li, .analytics-project-list > li,
+    .analytics-performance-card) {
+    min-width: 0;
+    padding: var(--card-padding);
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-ui);
+    background-color: var(--color-surface);
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='grain'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.76' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Cpath fill='%23000' opacity='.055' filter='url(%23grain)' d='M0 0h160v160H0z'/%3E%3C/svg%3E");
+    box-shadow: inset 0 1px #fffc, 0 1px #eeebe4, 0 2px #dcd9d1, 0 4px 6px -2px rgb(61 47 28 / 12%);
+}
+
+/* 워드마크와 재생 아이콘은 확대 시에도 같은 비율을 유지합니다. */
+.yms-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--color-text);
+    font: 900 22px/1 Arial, sans-serif;
+    letter-spacing: -1.35px;
+    white-space: nowrap;
+}
+
+.yms-brand > span {
+    display: grid;
+    place-items: center;
+    width: 1.45em;
+    height: 1em;
+    border-radius: var(--radius-ui);
+    background-color: var(--color-primary);
+}
+
+.yms-brand > span::before {
+    content: "";
+    border-left: .42em solid white;
+    border-block: .25em solid transparent;
+    margin-left: .1em;
+}
+
+/* 탭은 라우트 링크와 화면 내 버튼의 원래 조작 방식을 유지합니다. */
+:is(.auth-tabs, .workspace-settings-tabs, .project-area-tabs, .project-detail-tabs, .project-view-tabs, .finance-tabs) {
+    display: flex;
+    gap: 4px;
+    min-width: 0;
+    padding: 3px;
+    border: 1px solid var(--color-border);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
+}
+
+:is(.auth-tabs, .workspace-settings-tabs, .project-area-tabs, .project-detail-tabs, .project-view-tabs, .finance-tabs) > :is(a, button) {
+    display: flex;
+    flex: 1 1 0;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: var(--control-height);
+    gap: 4px;
+    padding: 5px 4px;
+    border: 0;
+    border-radius: var(--radius-ui);
+    background: transparent;
+    color: var(--color-text-muted);
+    font-weight: 600;
+    text-align: center;
+    word-break: keep-all;
+}
+
+:is(.auth-tabs, .workspace-settings-tabs, .project-area-tabs, .project-detail-tabs, .project-view-tabs, .finance-tabs) > :hover {
+    background: var(--color-surface-hover);
+}
+
+:is(.auth-tabs, .workspace-settings-tabs, .project-area-tabs, .project-detail-tabs, .project-view-tabs, .finance-tabs) > :is(.active, .is-active, [aria-current="page"], .project-area-tab--active, .project-detail-tabs__link--active, .workspace-settings-tab--active) {
+    background: #fff0f2;
+    color: var(--color-accent-text);
+    box-shadow: inset 0 -2px var(--color-primary);
+}
+
+/* 제목과 해당 화면의 동작을 같은 기준선에 정렬합니다. */
+:is(.dashboard-header, .project-group-header, .project-header, .project-detail-shell__header, .finance-page__header, .analytics-page__header, .project-tasks-toolbar) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--card-gap);
+    margin: 0;
+}
+
+:is(.dashboard-header, .project-group-header, .project-header, .project-detail-shell__header, .finance-page__header, .analytics-page__header, .project-tasks-toolbar) > * {
+    min-width: 0;
+}
+
+@media (max-width: 768px) {
+    :is(.dashboard-header, .project-group-header, .project-header, .project-detail-shell__header, .finance-page__header, .analytics-page__header, .project-tasks-toolbar) {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .dashboard-header-actions > a {
+        flex: 1;
+    }
+
+    .project-detail-tabs > a {
+        font-size: var(--font-size-label);
+    }
+
+    .yms-brand {
+        font-size: 19px;
+    }
 }

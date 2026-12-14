@@ -1,8 +1,11 @@
+import FeedbackMessage from '../common/FeedbackMessage';
+
 type WorkspaceCreateFormProps = {
     name: string;
     description: string;
     nameError: string;
     descriptionError: string;
+    errorMessage: string;
     isSubmitting: boolean;
     onNameChange: (value: string) => void;
     onDescriptionChange: (value: string) => void;
@@ -20,6 +23,7 @@ function WorkspaceCreateForm({
     description,
     nameError,
     descriptionError,
+    errorMessage,
     isSubmitting,
     onNameChange,
     onDescriptionChange,
@@ -32,19 +36,16 @@ function WorkspaceCreateForm({
             onSubmit={onSubmit}
             noValidate
         >
-            <div className="workspace-create-form__header">
-                <div>
-                    <h3>새 제작팀 만들기</h3>
-                    <p>생성한 사용자는 제작팀 소유자가 됩니다.</p>
-                </div>
-            </div>
+            {errorMessage && <FeedbackMessage type="error" message={errorMessage} />}
 
             <div className={`workspace-form-field ${nameError
                 ? 'workspace-form-field--error'
                 : ''
             }`}>
-                <label htmlFor="workspace-name">제작팀 이름</label>
+                <label htmlFor="workspace-name">제작팀 이름 <span>필수</span></label>
                 <input
+                    data-autofocus
+                    required
                     id="workspace-name"
                     type="text"
                     value={name}

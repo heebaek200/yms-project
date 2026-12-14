@@ -1,34 +1,20 @@
 /* 정산 목록과 상세는 같은 간격과 카드 규칙을 사용하며 좁은 화면에서 열을 접습니다. */
 .workspace-settlement {
     display: grid;
-    gap: 1.25rem;
+    gap: var(--card-gap);
     min-width: 0;
 }
 
 .workspace-settlement > header button {
     flex-shrink: 0;
 }
-
-.settlement-filters {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
-    align-items: end;
-    gap: 0.75rem;
-    padding: 1rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: var(--color-surface-hover);
-}
-
-.settlement-filters > * { min-width: 0; }
-.settlement-filters .filter-reset-button { justify-self: start; }
-.settlement-worker-error { grid-column: 1 / -1; }
+.workspace-settlement > h2 { margin: 0; }
 
 .settlement-list,
 .settlement-items,
 .settlement-history {
     display: grid;
-    gap: 0.5rem;
+    gap: var(--card-gap);
     padding: 0;
     margin: 0;
     list-style: none;
@@ -38,19 +24,22 @@
 .settlement-items > li {
     display: grid;
     align-items: center;
-    gap: 0.75rem;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    padding: 0.85rem;
+    gap: var(--card-gap);
     overflow-wrap: anywhere;
 }
 
 .settlement-list > li {
-    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) 5.5rem max-content;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 25%) 5.5rem auto;
 }
 
 .settlement-items > li {
-    grid-template-columns: minmax(0, 1fr) minmax(0, max-content) minmax(0, max-content);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 28%);
+}
+
+.settlement-list > li > strong,
+.settlement-items > li > strong {
+    text-align: end;
+    font-variant-numeric: tabular-nums;
 }
 
 .settlement-list p,
@@ -66,10 +55,10 @@
 
 .settlement-badge {
     width: fit-content;
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
     background: var(--color-surface-active);
     padding: 0.2rem 0.55rem;
-    font-size: 0.8125rem;
+    font-size: var(--font-size-note);
     font-weight: 700;
 }
 
@@ -85,11 +74,8 @@
 
 .settlement-detail {
     display: grid;
-    gap: 1rem;
+    gap: var(--card-gap);
     min-width: 0;
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    padding: 1rem;
 }
 
 .settlement-detail h2,
@@ -111,23 +97,18 @@
 
 .settlement-changes {
     background: var(--color-surface-hover);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     padding: 0.85rem;
 }
 
 .settlement-changes > section { margin-top: 0.75rem; }
 .settlement-history { overflow-wrap: anywhere; }
 
-@media (max-width: 40rem) {
+@media (max-width: 768px) {
     .settlement-list > li,
     .settlement-items > li {
-        grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+        grid-template-columns: minmax(0, 1fr) minmax(0, 45%);
     }
 
     .settlement-items > li > div { grid-column: 1 / -1; }
-
-    .settlement-filters .filter-reset-button {
-        width: 100%;
-        grid-column: 1 / -1;
-    }
 }
