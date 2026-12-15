@@ -70,10 +70,13 @@ export default function SettlementFilters({ workspaceId, userId, query, saving, 
     const pages = search.data ? Math.ceil(search.data.totalCount / search.data.size) : 0;
     const button = 'project-group-button';
 
-    // 입력창에 포커스를 둔 채 좁은 화면 아래쪽 후보까지 화살표로 탐색할 수 있게 합니다.
+    // 후보 탐색이 끝나면 고정 헤더 뒤에 가려진 검색창을 다시 보이게 합니다.
     useEffect(() => {
-        if (active >= 0) document.getElementById(`worker-option-${active}`)?.scrollIntoView({ block: 'nearest' });
-    }, [active]);
+        const input = field.current?.control;
+        if (!input || document.activeElement !== input) return;
+        const target = open && active >= 0 ? document.getElementById(`worker-option-${active}`) : input;
+        target?.scrollIntoView({ block: 'nearest' });
+    }, [active, open, page]);
 
     /** 필터 선택 없이 검색창만 닫으면 현재 정산 조건은 유지합니다. */
     function closeSearch() {

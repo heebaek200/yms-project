@@ -128,6 +128,7 @@ function useManagementPage<Filters extends object, Item>(
                 return;
             }
             setResult(response.data);
+            return response.data;
         } catch (cause) {
             if (id !== requestId.current) return;
             console.error(cause);
@@ -161,7 +162,7 @@ function ManagementPagination({ label, page, totalPages, load }: {
     label: string;
     page: number;
     totalPages: number;
-    load: (page: number) => Promise<void>;
+    load: (page: number) => Promise<WorkspaceListPage<unknown> | undefined>;
 }) {
     if (totalPages <= 1) return null;
     return (
@@ -227,6 +228,7 @@ function MemberManagement({
     const [modalError, setModalError] = useState<string | null>(null);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [cancellingInvitation, setCancellingInvitation] = useState<WorkspaceSentInvitation | null>(null);
+    const invitationFocusIdRef = useRef<number | null>(null);
     const inviteEmailRef = useRef<HTMLInputElement>(null);
     const ownerConfirmationRef = useRef<HTMLInputElement>(null);
     const ownerRemovalRef = useRef<HTMLInputElement>(null);
@@ -234,6 +236,8 @@ function MemberManagement({
     const actorRole = currentWorkspace?.myRole ?? 'MEMBER';
     const roleFormDirty = editingMember !== null
         && selectedWorkspaceRole !== editingMember.workspaceRole;
+    // 소유자 재조회 결과가 다른 대상이나 변경된 권한에 적용되지 않도록 한 단계로 잠급니다.
+    const roleFormBusy = isSubmitting || isCheckingOwnerConstraint;
     const inviteFormDirty = isInviteModalOpen && inviteEmail !== '';
     const isDirty = roleFormDirty || inviteFormDirty;
     const ownerConfirmationMatches = editingMember !== null
@@ -378,7 +382,7 @@ function MemberManagement({
     ) => {
         event.preventDefault();
 
-        if (!editingMember || !roleFormDirty) {
+        if (!editingMember || !roleFormDirty || roleFormBusy) {
             return;
         }
 
@@ -600,7 +604,13 @@ function MemberManagement({
                 return;
             }
 
-            await invitationList.load(invitationList.page);
+            const refreshed = await invitationList.load(invitationList.page);
+            // 대기 목록은 취소한 자리로 다음 페이지의 초대가 올라올 수 있고, 전체 목록에는 취소 행이 남습니다.
+            const index = invitations.findIndex(item => item.invitationId === invitation.invitationId);
+            if (index >= 0 && refreshed?.page === invitationList.page) {
+                const next = refreshed.items.slice(index).find(item => getInvitationDisplayStatus(item) === 'PENDING');
+                invitationFocusIdRef.current = next?.invitationId ?? null;
+            }
             setCancellingInvitation(null);
             setInvitationFeedback({
                 type: 'success',
@@ -878,6 +888,7 @@ function MemberManagement({
                                             onClick={() => {
                                                 cancelDepartureCheck();
                                                 setModalError(null);
+                                                invitationFocusIdRef.current = invitation.invitationId;
                                                 setCancellingInvitation(invitation);
                                             }}
                                         >
@@ -897,7 +908,7 @@ function MemberManagement({
             {editingMember && !isOwnerConfirmationOpen && (
                 <ModalDialog
                     focusFallback={() => memberFocus(editingMember, 'role')}
-                    closeDisabled={isSubmitting || isCheckingOwnerConstraint}
+                    closeDisabled={roleFormBusy}
                     titleId="member-role-form-title"
                     title="제작팀 권한 변경"
                     description="전문 역할은 유지하고 제작팀 안에서의 관리 권한만 변경합니다."
@@ -911,12 +922,13 @@ function MemberManagement({
                         </p>
                         <div className="settings-field">
                             <label htmlFor="member-workspace-role">제작팀 권한 <span>필수</span></label>
+                            {/* 첫 조회 때는 선택지 잠금으로 초기 포커스를 유지하고 저장 전 재조회 때는 선택값을 고정합니다. */}
                             <select
                                 data-autofocus={!restoreRoleSubmit || undefined}
                                 required
                                 id="member-workspace-role"
                                 value={selectedWorkspaceRole}
-                                disabled={isSubmitting}
+                                disabled={isSubmitting || (isCheckingOwnerConstraint && roleFormDirty)}
                                 onChange={event => setSelectedWorkspaceRole(
                                     event.target.value as WorkspaceRole
                                 )}
@@ -927,7 +939,7 @@ function MemberManagement({
                                         value={value}
                                         disabled={editingMember.workspaceRole === 'OWNER'
                                             && value !== 'OWNER'
-                                            && (activeOwnerCount === null || activeOwnerCount <= 1)
+                                            && (isCheckingOwnerConstraint || activeOwnerCount === null || activeOwnerCount <= 1)
                                         }
                                     >
                                         {label}
@@ -951,8 +963,8 @@ function MemberManagement({
                             소유자 권한은 다른 소유자만 부여할 수 있으며 제작팀에는 활동 중인 소유자가 한 명 이상 필요합니다.
                         </p>
                         <div className="settings-form__actions">
-                            <button type="button" className="settings-button" disabled={isSubmitting} onClick={closeEditableModal}>취소</button>
-                            <button type="submit" data-autofocus={restoreRoleSubmit || undefined} className="settings-button settings-button--primary" disabled={isSubmitting || isCheckingOwnerConstraint || isEditingLastOwner || !roleFormDirty}>
+                            <button type="button" className="settings-button" disabled={roleFormBusy} onClick={closeEditableModal}>취소</button>
+                            <button type="submit" data-autofocus={restoreRoleSubmit || undefined} className="settings-button settings-button--primary" disabled={roleFormBusy || isEditingLastOwner || !roleFormDirty}>
                                 {isCheckingOwnerConstraint
                                     ? '확인 중...'
                                     : isSubmitting ? '저장 중...' : '변경 저장'
@@ -1187,12 +1199,8 @@ function MemberManagement({
                     title="초대 취소"
                     description={`${cancellingInvitation.email} 주소로 보낸 초대를 취소할까요?`}
                     closeDisabled={isSubmitting}
-                    focusFallback={() => {
-                        const index = invitations.indexOf(cancellingInvitation);
-                        const next = invitations[index + 1];
-                        return document.getElementById(`invite-cancel-${next?.invitationId}`)
-                            ?? document.getElementById('invitation-management-title');
-                    }}
+                    focusFallback={() => document.getElementById(`invite-cancel-${invitationFocusIdRef.current}`)
+                        ?? document.getElementById('invitation-management-title')}
                     onRequestClose={() => setCancellingInvitation(null)}
                 >
                     <div className="settings-confirmation">
