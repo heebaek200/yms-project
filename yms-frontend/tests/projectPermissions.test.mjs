@@ -219,6 +219,9 @@ async function openWorkspaceTabs(t) {
         return {
             members: await server.ssrLoadModule('/src/api/projects/projectMembers.ts'),
             projects: await server.ssrLoadModule('/src/api/projects/projects.ts'),
+            tasks: await server.ssrLoadModule('/src/api/projects/projectTasks.ts'),
+            youtube: await server.ssrLoadModule('/src/api/projects/youtube.ts'),
+            analytics: await server.ssrLoadModule('/src/api/analytics/analytics.ts'),
             finance: await server.ssrLoadModule('/src/api/finance/financialEntries.ts'),
             workspaces: await server.ssrLoadModule('/src/api/workspaces/members.ts'),
             storage: await server.ssrLoadModule('/src/workspace/workspaceSelectionStorage.ts')
@@ -398,6 +401,136 @@ for (const { label, existing, collision, lateJoin } of [
         assert.deepEqual((await impact()).ownedProjects, []);
         assert.equal(data(await remove()).status, 'REMOVED');
         if (local) assert.deepEqual(data(await target.projects.getWorkspaceProject(1, local.projectId, member)), local);
+    });
+}
+
+test('소유권이 그대로여도 제작 상태와 보관·해제 변경이 다른 탭에 중복 없이 전달된다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { deliverTwice } = membershipSignals(t, target, owner.userId);
+    const verify = async response => {
+        const expected = data(await response);
+        deliverTwice();
+        const actual = data(await target.projects.getWorkspaceProject(1, 11, owner));
+        assert.equal(actual.status, expected.status);
+        assert.equal(actual.archivedAt, expected.archivedAt);
+        assert.deepEqual(actual.statusHistory, expected.statusHistory);
+        return actual;
+    };
+    await verify(source.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    await verify(source.projects.setWorkspaceProjectArchived(1, 11, true, owner));
+    // EDIT 참여자는 직접 보관 해제를 요청할 수 없지만 제작 단계로 되돌리면 보관이 해제됩니다.
+    assert.equal((await source.projects.setWorkspaceProjectArchived(1, 11, false, member)).errorCode, 'PROJECT_ARCHIVE_FORBIDDEN');
+    const restored = await verify(source.projects.updateWorkspaceProjectStatus(1, 11, 'EDITING', member));
+    assert.equal(restored.status, 'EDITING');
+    assert.equal(restored.archivedAt, null);
+});
+
+test('보관된 프로젝트의 소유권을 수신한 탭은 보관 해제 전까지 작업과 참여자 추가를 거부한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    const assigneeProjectMemberId = projectStore.getProjectMemberId(11, 104);
+    data(await source.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    const archived = data(await source.projects.setWorkspaceProjectArchived(1, 11, true, owner));
+    // 보관 이후에 열린 탭은 소유권 이전 알림만 받아도 보관 상태를 확인해야 합니다.
+    signals.length = 0;
+    data(await source.members.transferProjectOwnership(1, 11, assigneeProjectMemberId, owner));
+    deliverTwice();
+
+    const addTask = tab => tab.tasks.createProjectTask(1, 11, {
+        taskTypeId: 1, assigneeProjectMemberId, workerAmount: '12345.00'
+    }, owner);
+    const addMember = tab => tab.members.addProjectMembers(1, 11, {
+        workspaceMemberIds: [102], permissionLevel: 'EDIT'
+    }, owner);
+    await Promise.all([source, target].map(async tab => {
+        const [project, task, participant] = await Promise.all([tab.projects.getWorkspaceProject(1, 11, owner), addTask(tab), addMember(tab)]);
+        assert.equal(task.errorCode, 'TASK_MANAGEMENT_FORBIDDEN');
+        assert.equal(participant.errorCode, 'INVALID_RESOURCE_STATE');
+        assert.equal(data(project).ownerWorkspaceMemberId, 104);
+        assert.equal(project.data.status, 'UPLOADED');
+        assert.equal(project.data.archivedAt, archived.archivedAt);
+    }));
+    data(await source.projects.setWorkspaceProjectArchived(1, 11, false, owner));
+    deliverTwice();
+    assert.equal(data(await target.projects.getWorkspaceProject(1, 11, owner)).archivedAt, null);
+    data(await addTask(target));
+    data(await addMember(target));
+});
+
+test('첫 소유권 이전을 놓친 탭도 다음 이전의 이력을 한 번씩 복구하고 현 소유자의 제외를 거부한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    const intermediateId = projectStore.getProjectMemberId(11, 104);
+    data(await source.members.transferProjectOwnership(1, 11, intermediateId, owner));
+    signals.length = 0;
+    data(await source.members.addProjectMembers(1, 11, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    data(await source.members.transferProjectOwnership(1, 11, projectStore.getProjectMemberId(11, 103), owner));
+    deliverTwice();
+
+    const removal = await target.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    assert.equal(removal.errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+    assert.equal(data(await target.projects.getWorkspaceProject(1, 11, owner)).ownerWorkspaceMemberId, 103);
+    const history = data(await target.members.getProjectMemberHistories(1, 11, intermediateId, owner));
+    assert.deepEqual(history.filter(item => item.eventType.startsWith('OWNER_')).map(item => item.eventType),
+        ['OWNER_RELEASED', 'OWNER_ASSIGNED']);
+});
+
+test('생성 알림을 놓친 탭에서 최초 소유자에게 되돌리면 두 탭 모두 직전 소유자를 제외할 수 있다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    const { projectId } = data(await source.projects.createWorkspaceProject(1, {
+        title: '소유권 반환', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, owner));
+    signals.length = 0;
+    data(await source.members.addProjectMembers(1, projectId, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    data(await source.members.transferProjectOwnership(1, projectId, projectStore.getProjectMemberId(projectId, 103), owner));
+    deliverTwice();
+    const formerId = projectStore.getProjectMemberId(projectId, 101);
+    data(await target.members.transferProjectOwnership(1, projectId, formerId, owner));
+    deliverTwice(source);
+    data(await target.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN'));
+    deliverTwice(source);
+
+    await Promise.all([source, target].map(async tab => {
+        assert.equal(data(await tab.projects.getWorkspaceProject(1, projectId, owner)).ownerWorkspaceMemberId, 101);
+        assert.equal(tab.workspaces.readWorkspaceMembers(1).find(item => item.workspaceMemberId === 103).status, 'REMOVED');
+    }));
+    const history = data(await source.members.getProjectMemberHistories(1, projectId, formerId, owner));
+    assert.deepEqual(history.map(item => item.eventType), ['OWNER_ASSIGNED', 'OWNER_RELEASED', 'JOINED']);
+});
+
+for (const shared of [true, false]) {
+    const label = shared ? '양쪽 탭에' : '송신 탭에만';
+    test(`${label} 영상이 공유된 대표 프로젝트 삭제 시 양쪽의 새 대표·버전·이력과 집계를 한 번만 갱신한다`, async t => {
+        const { source, target } = await openWorkspaceTabs(t);
+        const linkedTabs = shared ? [source, target] : [source];
+        await Promise.all(linkedTabs.map(async tab => {
+            data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+        }));
+        const { deliverTwice } = membershipSignals(t, target, owner.userId);
+        data(await source.projects.deleteWorkspaceProject(1, 11, owner, {
+            primaryProjectReassignments: [{ videoContentId: 101, newPrimaryProjectId: 15 }],
+            confirmContentPerformanceMove: true
+        }));
+        deliverTwice();
+        const histories = await Promise.all([source, target].map(async tab => {
+            const [deleted, remaining, analytics] = await Promise.all([
+                tab.projects.getWorkspaceProject(1, 11, owner),
+                tab.projects.getWorkspaceProject(1, 15, owner),
+                tab.analytics.getWorkspaceAnalytics(1, owner.userId, { scopeType: 'PROJECT', projectId: 15 })
+            ]);
+            denied(deleted);
+            const videos = data(remaining).videoContents.filter(item => item.videoContentId === 101);
+            assert.equal(videos.length, 1);
+            const [video] = videos;
+            assert.equal(video.primaryProjectId, 15);
+            assert.equal(video.version, 2);
+            assert.equal(video.primaryProjectHistory.length, 2);
+            assert.equal(data(analytics).contentMetrics.cumulative.viewCount, 170000);
+            assert.equal(analytics.data.publicationSync.length, 3);
+            return video.primaryProjectHistory;
+        }));
+        assert.deepEqual(histories[1], histories[0]);
     });
 }
 

@@ -72,7 +72,7 @@ function ProjectMembersPage() {
     const latestMemberRequestIdRef = useRef(0);
     const latestCandidateRequestIdRef = useRef(0);
     const latestHistoryRequestIdRef = useRef(0);
-    const activeViewContextRef = useRef('');
+    const activeViewContextRef = useRef(0);
 
     const context = useMemo(() => user && currentWorkspace
         ? createRequestContext(user.userId, user.name, currentWorkspace.myRole)
@@ -81,7 +81,7 @@ function ProjectMembersPage() {
 
     // Paint 전에 현재 조회 문맥을 갱신해 이전 제작팀·Project 응답이 새 화면을 덮어쓰지 못하게 합니다.
     useLayoutEffect(() => {
-        activeViewContextRef.current = viewContextKey;
+        activeViewContextRef.current += 1;
     }, [viewContextKey]);
 
     /** 최신 참여자 상태를 다시 조회해 화면과 Mock API의 경쟁 조건 판정을 일치시킵니다. */
@@ -127,13 +127,19 @@ function ProjectMembersPage() {
         if (!project || !user || !resolveProjectAccess(project, user.userId)?.canManageProject) resetView();
     });
 
-    // 소유권만 바뀌면 제작팀 문맥은 그대로입니다. 관리 권한을 잃은 즉시 후보·이력과 대기 중인 조회를 폐기합니다.
-    useLayoutEffect(() => subscribeProjectChanges((before, after) => {
-        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId
-            || before.ownerWorkspaceMemberId === after?.ownerWorkspaceMemberId) return;
+    // 소유권과 보관 여부가 바뀌어도 제작팀 문맥은 그대로입니다. 이전 변경 요청이 읽기 전용 화면을 덮지 않게 합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
+        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId) return;
+        const archiveChanged = before.archivedAt !== after?.archivedAt;
+        if (before.ownerWorkspaceMemberId === after?.ownerWorkspaceMemberId && !archiveChanged) {
+            if (source === 'remote' && before.status !== after.status) void refresh(false);
+            return;
+        }
         const canManage = after && user && resolveProjectAccess(after, user.userId)?.canManageProject;
-        if (!canManage) resetView();
-        void refresh(!canManage);
+        const reset = !canManage || archiveChanged || source === 'remote';
+        if (source === 'remote') activeViewContextRef.current += 1;
+        if (reset) resetView();
+        void refresh(reset);
     }), [currentWorkspace?.workspaceId, projectId, user, refresh, resetView]);
 
     /** 현재 문맥의 참여 후보를 다시 읽고 필요하면 여전히 유효한 선택만 보존합니다. */

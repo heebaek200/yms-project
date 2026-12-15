@@ -3,6 +3,8 @@ import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams 
 import { getWorkspaceChannels } from '../api/workspaces/channels';
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
+import { resolveProjectAccess } from '../api/projects/projectAccess';
+import { subscribeProjectChanges } from '../api/projects/projectStore';
 import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/projects/projects';
 import {
     changeVideoContentPrimaryProject,
@@ -265,6 +267,38 @@ function ProjectsPage() {
         setLoading(false);
     }, [context, currentWorkspace, projectId]);
 
+    // 다른 탭의 원본에는 권한별 금액 가림이 적용되지 않았으므로 화면에는 다시 조회한 응답만 사용합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
+        const changed = after ?? before;
+        if (source !== 'remote' || !changed || changed.workspaceId !== currentWorkspace?.workspaceId) return;
+        if (projectId === null) {
+            void loadList();
+            return;
+        }
+        if (changed.projectId !== projectId) return;
+        const canEdit = after && resolveProjectAccess(after, context.userId)?.canEdit;
+        setFeedback(null);
+        if (!canEdit) {
+            setModalOpen(false);
+            setEditingProject(null);
+            setForm(EMPTY_FORM);
+            setInitialForm(EMPTY_FORM);
+            setErrors({});
+            setSubmitting(false);
+        } else if (editingProject && before && before.status !== after.status) {
+            // 기본 정보 편집 중 직접 바꾸지 않은 상태는 다른 탭의 최신 상태로 유지합니다.
+            setForm(current => current.status === initialForm.status ? { ...current, status: after.status } : current);
+            setInitialForm(current => ({ ...current, status: after.status }));
+        }
+        if (!canEdit || before?.archivedAt !== after?.archivedAt) {
+            latestConnectionRequestIdRef.current += 1;
+            setYoutubeModal(null);
+            setYoutubeSubmitting(false);
+        }
+        setDetail(null);
+        void loadDetail();
+    }), [context.userId, currentWorkspace?.workspaceId, editingProject, initialForm.status, loadDetail, loadList, projectId]);
+
     useEffect(() => { void loadChannels(); }, [loadChannels]);
     useEffect(() => { if (projectId === null) void loadList(); else if (Number.isInteger(projectId)) void loadDetail(); else { latestReadRequestIdRef.current += 1; setLoading(false); setError({ message: '올바르지 않은 프로젝트 주소입니다.' }); } }, [loadDetail, loadList, projectId]);
     useEffect(() => { setDetail(null); setProjectList(null); setFeedback(null); setModalOpen(false); setEditingProject(null); }, [currentWorkspace?.workspaceId]);
@@ -411,6 +445,7 @@ function ProjectsPage() {
         }
         setSubmitting(true); setErrors({});
         const base: SaveProjectRequest = { title: form.title, content: form.content, channelId: Number(form.channelId), projectGroupId: form.projectGroupId ? Number(form.projectGroupId) : null, videoType: form.videoType, status: form.status, dueDate: form.dueDate, plannedUploadDate: form.plannedUploadDate };
+        const readRequestId = latestReadRequestIdRef.current;
         const response = await (editingProject
             ? updateWorkspaceProject(currentWorkspace.workspaceId, editingProject.projectId, { ...base, confirmContentPerformanceMove }, context)
             : createWorkspaceProject(currentWorkspace.workspaceId, base, context)
@@ -429,12 +464,19 @@ function ProjectsPage() {
         }
         setModalOpen(false); setEditingProject(null); setFeedback({ type: 'success', message: response.message ?? '프로젝트를 저장했습니다.' });
         if (editingProject) {
-            setDetail(response.data);
+            // EDIT 권한이 유지돼도 저장 중 소유자가 바뀌었다면 이전 상세 응답을 그대로 노출하지 않습니다.
+            if (readRequestId === latestReadRequestIdRef.current) setDetail(response.data);
+            else void loadDetail();
         } else {
             // 저장된 생성 폼이 뒤로가기로 다시 열리지 않도록 현재 이력을 상세 화면으로 교체합니다.
             allowNavigation.current = true;
             navigate(`/projects/${response.data.projectId}`, { replace: true, state: readProjectListState(location.state) });
         }
+    };
+
+    /** 변경을 시작한 뒤 다른 탭에서 다시 조회한 상세나 삭제 상태를 이전 응답으로 덮지 않습니다. */
+    const applyDetailChange = (updated: ProjectDetailResponse) => {
+        setDetail(current => current === detail ? updated : current);
     };
 
     /** 보관 또는 복원 결과를 상세에 반영합니다. */
@@ -444,7 +486,7 @@ function ProjectsPage() {
         const next = detail.archivedAt === null;
         if (!window.confirm(next ? '이 프로젝트를 보관할까요?' : '이 프로젝트를 활성 목록으로 복원할까요?')) return;
         const response = await setWorkspaceProjectArchived(currentWorkspace.workspaceId, detail.projectId, next, context);
-        if (response.success) { setDetail(response.data); setFeedback({ type: 'success', message: response.message ?? '' }); } else setFeedback({ type: 'error', message: response.message });
+        if (response.success) { applyDetailChange(response.data); setFeedback({ type: 'success', message: response.message ?? '' }); } else setFeedback({ type: 'error', message: response.message });
     };
 
     /** 논리 삭제 안내를 확인한 뒤 목록으로 돌아갑니다. */
@@ -492,7 +534,7 @@ function ProjectsPage() {
             context
         );
         setSubmitting(false);
-        if (response.success) setDetail(response.data);
+        if (response.success) applyDetailChange(response.data);
         setFeedback({ type: response.success ? 'success' : 'error', message: response.message ?? '' });
         return response.success;
     };
@@ -530,7 +572,7 @@ function ProjectsPage() {
             }, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
+            applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode === 'DEFAULT_REVENUE_RATE_CHANGE_CONFIRMATION_REQUIRED' && isDefaultRateChangeConfirmation(response.data)) {
             const confirmation = response.data;
             setYoutubeModal(current => current?.kind === 'CONTENT_FORM' ? { ...current, confirmation, duplicateLocation: null, error: null } : current);
@@ -564,7 +606,7 @@ function ProjectsPage() {
             : await createYouTubePublication(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { channelId, youtubeVideo: youtubeModal.youtubeVideo, publishedAt, revenueOption: youtubeModal.revenueOption, customRevenuePerView: youtubeModal.customRate || null, supersedesPublicationId: current?.publicationId ?? null, supersedesPublicationVersion: current?.version ?? null }, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
+            applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode === 'DEFAULT_REVENUE_RATE_CHANGE_CONFIRMATION_REQUIRED' && isDefaultRateChangeConfirmation(response.data)) {
             const confirmation = response.data;
             setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, confirmation, duplicateLocation: null, fieldErrors: {}, error: null } : value);
@@ -587,7 +629,7 @@ function ProjectsPage() {
         setYoutubeSubmitting(true);
         const response = await updateYouTubePublicationRevenue(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, youtubeModal.publication.publicationId, { revenueOption: youtubeModal.revenueOption, customRevenuePerView: youtubeModal.customRate || null, expectedVersion: youtubeModal.publication.version }, context);
         setYoutubeSubmitting(false);
-        if (response.success) { setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
+        if (response.success) { applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
         else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
         else {
             const errors = youtubeFormErrors(response, ['customRevenuePerView']);
@@ -620,13 +662,15 @@ function ProjectsPage() {
     /** 한 건씩 Project 연결을 추가하거나 해제하고 최신 version으로 모달을 갱신합니다. */
     const mutateConnection = async (candidate: VideoContentProjectCandidate) => {
         if (!currentWorkspace || !detail || youtubeModal?.kind !== 'CONNECTIONS') return;
+        const requestId = latestConnectionRequestIdRef.current;
         setYoutubeSubmitting(true);
         const response = candidate.connected
             ? await disconnectVideoContentProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, candidate.projectId, youtubeModal.content.version, context)
             : await connectVideoContentProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, candidate.projectId, youtubeModal.content.version, context);
         setYoutubeSubmitting(false);
+        if (requestId !== latestConnectionRequestIdRef.current || activeViewContextRef.current !== viewContextKey) return;
         if (response.success) {
-            setDetail(response.data);
+            applyDetailChange(response.data);
             const content = response.data.videoContents.find(item => item.videoContentId === youtubeModal.content.videoContentId);
             if (content) await loadConnectionCandidates(content, youtubeModal.appliedKeyword, youtubeModal.page);
             else setYoutubeModal(null);
@@ -654,7 +698,7 @@ function ProjectsPage() {
         setYoutubeSubmitting(true);
         const response = await changeVideoContentPrimaryProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { newPrimaryProjectId: Number(youtubeModal.projectId), changeReasonType: youtubeModal.reasonType, changeReason: youtubeModal.reason || null, expectedVersion: youtubeModal.content.version, confirmContentPerformanceMove: youtubeModal.needsPerformanceConfirmation }, context);
         setYoutubeSubmitting(false);
-        if (response.success) { setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
+        if (response.success) { applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
         else if (response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED') setYoutubeModal(state => state === youtubeModal ? { ...youtubeModal, needsPerformanceConfirmation: true, error: response.message } : state);
         else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
         else setYoutubeModal(state => state === youtubeModal ? { ...youtubeModal, error: response.message } : state);
@@ -667,7 +711,7 @@ function ProjectsPage() {
         const response = await deleteProjectVideoContent(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, youtubeModal.content.version, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data);
+            applyDetailChange(response.data);
             setYoutubeModal(null);
             setFeedback({ type: 'success', message: response.message ?? '영상을 삭제했습니다.' });
         } else if (response.errorCode === 'VIDEO_CONTENT_VERSION_CONFLICT') {
@@ -693,7 +737,7 @@ function ProjectsPage() {
             if (!window.confirm(message)) return;
             response = await removeYouTubePublication(...base, reason, publication.version, context);
         }
-        if (response.success) setDetail(response.data);
+        if (response.success) applyDetailChange(response.data);
         else if (response.errorCode.includes('VERSION_CONFLICT')) { await handleYouTubeConflict(response.message); return; }
         setFeedback({ type: response.success ? 'success' : 'error', message: response.message ?? '' });
     };

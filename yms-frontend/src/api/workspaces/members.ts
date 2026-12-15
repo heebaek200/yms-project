@@ -11,15 +11,19 @@ import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     countOwnedProjects,
     deactivateProjectMemberships,
+    getProjectMemberId,
     hasProjectCreation,
     hasValidTransferredOwners,
     insertProject,
     readDepartureProjectChanges,
     readWorkspaceDepartureProjectImpact,
     syncDepartureProjectChanges,
+    syncProjectState,
+    validProjectState,
     type MockDepartureProjectChange,
     type MockOwnedProjectDeletion,
     type MockProjectCreation,
+    type MockProjectState,
     type MockOwnerTransfer
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
@@ -398,7 +402,8 @@ type MembershipChange = {
     | { kind: 'REMOVED'; leftAt: string; projectChanges: MockDepartureProjectChange[] }
     | { kind: 'CREATED'; project: MockProjectCreation }
     | { kind: 'DELETED'; deletion: MockOwnedProjectDeletion }
-    | { kind: 'TRANSFERRED'; transfer: MockOwnerTransfer; project?: MockProjectCreation; archivedAt: string | null }
+    | { kind: 'STATE'; state: MockProjectState }
+    | { kind: 'TRANSFERRED'; transfer: MockOwnerTransfer; project?: MockProjectCreation }
 );
 
 /** 브라우저에서 받은 기본 정보는 프로젝트 목록·참여자 화면이 사용할 수 있는 형식으로만 허용합니다. */
@@ -452,7 +457,13 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
                 || Date.parse(project.createdAt) <= activeSince
                 || (project.projectGroupId !== null && actor.workspaceRole === 'MEMBER')
                 || !['LONG', 'SHORTS'].includes(project.videoType) || !['PLANNING', 'EDITING'].includes(project.status)) return;
-            insertProject(workspaceId, project, target);
+            insertProject(workspaceId, project, target, undefined, 'remote');
+            return;
+        }
+        if (change.kind === 'STATE') {
+            if (actor === target && Date.parse(change.state?.updatedAt) > activeSince) {
+                syncProjectState(workspaceId, change.state, actor);
+            }
             return;
         }
         if (change.kind === 'DELETED') {
@@ -464,17 +475,23 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
         }
         if (change.kind === 'TRANSFERRED') {
             const transfer = change.transfer;
-            if (transfer?.kind !== 'TRANSFERRED' || !Array.isArray(transfer.transfers) || transfer.transfers.length !== 1
-                || transfer.transfers[0]?.changedByWorkspaceMemberId !== actor.workspaceMemberId
-                || Date.parse(transfer.transfers[0].changedAt) <= activeSince
+            if (transfer?.kind !== 'TRANSFERRED' || !validProjectState(transfer) || !Array.isArray(transfer.transfers)) return;
+            // 현재 요청의 처리 권한은 마지막 이전에만 적용합니다. 이전 단계의 처리자는 이미 역할이 바뀌었을 수 있습니다.
+            const last = transfer.transfers.at(-1);
+            if (!last || last.changedByWorkspaceMemberId !== actor.workspaceMemberId
+                || last.fromProjectMemberId !== getProjectMemberId(transfer.projectId, workspaceMemberId)
+                || !(Date.parse(last.changedAt) > activeSince)
                 || (actor !== target && actor.workspaceRole === 'MEMBER')) return;
             const owner = members.find(item => item.userId === transfer.ownerUserId && item.status === 'ACTIVE');
-            if (!owner || Date.parse(transfer.transfers[0].changedAt) <= (reactivatedAt.get(owner) ?? 0)) return;
+            if (!owner || Date.parse(last.changedAt) <= (reactivatedAt.get(owner) ?? 0)
+                || last.toProjectMemberId !== getProjectMemberId(transfer.projectId, owner.workspaceMemberId)) return;
             if (transfer.creationId && !hasProjectCreation(transfer.creationId)) {
-                const { project, archivedAt } = change;
-                if (!project || !validProjectSnapshot(project) || project.creationId !== transfer.creationId
-                    || project.createdAt !== transfer.createdAt || (archivedAt !== null && !Number.isFinite(Date.parse(archivedAt)))) return;
-                insertProject(workspaceId, project, target, { archivedAt });
+                const initial = members.find(item => getProjectMemberId(transfer.projectId, item.workspaceMemberId)
+                    === transfer.transfers[0]?.fromProjectMemberId);
+                const { project } = change;
+                if (!initial || !project || !validProjectSnapshot(project) || project.creationId !== transfer.creationId
+                    || project.createdAt !== transfer.createdAt) return;
+                insertProject(workspaceId, project, initial, transfer, 'remote');
             }
             syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), [transfer]);
             return;

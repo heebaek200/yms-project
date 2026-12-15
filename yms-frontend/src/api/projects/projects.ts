@@ -17,10 +17,10 @@ import { readProjectGroup, readProjectGroups } from '../projectGroups/projectGro
 import {
     insertProject,
     projectDeletionChange,
+    projectStateChange,
     readProject,
     readProjects,
     removeProject,
-    replaceVideoContent,
     replaceProject
 } from './projectStore';
 import {
@@ -221,9 +221,28 @@ function createProject(workspaceId: number, request: SaveProjectRequest, context
     return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, member.workspaceRole) };
 }
 
+/** 보관·해제와 상태 변경만 다른 탭으로 전달하며, 알림을 저장하지 못하면 원본도 변경하지 않습니다. */
+function saveProjectState(before: ProjectDetail, updated: ProjectDetail, userId: number) {
+    if (before.status !== updated.status || before.archivedAt !== updated.archivedAt) {
+        const actor = findActiveWorkspaceMemberByUserId(updated.workspaceId, userId);
+        if (!actor) return { success: false, errorCode: 'FORBIDDEN_WORKSPACE_ACCESS', message: '제작팀 권한이 없습니다.', errors: null } as const;
+        const failure = publishMockWorkspaceMembershipChange({
+            kind: 'STATE', workspaceId: updated.workspaceId, actorUserId: userId, userId,
+            workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, state: projectStateChange(updated)
+        });
+        if (failure) return failure;
+    }
+    replaceProject(updated);
+    return null;
+}
+
 /** 수정 권한과 ProjectGroup 권한을 분리하고 Project 기본값만 변경합니다. */
 export async function updateWorkspaceProject(workspaceId: number, projectId: number, request: UpdateProjectRequest, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => updateProject(workspaceId, projectId, request, context));
+}
+
+/** 기본 정보 수정으로도 제작 단계 복귀와 보관 해제가 가능하므로 변경 큐 안에서 다시 검사합니다. */
+function updateProject(workspaceId: number, projectId: number, request: UpdateProjectRequest, context: ProjectMutationContext): ApiResponse<ProjectDetailResponse> {
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canEdit) return { success: false, errorCode: 'PROJECT_EDIT_FORBIDDEN', message: '프로젝트를 수정할 권한이 없습니다.', errors: null };
@@ -245,7 +264,8 @@ export async function updateWorkspaceProject(workspaceId: number, projectId: num
     const now = new Date().toISOString();
     const group = request.projectGroupId ? readProjectGroup(workspaceId, request.projectGroupId) : null;
     const updated: ProjectDetail = { ...project, title: validation.normalized.title, content: validation.normalized.content, channelId: validation.normalized.channel.channelId, channelName: validation.normalized.channel.name, projectGroupId: isAdmin ? group?.projectGroupId ?? null : project.projectGroupId, projectGroupName: isAdmin ? group?.name ?? null : project.projectGroupName, videoType: request.videoType, status: request.status, dueDate: validation.normalized.dueDate, plannedUploadDate: validation.normalized.plannedUploadDate, archivedAt: project.archivedAt && ACTIVE_STATUSES.includes(request.status) ? null : project.archivedAt, updatedAt: now, statusHistory: request.status === project.status ? project.statusHistory : [...project.statusHistory, { status: request.status, changedAt: now, changedByName: context.userName }] };
-    replaceProject(updated);
+    const failure = saveProjectState(project, updated, context.userId);
+    if (failure) return failure;
     return { success: true, message: '프로젝트를 저장했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
@@ -256,7 +276,11 @@ export async function updateWorkspaceProjectStatus(
     status: ProjectStatus,
     context: ProjectMutationContext
 ): Promise<ApiResponse<ProjectDetailResponse>> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => updateProjectStatus(workspaceId, projectId, status, context));
+}
+
+/** 참여자 변경과 같은 순서로 프로젝트 상태 전이를 검증합니다. */
+function updateProjectStatus(workspaceId: number, projectId: number, status: ProjectStatus, context: ProjectMutationContext): ApiResponse<ProjectDetailResponse> {
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canEdit) {
@@ -278,19 +302,26 @@ export async function updateWorkspaceProjectStatus(
         updatedAt: now,
         statusHistory: [...project.statusHistory, { status, changedAt: now, changedByName: context.userName }]
     };
-    replaceProject(updated);
+    const failure = saveProjectState(project, updated, context.userId);
+    if (failure) return failure;
     return { success: true, message: '프로젝트 상태를 변경했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
 /** 완료·취소 프로젝트를 보관하거나 다시 활성 목록으로 복원합니다. */
 export async function setWorkspaceProjectArchived(workspaceId: number, projectId: number, archived: boolean, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => setProjectArchived(workspaceId, projectId, archived, context));
+}
+
+/** 보관 요청과 소유권 이전이 겹치면 앞선 요청이 확정한 소유자와 상태를 사용합니다. */
+function setProjectArchived(workspaceId: number, projectId: number, archived: boolean, context: ProjectMutationContext): ApiResponse<ProjectDetailResponse> {
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canManageProject) return { success: false, errorCode: 'PROJECT_ARCHIVE_FORBIDDEN', message: '프로젝트를 보관할 권한이 없습니다.', errors: null };
     if (archived && project.status !== 'UPLOADED' && project.status !== 'CANCELLED') return { success: false, errorCode: 'PROJECT_STATUS_NOT_ARCHIVABLE', message: '업로드 완료 또는 취소 상태의 프로젝트만 보관할 수 있습니다.', errors: null };
-    const updated = { ...project, archivedAt: archived ? new Date().toISOString() : null, updatedAt: new Date().toISOString() };
-    replaceProject(updated);
+    const now = new Date().toISOString();
+    const updated = { ...project, archivedAt: archived ? project.archivedAt ?? now : null, updatedAt: now };
+    const failure = saveProjectState(project, updated, context.userId);
+    if (failure) return failure;
     return { success: true, message: archived ? '프로젝트를 보관했습니다.' : '프로젝트를 활성 목록으로 복원했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
@@ -311,6 +342,7 @@ function deleteProject(
         request.primaryProjectReassignments?.map(item => [item.videoContentId, item.newPrimaryProjectId]) ?? []
     );
     const primaryContents = project.videoContents.filter(content => content.primaryProjectId === projectId);
+    const confirmed = new Map<number, ProjectDetail>();
     for (const content of primaryContents) {
         const activeCandidates = content.connectedProjectIds
             .filter(candidateId => candidateId !== projectId)
@@ -331,46 +363,24 @@ function deleteProject(
             && !request.confirmContentPerformanceMove
         ) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '프로젝트를 삭제하면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
 
-        // 모든 검증이 끝난 뒤 아래에서 일괄 적용할 수 있도록 다음 루프까지 변경하지 않습니다.
+        confirmed.set(content.videoContentId, replacement);
     }
 
     // 동기화 저장이 실패하면 대표 프로젝트와 비용 이력도 삭제 전 상태로 남겨야 합니다.
     const owner = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === project.ownerWorkspaceMemberId);
     if (!owner) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태를 확인해 주세요.', errors: null };
+    const deletion = projectDeletionChange(project, confirmed, context.userName);
     const failure = publishMockWorkspaceMembershipChange({
-        kind: 'DELETED', deletion: projectDeletionChange(project), workspaceId, actorUserId: context.userId,
+        kind: 'DELETED', deletion, workspaceId, actorUserId: context.userId,
         workspaceMemberId: owner.workspaceMemberId, userId: owner.userId, joinedAt: owner.joinedAt
     });
     if (failure) return failure;
 
-    primaryContents.forEach(content => {
-        const replacementId = replacements.get(content.videoContentId);
-        const replacement = replacementId ? readProject(workspaceId, replacementId) : null;
-        if (replacement) replaceVideoContent(content.videoContentId, {
-            ...content,
-            primaryProjectId: replacement.projectId,
-            version: content.version + 1,
-            primaryProjectHistory: [...content.primaryProjectHistory, {
-                fromProjectId: project.projectId,
-                toProjectId: replacement.projectId,
-                fromProjectName: project.title,
-                toProjectName: replacement.title,
-                fromProjectGroupId: project.projectGroupId,
-                toProjectGroupId: replacement.projectGroupId,
-                fromProjectGroupName: project.projectGroupName,
-                toProjectGroupName: replacement.projectGroupName,
-                changedByName: context.userName,
-                changedAt: new Date().toISOString(),
-                reasonType: 'CONNECTION_CORRECTION',
-                reason: '성과 집계 프로젝트 삭제에 따른 이전'
-            }]
-        });
-    });
     const channelNameAtDeletion = findWorkspaceChannel(
         workspaceId,
         project.channelId
     )?.name ?? project.channelName;
-    removeProject(projectId, channelNameAtDeletion);
+    removeProject(projectId, channelNameAtDeletion, deletion);
     return { success: true, message: '프로젝트를 삭제했습니다. 비용·수익과 정산 이력은 유지됩니다.', data: { projectId } };
 }
 

@@ -3,6 +3,8 @@ import { Link, useBlocker, useLocation, useNavigationType, useParams, useSearchP
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse, ApiResponse } from '../api/types';
+import { resolveProjectAccess } from '../api/projects/projectAccess';
+import { subscribeProjectChanges } from '../api/projects/projectStore';
 import {
     changeProjectTaskStatus,
     createProjectTask,
@@ -222,6 +224,24 @@ function ProjectTasksPage() {
     useLayoutEffect(() => {
         return () => { mutationScope.current += 1; };
     }, [projectScope, location.key, canManageTasks]);
+
+    // 기존 EDIT의 입력과 URL 검색 조건은 유지하되, 수정 권한이 사라진 작업의 대기 요청과 모달은 폐기합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
+        const changed = after ?? before;
+        if (source !== 'remote' || !changed || changed.workspaceId !== currentWorkspace?.workspaceId
+            || changed.projectId !== projectId) return;
+        latestTaskRequestIdRef.current += 1;
+        if (!after || after.archivedAt || !user || !resolveProjectAccess(after, user.userId)?.canEdit) {
+            mutationScope.current += 1;
+            resetTaskDialog();
+            setSubmitting(false);
+            setFeedback(null);
+            setTaskList(null);
+            setProject(null);
+        }
+        setLoading(true);
+        setReadAttempt(attempt => attempt + 1);
+    }), [currentWorkspace?.workspaceId, projectId, resetTaskDialog, user]);
 
     useWorkspaceAdminLoss(() => {
         if (canManageTasks) return;
@@ -543,7 +563,7 @@ function ProjectTasksPage() {
         if (scope !== mutationScope.current) return;
         setDialog(null);
         if (updated.success) {
-            setProject(updated.data);
+            setProject(current => current === project ? updated.data : current);
             setFeedback({ type: 'success', message: '프로젝트를 업로드 완료 상태로 전환했습니다.' });
         } else setFeedback({ type: 'error', message: updated.message });
     }
@@ -576,8 +596,8 @@ function ProjectTasksPage() {
             { expectedVersion: task.version }, context).catch(toApiFailureResponse);
         if (scope !== mutationScope.current || !response.success) {
             setSubmitting(false);
-            setDialog(null);
             if (scope === mutationScope.current && !response.success) {
+                setDialog(null);
                 setFeedback({ type: 'error', message: response.message });
                 await refreshTasks(page, true);
             }
