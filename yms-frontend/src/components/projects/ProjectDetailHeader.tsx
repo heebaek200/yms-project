@@ -4,6 +4,7 @@ import ChatConversation from '../../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../../chat/chatContext';
 import type { ChatSession } from '../../chat/chatSession';
 import { shouldFocusNotificationTarget } from '../../navigation/notificationNavigationHistory';
+import { projectListDestination } from '../../navigation/projectListHistory';
 import type { ProjectStatus } from '../../types/projectGroup';
 import { PROJECT_STATUS_LABELS } from '../../projectStatuses';
 import ProjectAreaTabs from '../project-groups/ProjectAreaTabs';
@@ -17,12 +18,11 @@ type ProjectDetailHeaderProps = {
     channelName: string;
     ownerName: string;
     status: ProjectStatus;
-    listSearch?: string;
     children: ReactNode;
 };
 
 /** 모든 Project 하위 탭에서 목록 복귀·기본 정보·상태·탭을 같은 위치에 표시합니다. */
-function ProjectDetailHeader({ projectId, title, channelName, ownerName, status, listSearch, children }: ProjectDetailHeaderProps) {
+function ProjectDetailHeader({ projectId, title, channelName, ownerName, status, children }: ProjectDetailHeaderProps) {
     const location = useLocation();
     const session = useChatSession();
     const [openRoom, setOpenRoom] = useState<{ session: ChatSession; projectId: number } | null>(null);
@@ -60,7 +60,7 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
     return <>
         <ProjectAreaTabs />
         <div className="project-detail-shell__back">
-            <ResourceNavigationLink to={`/projects${listSearch ? `?${listSearch}` : ''}`} label="프로젝트 목록" variant="back" />
+            <ResourceNavigationLink {...projectListDestination(location.state)} label="프로젝트 목록" variant="back" />
         </div>
         <header className="project-detail-shell__header">
             <div>

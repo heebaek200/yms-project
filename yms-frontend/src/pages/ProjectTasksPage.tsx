@@ -24,6 +24,7 @@ import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
+import { projectListDestination, readProjectListState } from '../navigation/projectListHistory';
 import { isConfirmedNavigation, navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { ProjectDetailResponse } from '../types/project';
 import type { ProjectTask, ProjectTaskHistory, SaveProjectTaskRequest, TaskStatus } from '../types/projectTask';
@@ -180,7 +181,6 @@ function ProjectTasksPage() {
     const directTaskId = Number(searchParams.get('taskId')) || null;
     const requestedPage = Math.max(1, Number(searchParams.get('page')) || 1);
     const deletedOpen = searchParams.get('deletedState') === 'DELETED';
-    const listSearch = (location.state as { listSearch?: string } | null)?.listSearch;
     const projectScope = `${user?.userId}:${currentWorkspace?.workspaceId}:${projectId}`;
     const previousScope = useRef(projectScope);
 
@@ -369,7 +369,7 @@ function ProjectTasksPage() {
 
     /** 사용자가 바꾼 작업 조건에는 목록 복귀 조건만 넘기고 이전 알림의 포커스 요청은 제거합니다. */
     function updateTaskQuery(next: URLSearchParams, replace = true) {
-        setSearchParams(next, { replace, state: listSearch ? { listSearch } : undefined });
+        setSearchParams(next, { replace, state: readProjectListState(location.state) });
     }
 
     /** 필터 하나를 URL에 저장하고 페이지·직접 진입 anchor를 초기화합니다. */
@@ -586,16 +586,16 @@ function ProjectTasksPage() {
 
     const retryRead = () => setReadAttempt(attempt => attempt + 1);
     const retryProject = projectError && isRetryableReadError(projectError.errorCode) ? retryRead : undefined;
-    if (!Number.isInteger(projectId)) return <section className="project-area-page"><FeedbackMessage type="error" message="올바르지 않은 프로젝트 주소입니다." /><Link to="/projects">프로젝트 목록으로</Link></section>;
+    if (!Number.isInteger(projectId)) return <section className="project-area-page"><FeedbackMessage type="error" message="올바르지 않은 프로젝트 주소입니다." /><Link {...projectListDestination(location.state)}>프로젝트 목록으로</Link></section>;
     if (loading) return <section className="project-area-page"><p>작업을 불러오는 중입니다.</p></section>;
-    if (!project) return <section className="project-area-page"><FeedbackMessage type="error" message={projectError?.message ?? '프로젝트를 확인할 수 없습니다.'} onRetry={retryProject} /><Link to="/projects">프로젝트 목록으로</Link></section>;
+    if (!project) return <section className="project-area-page"><FeedbackMessage type="error" message={projectError?.message ?? '프로젝트를 확인할 수 없습니다.'} onRetry={retryProject} /><Link {...projectListDestination(location.state)}>프로젝트 목록으로</Link></section>;
 
     const historyResult = historyDialog?.response;
     const listLoading = listState === 'loading' || listState === 'refreshing';
     const taskActionsPending = submitting || listLoading;
     return (
         <section className="project-area-page project-tasks-page">
-            <ProjectDetailHeader projectId={projectId} title={project.title} channelName={project.channelName} ownerName={project.ownerName} status={project.status} listSearch={listSearch}>
+            <ProjectDetailHeader projectId={projectId} title={project.title} channelName={project.channelName} ownerName={project.ownerName} status={project.status}>
             {project.archivedAt && <FeedbackMessage type="info" message="보관된 프로젝트의 작업은 조회만 할 수 있습니다." />}
             {projectError && <FeedbackMessage type="error" message={projectError.message} onRetry={retryProject} />}
             {directTaskError && (isRetryableReadError(directTaskError.errorCode)

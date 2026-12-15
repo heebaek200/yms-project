@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useParams } from 'react-router';
+import { useParams } from 'react-router';
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
@@ -48,7 +48,6 @@ function formatDate(value: string | null): string {
 function ProjectMembersPage() {
     const { projectId: rawProjectId } = useParams();
     const projectId = Number(rawProjectId);
-    const location = useLocation();
     const { user } = useAuth();
     const { currentWorkspace } = useWorkspace();
     const [data, setData] = useState<ProjectMemberListData | null>(null);
@@ -278,14 +277,13 @@ function ProjectMembersPage() {
             onRetry={readError && isRetryableReadError(readError.errorCode) ? () => void refresh() : undefined} />
     </section>;
 
-    const back = (location.state as { listSearch?: string } | null)?.listSearch;
     const eligibleOwnerCount = data.activeMembers.filter(member => !member.isOwner && member.permission === 'EDIT').length;
     const modalError = feedback?.type === 'error' && (addOpen || confirmAction || transfer || historyMember)
         ? <FeedbackMessage type="error" message={feedback.message} />
         : null;
     return (
         <section className="project-area-page project-members-page">
-            <ProjectDetailHeader projectId={projectId} title={data.projectTitle} channelName={data.channelName} ownerName={data.ownerName} status={data.status} listSearch={back}>
+            <ProjectDetailHeader projectId={projectId} title={data.projectTitle} channelName={data.channelName} ownerName={data.ownerName} status={data.status}>
             {feedback && !modalError && <FeedbackMessage type={feedback.type} message={feedback.message} />}
             {data.archived && <FeedbackMessage type="info" message="보관된 프로젝트입니다. 소유권 이전을 제외한 참여자 변경은 보관 해제 후 가능합니다." />}
             <div className="project-members-toolbar"><div><h2>프로젝트 참여자</h2><p>참여 권한과 소유권, 참여 이력을 관리합니다.</p></div>{data.canManage && <button className="project-button project-button--primary" disabled={data.archived} title={data.archived ? '보관을 해제한 뒤 참여자를 추가할 수 있습니다.' : undefined} onClick={() => void openAdd()}>참여자 추가</button>}</div>
