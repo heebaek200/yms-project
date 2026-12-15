@@ -6,6 +6,7 @@ import type {
     ProjectMemberPermission
 } from '../../types/project';
 import type { WorkspaceMember } from '../../types/workspaceSettings';
+import { holdMockTabLock } from '../workspaces/workspaceMutationQueue';
 
 let nextProjectId = 33;
 export type DeletedProjectFinance = Pick<
@@ -263,6 +264,38 @@ export function readProjectOwnerHistories(projectId: number, projectMemberId: nu
 // 새 프로젝트의 숫자 ID는 탭별로 다를 수 있으므로 생성 시 발급한 식별자로 연결합니다.
 const creationIds = new Map<number, string>();
 const videoCreationIds = new Map<number, string>();
+// 잠금이 없는 탭에서 제목 수정과 연결 해제가 같은 버전으로 확정돼도 관계 변경을 잃지 않습니다.
+const videoLinkVersions = new Map<string, number>();
+const privatePrimaryLocks = new Map<number, { name: string; release: () => void }>();
+
+/** 번호가 같은 신규 프로젝트도 생성 식별자가 다르면 별개로 판정합니다. */
+function primaryLockPrefix(workspaceId: number, projectId: number) {
+    return `yms-mock-video-primary/${workspaceId}/${creationIds.get(projectId) ?? projectId}/`;
+}
+
+/** 다른 탭에 원본이 없는 영상은 제목·게시물 대신 삭제 시 대표 지정이 필요하다는 사실만 공유합니다. */
+function trackPrivatePrimary(content: ProjectDetail['videoContents'][number]) {
+    const creation = videoCreationIds.get(content.videoContentId);
+    if (!creation || typeof window === 'undefined' || !window.navigator?.locks?.query) return;
+    const primary = projects.find(project => project.projectId === content.primaryProjectId);
+    const shared = primary && projects.some(project => project.workspaceId === primary.workspaceId
+        && project.projectId !== primary.projectId && content.connectedProjectIds.includes(project.projectId));
+    const name = shared ? primaryLockPrefix(primary.workspaceId, primary.projectId) + creation : null;
+    const previous = privatePrimaryLocks.get(content.videoContentId);
+    if (previous?.name === name) return;
+    previous?.release();
+    privatePrimaryLocks.delete(content.videoContentId);
+    if (name) privatePrimaryLocks.set(content.videoContentId, { name, release: holdMockTabLock(window.navigator.locks, name) });
+}
+
+/** 요청 탭에서 대표를 지정할 수 없는 영상이 있으면 어느 탭에서도 삭제를 확정하지 않습니다. */
+export async function hasOtherTabPrimary(workspaceId: number, projectId: number) {
+    if (typeof window === 'undefined' || !window.navigator?.locks?.query) return false;
+    const prefix = primaryLockPrefix(workspaceId, projectId);
+    const local = new Set(Array.from(privatePrimaryLocks.values(), entry => entry.name));
+    const { held } = await window.navigator.locks.query();
+    return held?.some(({ name }) => name?.startsWith(prefix) && !local.has(name)) ?? false;
+}
 
 /** 같은 숫자 번호를 발급한 다른 탭의 비공개 영상과 구분합니다. 공통 초기 영상은 기존 번호를 사용합니다. */
 export function registerVideoCreation(videoContentId: number) {
@@ -695,13 +728,18 @@ export function replaceProject(project: ProjectDetail, source: ProjectChangeSour
     if (previous) notifyProjectChange(previous, project, source);
 }
 
-export type MockVideoLink = {
+/** 탭별 신규 영상의 번호 충돌을 구분하고 다음 변경의 버전을 고정합니다. */
+export function videoIdentity(content: ProjectDetail['videoContents'][number]) {
+    return {
+        videoContentId: content.videoContentId, videoCreationId: videoCreationIds.get(content.videoContentId),
+        version: content.version + 1
+    };
+}
+
+export type MockVideoLink = ReturnType<typeof videoIdentity> & {
     anchor: ProjectIdentity;
     target: ProjectIdentity;
-    videoContentId: number;
-    videoCreationId?: string;
     connected: boolean;
-    version: number;
 };
 
 /** 영상·게시물·수익 데이터는 탭 외부로 보내지 않고, 연결할 두 프로젝트와 영상의 동일성만 전달합니다. */
@@ -709,8 +747,7 @@ export function videoLinkChange(
     anchor: ProjectDetail, target: ProjectDetail, content: ProjectDetail['videoContents'][number], connected: boolean
 ): MockVideoLink {
     return {
-        anchor: projectIdentity(anchor), target: projectIdentity(target), videoContentId: content.videoContentId,
-        videoCreationId: videoCreationIds.get(content.videoContentId), connected, version: content.version + 1
+        anchor: projectIdentity(anchor), target: projectIdentity(target), ...videoIdentity(content), connected
     };
 }
 
@@ -720,13 +757,19 @@ export function applyVideoLink(
 ) {
     const { videoContentId, videoCreationId, connected, version } = change;
     const content = anchor.videoContents.find(item => item.videoContentId === videoContentId);
+    const key = `${videoContentId}:${target.projectId}`;
     if (!content || videoCreationIds.get(videoContentId) !== videoCreationId || typeof connected !== 'boolean'
-        || !Number.isSafeInteger(version) || version <= content.version
-        || content.connectedProjectIds.includes(target.projectId) === connected
+        || !Number.isSafeInteger(version) || version <= (videoLinkVersions.get(key) ?? 0)
         || (!connected && content.primaryProjectId === target.projectId)) return;
+    // 해제가 연결보다 먼저 도착해도 뒤늦은 연결로 조회 권한이 복구되지 않게 합니다.
+    videoLinkVersions.set(key, version);
+    if (content.connectedProjectIds.includes(target.projectId) === connected) {
+        if (version > content.version) replaceVideoContent(videoContentId, { ...content, version }, source);
+        return;
+    }
     const connectedProjectIds = connected ? [...content.connectedProjectIds, target.projectId]
         : content.connectedProjectIds.filter(id => id !== target.projectId);
-    const next = { ...content, connectedProjectIds, version };
+    const next = { ...content, connectedProjectIds, version: Math.max(version, content.version + 1) };
     const affected = projects.filter(item => item.projectId === target.projectId || content.connectedProjectIds.includes(item.projectId));
     replaceVideoContent(videoContentId, next);
     if (connected) linkVideoContentToProject(target.projectId, next);
@@ -735,13 +778,21 @@ export function applyVideoLink(
 }
 
 /** 공유 VideoContent를 참조하는 모든 Project 복사본을 함께 교체해 Mock의 N:M 관계를 일관되게 유지합니다. */
-export function replaceVideoContent(videoContentId: number, nextContent: ProjectDetail['videoContents'][number]) {
+export function replaceVideoContent(
+    videoContentId: number, nextContent: ProjectDetail['videoContents'][number], source?: ProjectChangeSource
+) {
+    const before = projects;
     projects = projects.map(project => {
         if (!project.videoContents.some(content => content.videoContentId === videoContentId)) return project;
         const videoContents = project.videoContents.map(content => (
             content.videoContentId === videoContentId ? nextContent : content
         ));
         return cloneProject({ ...project, videoContents, updatedAt: new Date().toISOString() });
+    });
+    // 연결과 삭제는 여러 저장 단계를 마친 호출부에서 알립니다.
+    trackPrivatePrimary(nextContent);
+    if (source) before.forEach((project, index) => {
+        if (project !== projects[index]) notifyProjectChange(project, projects[index], source);
     });
 }
 
@@ -928,6 +979,7 @@ export function removeProject(
         }];
     }
     projects = projects.filter(project => project.projectId !== projectId);
+    target?.videoContents.forEach(trackPrivatePrimary);
     if (target) notifyProjectChange(target, null, source);
     for (const [id, before] of affected) {
         const after = projects.find(item => item.projectId === id);

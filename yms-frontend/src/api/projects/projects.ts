@@ -15,6 +15,7 @@ import { findActiveWorkspaceMemberByUserId, publishMockWorkspaceMembershipChange
 import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
 import { readProjectGroup, readProjectGroups } from '../projectGroups/projectGroupStore';
 import {
+    hasOtherTabPrimary,
     insertProject,
     projectDeletionChange,
     projectStateChange,
@@ -183,7 +184,7 @@ export async function getWorkspaceProject(workspaceId: number, projectId: number
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
-    return { success: true, data: toProjectDetailResponse(project, access.workspaceRole) };
+    return { success: true, data: toProjectDetailResponse(project, access) };
 }
 
 /** ACTIVE 멤버를 소유자 겸 EDIT 참여자로 등록하며 결과물·게시물은 별도 흐름에서 생성합니다. */
@@ -218,7 +219,7 @@ function createProject(workspaceId: number, request: SaveProjectRequest, context
     });
     if (failure) return failure;
     const created = insertProject(workspaceId, project, member);
-    return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, member.workspaceRole) };
+    return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, member) };
 }
 
 /** 보관·해제와 상태 변경만 다른 탭으로 전달하며, 알림을 저장하지 못하면 원본도 변경하지 않습니다. */
@@ -266,7 +267,7 @@ function updateProject(workspaceId: number, projectId: number, request: UpdatePr
     const updated: ProjectDetail = { ...project, title: validation.normalized.title, content: validation.normalized.content, channelId: validation.normalized.channel.channelId, channelName: validation.normalized.channel.name, projectGroupId: isAdmin ? group?.projectGroupId ?? null : project.projectGroupId, projectGroupName: isAdmin ? group?.name ?? null : project.projectGroupName, videoType: request.videoType, status: request.status, dueDate: validation.normalized.dueDate, plannedUploadDate: validation.normalized.plannedUploadDate, archivedAt: project.archivedAt && ACTIVE_STATUSES.includes(request.status) ? null : project.archivedAt, updatedAt: now, statusHistory: request.status === project.status ? project.statusHistory : [...project.statusHistory, { status: request.status, changedAt: now, changedByName: context.userName }] };
     const failure = saveProjectState(project, updated, context.userId);
     if (failure) return failure;
-    return { success: true, message: '프로젝트를 저장했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
+    return { success: true, message: '프로젝트를 저장했습니다.', data: toProjectDetailResponse(updated, access) };
 }
 
 /** 다른 기본 정보를 덮어쓰지 않고 Project 상태와 상태 변경 이력만 갱신합니다. */
@@ -290,7 +291,7 @@ function updateProjectStatus(workspaceId: number, projectId: number, status: Pro
         return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '올바른 프로젝트 상태를 선택해 주세요.', errors: [{ field: 'status', value: status, reason: '올바른 프로젝트 상태를 선택해 주세요.' }] };
     }
     if (status === project.status) {
-        return { success: true, message: '프로젝트 상태가 이미 선택한 값입니다.', data: toProjectDetailResponse(project, access.workspaceRole) };
+        return { success: true, message: '프로젝트 상태가 이미 선택한 값입니다.', data: toProjectDetailResponse(project, access) };
     }
 
     const now = new Date().toISOString();
@@ -304,7 +305,7 @@ function updateProjectStatus(workspaceId: number, projectId: number, status: Pro
     };
     const failure = saveProjectState(project, updated, context.userId);
     if (failure) return failure;
-    return { success: true, message: '프로젝트 상태를 변경했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
+    return { success: true, message: '프로젝트 상태를 변경했습니다.', data: toProjectDetailResponse(updated, access) };
 }
 
 /** 완료·취소 프로젝트를 보관하거나 다시 활성 목록으로 복원합니다. */
@@ -322,7 +323,7 @@ function setProjectArchived(workspaceId: number, projectId: number, archived: bo
     const updated = { ...project, archivedAt: archived ? project.archivedAt ?? now : null, updatedAt: now };
     const failure = saveProjectState(project, updated, context.userId);
     if (failure) return failure;
-    return { success: true, message: archived ? '프로젝트를 보관했습니다.' : '프로젝트를 활성 목록으로 복원했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
+    return { success: true, message: archived ? '프로젝트를 보관했습니다.' : '프로젝트를 활성 목록으로 복원했습니다.', data: toProjectDetailResponse(updated, access) };
 }
 
 /** 소유자 또는 제작팀 관리자가 프로젝트를 논리 삭제해 모든 일반 조회에서 제외합니다. */
@@ -331,12 +332,17 @@ export async function deleteWorkspaceProject(workspaceId: number, projectId: num
 }
 
 /** 멤버 제외와 같은 변경 큐 안에서 삭제 권한과 대표 변경 조건을 최종 확인합니다. */
-function deleteProject(
+async function deleteProject(
     workspaceId: number, projectId: number, context: ProjectMutationContext, request: DeleteProjectRequest
-): ApiResponse<{ projectId: number }> {
+): Promise<ApiResponse<{ projectId: number }>> {
+    const otherPrimary = await hasOtherTabPrimary(workspaceId, projectId);
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canManageProject) return { success: false, errorCode: 'PROJECT_DELETE_FORBIDDEN', message: '프로젝트를 삭제할 권한이 없습니다.', errors: null };
+    if (otherPrimary) return {
+        success: false, errorCode: 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED',
+        message: '다른 탭에서 등록한 콘텐츠의 성과 집계 프로젝트를 먼저 변경하거나 연결을 해제해 주세요.', errors: null
+    };
 
     const replacements = new Map(
         request.primaryProjectReassignments?.map(item => [item.videoContentId, item.newPrimaryProjectId]) ?? []

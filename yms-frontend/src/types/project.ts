@@ -256,7 +256,9 @@ export type YouTubePublicationResponse = Omit<YouTubePublication, 'revenueOption
     appliedRate?: string;
 };
 
-export type VideoContentResponse = Omit<VideoContent, 'publications' | 'currentPerformance' | 'cumulativePerformance'> & {
+export type VideoContentResponse = Omit<VideoContent, 'primaryProjectId' | 'publications' | 'currentPerformance' | 'cumulativePerformance'> & {
+    primaryProjectId: number | null;
+    connectedProjectCount: number;
     publications: YouTubePublicationResponse[];
     currentPerformance: PerformanceAggregateResponse;
     cumulativePerformance: PerformanceAggregateResponse;

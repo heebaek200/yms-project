@@ -3,7 +3,6 @@ import type {
     DefaultRateChangeConfirmation,
     DefaultRateChangeImpactItem,
     DuplicateYouTubeVideoLocation,
-    PerformanceAggregate,
     PrimaryProjectChangeReasonType,
     ProjectDetail,
     ProjectDetailResponse,
@@ -19,14 +18,20 @@ import { findWorkspaceChannel } from '../workspaces/channels';
 import { findActiveWorkspaceMemberByUserId, publishMockWorkspaceMembershipChange } from '../workspaces/members';
 import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
 import {
+    aggregatePublications, applyVideoUpdate, comparableRate, defaultRate, editedVideo, PRIMARY_REASON_TYPES, reassignedVideo,
+    recalculateContent, videoTypeRateImpacts, type MockVideoUpdate
+} from './videoContentChanges';
+import {
     applyVideoLink,
     deleteVideoContent,
+    projectIdentity,
     readProject,
     readProjects,
     readWorkspaceVideoContents,
     registerVideoCreation,
     replaceProject,
     replaceVideoContent,
+    videoIdentity,
     videoLinkChange
 } from './projectStore';
 import { toProjectDetailResponse } from './projectResponses';
@@ -99,7 +104,6 @@ type ConfirmationRecord = {
 const VIDEO_ID_PATTERN = /^[A-Za-z0-9_-]{11}$/;
 const YOUTUBE_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com']);
 const RATE_PATTERN = /^\d+(?:\.\d{1,6})?$/;
-const PRIMARY_REASON_TYPES = new Set<PrimaryProjectChangeReasonType>(['MERGED', 'CONNECTION_CORRECTION', 'PERFORMANCE_ATTRIBUTION', 'OTHER']);
 const CONFIRMATION_TTL_MS = 5 * 60 * 1000;
 const confirmationRecords = new Map<string, ConfirmationRecord>();
 let nextVideoContentId = 102;
@@ -125,14 +129,6 @@ function normalizeVideoId(value: string): string | null {
     } catch {
         return null;
     }
-}
-
-/** 소수 문자열을 금액 비교에 사용할 정규형으로 바꿉니다. */
-function comparableRate(value: string): string {
-    const [integerPart, fractionPart = ''] = value.split('.');
-    const integer = integerPart.replace(/^0+(?=\d)/, '') || '0';
-    const fraction = fractionPart.replace(/0+$/, '');
-    return fraction ? `${integer}.${fraction}` : integer;
 }
 
 /** CUSTOM 단가를 문자열 정밀도를 유지한 채 검증합니다. */
@@ -194,41 +190,12 @@ function findWritableContent(workspaceId: number, projectId: number, videoConten
     return target?.project.archivedAt === null ? target : null;
 }
 
-/** 현재 또는 누적 기준에 포함되는 게시물의 마지막 성공 성과를 합산합니다. */
-function aggregatePublications(publications: YouTubePublication[], mode: 'current' | 'cumulative'): PerformanceAggregate {
-    const targets = publications.filter(publication => {
-        if (mode === 'current') return publication.lifecycleStatus === 'CURRENT';
-        return publication.lifecycleStatus !== 'REMOVED' || publication.removalReason === 'UNAVAILABLE';
-    });
-    const measured = targets.filter(publication => publication.performance?.lastSuccessAt);
-    const missingPublicationCount = targets.length - measured.length;
-    const completeness = targets.length === 0 || measured.length === 0
-        ? 'UNAVAILABLE'
-        : missingPublicationCount > 0 ? 'PARTIAL' : 'COMPLETE';
-    const sums = measured.reduce((total, publication) => {
-        const performance = publication.performance;
-        if (!performance) return total;
-        return {
-            viewCount: total.viewCount + performance.viewCount,
-            likeCount: total.likeCount + performance.likeCount,
-            commentCount: total.commentCount + performance.commentCount,
-            estimatedRevenue: total.estimatedRevenue + performance.viewCount * Number(publication.appliedRate)
-        };
-    }, { viewCount: 0, likeCount: 0, commentCount: 0, estimatedRevenue: 0 });
-    return { ...sums, estimatedRevenue: sums.estimatedRevenue.toFixed(2), completeness, includedPublicationCount: measured.length, missingPublicationCount };
-}
-
-/** 게시물 변경 뒤 현재·누적 파생 집계를 같은 규칙으로 다시 계산합니다. */
-function recalculateContent(content: VideoContent): VideoContent {
-    return { ...content, currentPerformance: aggregatePublications(content.publications, 'current'), cumulativePerformance: aggregatePublications(content.publications, 'cumulative') };
-}
-
 /** 결과물과 게시물 변경 성공 응답을 현재 Project 상세로 만듭니다. */
 function successDetail(workspaceId: number, projectId: number, context: YouTubeContext, message: string): MutationResponse {
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
-    return { success: true, message, data: toProjectDetailResponse(project, access.workspaceRole) };
+    return { success: true, message, data: toProjectDetailResponse(project, access) };
 }
 
 /** 변경된 DEFAULT 단가의 권한별 확인 응답을 구성합니다. */
@@ -337,24 +304,6 @@ function validateConfirmation(
     };
 }
 
-/** 영상 유형과 Channel 조합에 맞는 최신 기본 단가를 반환합니다. */
-function defaultRate(workspaceId: number, channelId: number, videoType: ProjectVideoType): string | null {
-    const channel = findWorkspaceChannel(workspaceId, channelId);
-    if (!channel) return null;
-    return videoType === 'LONG' ? channel.longFormRate : channel.shortFormRate;
-}
-
-/** VideoContent 영상 유형 변경으로 실제 단가가 달라지는 게시물을 계산합니다. */
-function videoTypeRateImpacts(workspaceId: number, content: VideoContent, videoType: ProjectVideoType): DefaultRateChangeImpactItem[] {
-    return content.publications.flatMap(publication => {
-        if (publication.revenueOption !== 'DEFAULT') return [];
-        const nextRate = defaultRate(workspaceId, publication.channelId, videoType);
-        if (nextRate === null || comparableRate(nextRate) === comparableRate(publication.appliedRate)) return [];
-        const views = publication.performance?.viewCount ?? 0;
-        return [{ publicationId: publication.publicationId, channelId: publication.channelId, channelName: publication.channelName, rateWillChange: true as const, currentRate: publication.appliedRate, nextRate, estimatedRevenueDelta: (views * (Number(nextRate) - Number(publication.appliedRate))).toFixed(2) }];
-    });
-}
-
 /** 결과물과 선택한 최초 YouTube 게시물을 하나의 트랜잭션 경계로 생성합니다. */
 export async function createProjectVideoContent(workspaceId: number, projectId: number, request: CreateVideoContentRequest, context: YouTubeContext): Promise<MutationResponse> {
     await new Promise(resolve => setTimeout(resolve, 200));
@@ -415,9 +364,34 @@ export async function createProjectVideoContent(workspaceId: number, projectId: 
     return successDetail(workspaceId, projectId, context, publication ? '콘텐츠와 YouTube 동영상을 함께 추가했습니다.' : '콘텐츠를 추가했습니다.');
 }
 
+/** 확정된 변경만 전송하고 저장 실패 시 원본과 모든 공유 사본을 유지합니다. */
+function saveVideoUpdate(
+    workspaceId: number, projectId: number, context: YouTubeContext, change: MockVideoUpdate,
+    next: VideoContent, message: string
+): MutationResponse {
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    if (!actor) return { success: false, errorCode: 'VIDEO_CONTENT_FORBIDDEN', message: '콘텐츠를 수정할 권한이 없습니다.', errors: null };
+    // 신규 영상은 탭마다 별개이므로 다른 탭으로 제목이나 이력을 보내지 않습니다.
+    if (!change.videoCreationId) {
+        const failure = publishMockWorkspaceMembershipChange({
+            kind: 'VIDEO_UPDATE', workspaceId, actorUserId: actor.userId, userId: actor.userId,
+            workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, change
+        });
+        if (failure) return failure;
+    }
+    applyVideoUpdate(change, next, 'local');
+    return successDetail(workspaceId, projectId, context, message);
+}
+
 /** 제목·영상 유형과 DEFAULT 단가 스냅샷을 낙관적 잠금으로 함께 변경합니다. */
 export async function updateVideoContent(workspaceId: number, projectId: number, videoContentId: number, request: UpdateVideoContentRequest, context: YouTubeContext): Promise<MutationResponse> {
-    await new Promise(resolve => setTimeout(resolve, 200));
+    return withWorkspaceMutation(workspaceId, 200, () => editVideoContent(workspaceId, projectId, videoContentId, request, context));
+}
+
+/** 연결 변경과 같은 큐에서 최신 버전과 단가 확인 대상을 검사합니다. */
+function editVideoContent(
+    workspaceId: number, projectId: number, videoContentId: number, request: UpdateVideoContentRequest, context: YouTubeContext
+): MutationResponse {
     const target = findWritableContent(workspaceId, projectId, videoContentId, context);
     if (!target) return { success: false, errorCode: 'VIDEO_CONTENT_FORBIDDEN', message: '콘텐츠를 수정할 권한이 없습니다.', errors: null };
     if (request.expectedVersion !== target.content.version) return { success: false, errorCode: 'VIDEO_CONTENT_VERSION_CONFLICT', message: '다른 사용자가 콘텐츠를 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
@@ -431,15 +405,14 @@ export async function updateVideoContent(workspaceId: number, projectId: number,
         const checked = validateConfirmation(request.defaultRateChangeConfirmationToken, 'VIDEO_TYPE', workspaceId, videoContentId, null, JSON.stringify({ title, videoType: request.videoType }), impacts, target.content, context);
         if (!checked.valid) return checked.response;
     }
-    const impactMap = new Map(impacts.map(impact => [impact.publicationId, impact.nextRate as string]));
-    const publications = target.content.publications.map(publication => {
-        const nextRate = impactMap.get(publication.publicationId);
-        return nextRate === undefined ? publication : { ...publication, appliedRate: nextRate, version: publication.version + 1 };
-    });
     const changed = title !== target.content.title || request.videoType !== target.content.videoType || impacts.length > 0;
     if (!changed) return successDetail(workspaceId, projectId, context, '변경된 내용이 없습니다.');
-    replaceVideoContent(videoContentId, recalculateContent({ ...target.content, title, videoType: request.videoType, publications, version: target.content.version + 1 }));
-    return successDetail(workspaceId, projectId, context, '콘텐츠를 수정했습니다.');
+    const change: MockVideoUpdate = {
+        ...videoIdentity(target.content), anchor: projectIdentity(target.project), changedAt: new Date().toISOString(),
+        action: 'EDIT', title, videoType: request.videoType
+    };
+    return saveVideoUpdate(workspaceId, projectId, context, change,
+        editedVideo(target.content, title, request.videoType, impacts), '콘텐츠를 수정했습니다.');
 }
 
 /** 게시·공유 이력이 없는 결과물만 최신 version을 확인한 뒤 완전히 삭제합니다. */
@@ -521,8 +494,8 @@ function changeVideoLink(
             ? { success: false, errorCode: 'VIDEO_CONTENT_PROJECT_FORBIDDEN', message: '연결할 수 있는 활성 프로젝트를 선택해 주세요.', errors: null }
             : { success: false, errorCode: 'ARCHIVED_PROJECT_VIDEO_CONTENT_CHANGE_FORBIDDEN', message: '보관 프로젝트는 복원한 뒤 연결을 해제할 수 있습니다.', errors: null };
     }
-    if (connected && target.content.connectedProjectIds.includes(targetProjectId)) return successDetail(workspaceId, anchorProjectId, context, '이미 연결된 프로젝트입니다.');
     if (expectedVersion !== target.content.version) return { success: false, errorCode: 'VIDEO_CONTENT_VERSION_CONFLICT', message: '다른 사용자가 콘텐츠를 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
+    if (connected && target.content.connectedProjectIds.includes(targetProjectId)) return successDetail(workspaceId, anchorProjectId, context, '이미 연결된 프로젝트입니다.');
     if (!connected) {
         if (!target.content.connectedProjectIds.includes(targetProjectId)) return { success: false, errorCode: 'PROJECT_NOT_LINKED_TO_VIDEO_CONTENT', message: '연결된 프로젝트만 해제할 수 있습니다.', errors: null };
         if (target.content.primaryProjectId === targetProjectId) return { success: false, errorCode: 'PRIMARY_PROJECT_UNLINK_FORBIDDEN', message: '성과 집계 프로젝트는 다른 프로젝트로 변경한 뒤 연결을 해제할 수 있습니다.', errors: null };
@@ -540,7 +513,13 @@ function changeVideoLink(
 
 /** 연결된 Project 사이에서 권한·그룹 경계·사유를 검증해 콘텐츠 성과 집계 대상을 변경합니다. */
 export async function changeVideoContentPrimaryProject(workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext): Promise<MutationResponse> {
-    await new Promise(resolve => setTimeout(resolve, 180));
+    return withWorkspaceMutation(workspaceId, 180, () => changePrimaryProject(workspaceId, projectId, videoContentId, request, context));
+}
+
+/** 대표 변경과 삭제가 겹치면 먼저 처리된 결과에서 연결과 권한을 다시 판정합니다. */
+function changePrimaryProject(
+    workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext
+): MutationResponse {
     const target = findWritableContent(workspaceId, projectId, videoContentId, context);
     const oldPrimary = target ? readProject(workspaceId, target.content.primaryProjectId) : null;
     const newPrimary = target ? readProject(workspaceId, request.newPrimaryProjectId) : null;
@@ -553,9 +532,13 @@ export async function changeVideoContentPrimaryProject(workspaceId: number, proj
     if (crossesGroupBoundary && !isWorkspaceManager(workspaceId, context)) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
     if (!crossesGroupBoundary && (!canManageProject(oldPrimary, context) || !canManageProject(newPrimary, context))) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '현재와 새 성과 집계 프로젝트를 모두 관리할 수 있어야 합니다.', errors: null };
     if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !request.confirmContentPerformanceMove) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
-    const now = new Date().toISOString();
-    replaceVideoContent(videoContentId, { ...target.content, primaryProjectId: request.newPrimaryProjectId, version: target.content.version + 1, primaryProjectHistory: [...target.content.primaryProjectHistory, { fromProjectId: oldPrimary.projectId, toProjectId: newPrimary.projectId, fromProjectName: oldPrimary.title, toProjectName: newPrimary.title, fromProjectGroupId: oldPrimary.projectGroupId, toProjectGroupId: newPrimary.projectGroupId, fromProjectGroupName: oldPrimary.projectGroupName, toProjectGroupName: newPrimary.projectGroupName, changedByName: context.userName, changedAt: now, reasonType: request.changeReasonType, reason }] });
-    return successDetail(workspaceId, projectId, context, '성과 집계 프로젝트를 변경했습니다.');
+    const change: MockVideoUpdate = {
+        ...videoIdentity(target.content), anchor: projectIdentity(target.project), changedAt: new Date().toISOString(),
+        action: 'PRIMARY', from: projectIdentity(oldPrimary), to: projectIdentity(newPrimary),
+        reasonType: request.changeReasonType, reason
+    };
+    return saveVideoUpdate(workspaceId, projectId, context, change,
+        reassignedVideo(target.content, change, oldPrimary, newPrimary, context.userName), '성과 집계 프로젝트를 변경했습니다.');
 }
 
 /** 동일 Workspace 중복과 Channel별 단일 CURRENT 규칙을 확인해 게시 이력을 추가합니다. */

@@ -19,6 +19,8 @@ async function openTab(t) {
     t.after(() => server.close());
     return {
         projects: await server.ssrLoadModule('/src/api/projects/projects.ts'),
+        members: await server.ssrLoadModule('/src/api/projects/projectMembers.ts'),
+        tasks: await server.ssrLoadModule('/src/api/projects/projectTasks.ts'),
         store: await server.ssrLoadModule('/src/api/projects/projectStore.ts'),
         youtube: await server.ssrLoadModule('/src/api/projects/youtube.ts'),
         workspaces: await server.ssrLoadModule('/src/api/workspaces/members.ts'),
@@ -40,13 +42,13 @@ function captureChanges(t) {
         if (previous) Object.defineProperty(globalThis, 'window', previous);
         else Reflect.deleteProperty(globalThis, 'window');
     });
-    return receiver => {
-        const events = pending.splice(0);
-        const unsubscribe = receiver.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {});
+    return (receiver, accept = () => true) => {
+        const events = pending.splice(0).filter(event => !event.newValue || accept(JSON.parse(event.newValue)));
+        const close = [receiver].flat().map(tab => tab.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {}));
         try {
             for (const event of [...events, ...events]) target.dispatchEvent(Object.assign(new Event('storage'), event));
         } finally {
-            unsubscribe();
+            for (const unsubscribe of close) unsubscribe();
         }
         assert.deepEqual(pending, []);
     };
@@ -88,6 +90,33 @@ test('탭마다 발급한 영상 번호가 같아도 공유하지 않은 영상�
     assert.deepEqual(original.connectedProjectIds, [15]);
     assert.equal(original.primaryProjectHistory.length, 1);
     assert.equal(original.publications[0].youtubeVideoId, 'hiddenClip1');
+});
+
+test('같은 번호의 다른 영상도 대표가 필요하면 삭제를 막고 연결 해제 후에는 양쪽에서 삭제한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    window.navigator = globalThis.navigator;
+    for (const [tab, title] of [[source, '공유본'], [target, '내부본']]) {
+        data(await tab.youtube.createProjectVideoContent(1, 15, { title, videoType: 'LONG' }, owner));
+    }
+    data(await source.youtube.connectVideoContentProject(1, 15, 102, 14, 0, owner));
+    deliver(target);
+    data(await target.youtube.connectVideoContentProject(1, 15, 102, 11, 0, owner));
+    deliver(source);
+    const remove = () => source.projects.deleteWorkspaceProject(1, 15, owner, reassign(102, 14));
+    const before = [source, target].map(snapshot);
+    const denied = await remove();
+    assert.equal(denied.errorCode, 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED');
+    assert.ok(!denied.message.includes('내부본'));
+    assert.deepEqual([source, target].map(snapshot), before);
+    data(await target.youtube.disconnectVideoContentProject(1, 15, 102, 11, 1, owner));
+    deliver(source);
+    data(await remove());
+    deliver(target);
+    for (const tab of [source, target]) assert.equal(tab.store.readProject(1, 15), null);
+    assert.equal(target.store.readProject(1, 14).videoContents.length, 0);
+    assert.equal(source.store.readProject(1, 14).videoContents[0].primaryProjectId, 14);
 });
 
 test('새 프로젝트 생성과 영상 연결을 놓친 탭도 삭제 알림만으로 대표와 성과를 한 번 복구한다', async t => {
@@ -165,6 +194,130 @@ test('영상 연결과 반대쪽 탭의 연결 해제를 중복 수신해도 공
     for (const tab of [source, target]) check(tab, false);
 });
 
+test('공유 영상 제목 수정 뒤 오래된 해제를 거부하고 최신 버전으로 해제하면 타 탭에서도 접근이 사라진다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    deliver(target);
+    data(await target.youtube.updateVideoContent(1, 11, 101, { title: '변경한 제목', videoType: 'LONG', expectedVersion: 1 }, owner));
+    deliver(source);
+    const unlink = version => source.youtube.disconnectVideoContentProject(1, 11, 101, 15, version, owner);
+    assert.equal((await unlink(1)).errorCode, 'VIDEO_CONTENT_VERSION_CONFLICT');
+    data(await unlink(2));
+    deliver(target);
+    for (const tab of [source, target]) {
+        const video = tab.store.readProject(1, 11).videoContents[0];
+        assert.equal(video.title, '변경한 제목');
+        assert.equal(video.version, 3);
+        assert.deepEqual(tab.store.readProject(1, 15).videoContents, []);
+    }
+});
+
+test('대표를 바꾸고 해당 프로젝트를 삭제하면 양쪽에서 대표 이력이 일치하고 작업 생성을 거부한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    deliver(target);
+    data(await source.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+        newPrimaryProjectId: 15, expectedVersion: 1, changeReasonType: 'MERGED', confirmContentPerformanceMove: true
+    }, owner));
+    deliver(target);
+    assert.equal(target.store.readProject(1, 15).videoContents[0].primaryProjectId, 15);
+    data(await source.projects.deleteWorkspaceProject(1, 15, owner, reassign(101, 11)));
+    deliver(target);
+    for (const tab of [source, target]) {
+        assert.equal(tab.store.readProject(1, 15), null);
+        const video = tab.store.readProject(1, 11).videoContents[0];
+        assert.deepEqual(video.primaryProjectHistory.map(item => item.toProjectId), [11, 15, 11]);
+        assert.equal(video.version, 3);
+        assert.equal((await tab.tasks.createProjectTask(1, 15, {
+            taskTypeId: 1, assigneeProjectMemberId: 1500101, workerAmount: '1000.00'
+        }, owner)).errorCode, 'PROJECT_NOT_FOUND');
+    }
+    assert.deepEqual(target.store.readProject(1, 11).videoContents, source.store.readProject(1, 11).videoContents);
+});
+
+test('서로의 변경을 받기 전에 같은 버전으로 확정한 제목 수정과 해제를 모두 보존한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    deliver(target);
+    const results = await Promise.all([
+        target.youtube.updateVideoContent(1, 11, 101, { title: '동시 편집', videoType: 'LONG', expectedVersion: 1 }, owner),
+        source.youtube.disconnectVideoContentProject(1, 11, 101, 15, 1, owner)
+    ]);
+    results.forEach(data);
+    deliver([source, target]);
+    for (const tab of [source, target]) {
+        const video = tab.store.readProject(1, 11).videoContents[0];
+        assert.equal(video.title, '동시 편집');
+        assert.equal(video.version, 3);
+        assert.deepEqual(video.connectedProjectIds, [11, 12]);
+        assert.deepEqual(tab.store.readProject(1, 15).videoContents, []);
+    }
+});
+
+test('대표 변경을 놓친 탭은 삭제 수신 시 이전 변경을 복구한 뒤 삭제를 한 번만 적용한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    deliver(target);
+    window.BroadcastChannel = globalThis.BroadcastChannel;
+    const close = [source.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {})];
+    try {
+        close.push(target.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {}));
+        data(await source.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+            newPrimaryProjectId: 15, expectedVersion: 1, changeReasonType: 'MERGED', confirmContentPerformanceMove: true
+        }, owner));
+        data(await source.projects.deleteWorkspaceProject(1, 15, owner, reassign(101, 11)));
+        deliver([], change => change.kind === 'DELETED');
+        assert.equal((await target.projects.getWorkspaceProject(1, 15, owner)).errorCode, 'PROJECT_NOT_FOUND');
+        assert.deepEqual(target.store.readProject(1, 11).videoContents, source.store.readProject(1, 11).videoContents);
+        assert.equal(target.store.readDeletedProjectFinance(1).filter(item => item.projectId === 15).length, 1);
+    } finally {
+        for (const unsubscribe of close) unsubscribe();
+    }
+});
+
+test('접근할 수 없는 대표와 그룹을 숨기고 실제 연결 수와 본인이 읽을 수 있는 ID만 반환한다', async t => {
+    const tab = await openTab(t);
+    const viewer = { userId: 24603, userName: '김관리', workspaceRole: 'ADMIN' };
+    data(await tab.workspaces.updateWorkspaceMemberRole(1, 103, 'MEMBER', owner.userId));
+    data(await tab.members.addProjectMembers(1, 15, { workspaceMemberIds: [103], permissionLevel: 'VIEW' }, owner));
+    data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    const read = async who => data(await tab.projects.getWorkspaceProject(1, 15, who)).videoContents[0];
+    const video = await read(viewer);
+    assert.equal(video.primaryProjectId, null);
+    assert.deepEqual(video.connectedProjectIds, [15]);
+    assert.equal(video.connectedProjectCount, 3);
+    assert.deepEqual(video.primaryProjectHistory, []);
+    assert.equal(video.publications.length, 3);
+    const original = await read(owner);
+    assert.equal(original.primaryProjectId, 11);
+    assert.deepEqual(original.connectedProjectIds, [11, 12, 15]);
+    assert.equal(original.primaryProjectHistory[0].toProjectGroupName, '신제품 카메라 협찬');
+    const project = tab.store.readProject(1, 11);
+    tab.store.replaceProject({ ...project, projectGroupId: null, projectGroupName: null });
+    data(await tab.members.addProjectMembers(1, 11, { workspaceMemberIds: [103], permissionLevel: 'VIEW' }, owner));
+    const visible = await read(viewer);
+    assert.deepEqual(visible.connectedProjectIds, [11, 15]);
+    assert.equal(visible.primaryProjectHistory[0].toProjectId, 11);
+    assert.equal(visible.primaryProjectHistory[0].toProjectGroupId, null);
+    assert.equal(visible.primaryProjectHistory[0].toProjectGroupName, null);
+});
+
+test('중복 연결은 현재 버전일 때만 성공하고 오래된 버전이면 충돌한다', async t => {
+    const tab = await openTab(t);
+    const connect = version => tab.youtube.connectVideoContentProject(1, 11, 101, 15, version, owner);
+    data(await connect(0));
+    assert.equal((await connect(0)).errorCode, 'VIDEO_CONTENT_VERSION_CONFLICT');
+    assert.equal(data(await connect(1)).videoContents[0].version, 1);
+});
+
 test('동기화 저장 실패 시 영상 연결과 대표 이전, 삭제 이력이 두 탭 모두에서 그대로 유지된다', async t => {
     const source = await openTab(t);
     const target = await openTab(t);
@@ -183,5 +336,11 @@ test('동기화 저장 실패 시 영상 연결과 대표 이전, 삭제 이력�
     data(await connect());
     deliver(target);
     await verifyFailure(() => source.youtube.disconnectVideoContentProject(1, 11, 101, 15, 1, owner));
+    await verifyFailure(() => source.youtube.updateVideoContent(1, 11, 101, {
+        videoType: 'LONG', title: '저장 실패', expectedVersion: 1
+    }, owner));
+    await verifyFailure(() => source.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+        newPrimaryProjectId: 15, expectedVersion: 1, changeReasonType: 'MERGED', confirmContentPerformanceMove: true
+    }, owner));
     await verifyFailure(() => source.projects.deleteWorkspaceProject(1, 11, owner, reassign(101, 15)));
 });

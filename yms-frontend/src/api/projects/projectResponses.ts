@@ -9,6 +9,7 @@ import type {
     YouTubePublication,
     YouTubePublicationResponse
 } from '../../types/project';
+import { readProjects } from './projectStore';
 
 /** Workspace 역할에 따라 예상 수익을 제외한 성과 응답 복사본을 만듭니다. */
 export function toPerformanceAggregateResponse(
@@ -35,7 +36,7 @@ function toPublicationResponse(
 /** 내부 Project 저장 객체를 변경하지 않고 역할별 상세 응답으로 깊은 복사합니다. */
 export function toProjectDetailResponse(
     project: ProjectDetail,
-    workspaceRole: WorkspaceRole
+    { workspaceRole, workspaceMemberId }: { workspaceRole: WorkspaceRole; workspaceMemberId: number }
 ): ProjectDetailResponse {
     const {
         workerAmount,
@@ -44,8 +45,28 @@ export function toProjectDetailResponse(
         videoContents,
         ...publicProject
     } = project;
+    // 이력에는 현재 소속과 다른 과거 그룹도 있으므로 조회 가능한 프로젝트와 그룹을 따로 판정합니다.
+    const visible = videoContents.length ? readProjects().filter(candidate =>
+        candidate.workspaceId === project.workspaceId && (workspaceRole !== 'MEMBER'
+            || candidate.members.some(item => item.active && item.workspaceMemberId === workspaceMemberId))
+    ) : [];
+    const projectIds = new Set(visible.map(item => item.projectId));
+    const groupIds = new Set(visible.map(item => item.projectGroupId));
     const responseVideoContents = videoContents.map(content => ({
         ...content,
+        primaryProjectId: projectIds.has(content.primaryProjectId) ? content.primaryProjectId : null,
+        connectedProjectIds: content.connectedProjectIds.filter(id => projectIds.has(id)).sort((a, b) => a - b),
+        connectedProjectCount: content.connectedProjectIds.length,
+        primaryProjectHistory: content.primaryProjectHistory
+            .filter(item => workspaceRole !== 'MEMBER' || (projectIds.has(item.toProjectId)
+                && (item.fromProjectId === null || projectIds.has(item.fromProjectId))))
+            .map(item => ({
+                ...item,
+                ...(workspaceRole === 'MEMBER' && !groupIds.has(item.fromProjectGroupId)
+                    ? { fromProjectGroupId: null, fromProjectGroupName: null } : {}),
+                ...(workspaceRole === 'MEMBER' && !groupIds.has(item.toProjectGroupId)
+                    ? { toProjectGroupId: null, toProjectGroupName: null } : {})
+            })),
         publications: content.publications.map(publication => (
             toPublicationResponse(publication, workspaceRole)
         )),

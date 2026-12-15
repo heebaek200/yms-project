@@ -275,7 +275,23 @@ function ProjectsPage() {
             void loadList();
             return;
         }
-        if (changed.projectId !== projectId) return;
+        if (changed.projectId !== projectId) {
+            // 공유 영상의 이력·연결 후보는 현재 프로젝트 밖의 참여 권한에도 의존합니다.
+            const previous = before && resolveProjectAccess(before, context.userId);
+            const next = after && resolveProjectAccess(after, context.userId);
+            if (previous?.canEdit === next?.canEdit) return;
+            latestConnectionRequestIdRef.current += 1;
+            setYoutubeModal(state => {
+                if (state?.kind === 'CONTENT_HISTORY' || state?.kind === 'CONNECTIONS' || state?.kind === 'PRIMARY_FORM') return null;
+                if (state?.kind === 'CONTENT_FORM' || state?.kind === 'PUBLICATION_FORM') {
+                    return { ...state, duplicateLocation: null };
+                }
+                return state;
+            });
+            setDetail(null);
+            void loadDetail();
+            return;
+        }
         const canEdit = after && resolveProjectAccess(after, context.userId)?.canEdit;
         setFeedback(null);
         if (!canEdit) {
@@ -294,6 +310,19 @@ function ProjectsPage() {
             latestConnectionRequestIdRef.current += 1;
             setYoutubeModal(null);
             setYoutubeSubmitting(false);
+        } else {
+            // 편집 권한을 유지해도 연결이 해제된 영상의 게시물이나 이전 대표 이력을 표시하지 않습니다.
+            setYoutubeModal(state => {
+                if (!state) return state;
+                if (state.kind === 'PUBLICATION_HISTORY') {
+                    return after.videoContents.some(video => video.publications.some(item =>
+                        item.publicationId === state.publication.publicationId)) ? state : null;
+                }
+                if (!state.content) return state;
+                const current = after.videoContents.find(video => video.videoContentId === state.content?.videoContentId);
+                if (!current || (state.kind === 'CONTENT_HISTORY' && current.version !== state.content.version)) return null;
+                return state;
+            });
         }
         setDetail(null);
         void loadDetail();
@@ -1156,10 +1185,33 @@ function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRe
                 <header className="project-section__header"><div><h2>콘텐츠와 YouTube 동영상</h2><p>게시 전 콘텐츠와 실제 YouTube 동영상을 한곳에서 관리합니다.</p></div>{canEditContent && <button className="project-button project-button--primary" onClick={onAddVideoContent}>콘텐츠 추가</button>}</header>
                 {detail.archivedAt && <p className="project-content-readonly">보관된 프로젝트에서는 콘텐츠와 동영상을 조회할 수 있습니다. 변경하려면 프로젝트를 복원해 주세요.</p>}
                 {detail.videoContents.length === 0 ? <div className="project-state"><strong>아직 등록된 콘텐츠가 없습니다.</strong><p>{canEditContent ? '콘텐츠를 추가하면서 YouTube 동영상도 함께 연결할 수 있습니다.' : '콘텐츠가 등록되면 이곳에서 확인할 수 있습니다.'}</p></div> : detail.videoContents.map(content => {
+                    const multipleLinks = content.connectedProjectCount > 1;
+                    const canChangePrimary = content.primaryProjectId !== null && content.connectedProjectIds.length > 1;
                     const byChannel = [...content.publications.reduce((map, publication) => map.set(publication.channelId, [...(map.get(publication.channelId) ?? []), publication]), new Map<number, YouTubePublicationResponse[]>()).values()];
                     return (
                         <article id={`video-content-${content.videoContentId}`} className={`project-video-content${highlightedContentId === content.videoContentId ? ' project-video-content--highlighted' : ''}`} key={content.videoContentId}>
-                            <header><div><span>{content.videoType === 'LONG' ? '롱폼' : '쇼츠'}</span><h3>{content.title}</h3><p>성과 집계 프로젝트 #{content.primaryProjectId} · 연결 프로젝트 {content.connectedProjectIds.length}개</p></div><div className="project-video-content__actions">{content.primaryProjectId === detail.projectId && <strong className="project-primary-badge" title="이 콘텐츠의 성과가 현재 프로젝트와 프로젝트 그룹에 집계됩니다.">성과 집계 대상</strong>}{(detail.archivedAt || canEditContent) && <button className="project-button" onClick={() => onManageConnections(content)}>{detail.archivedAt ? '연결 보기' : '연결 관리'}</button>}{canEditContent && <><button className="project-button project-button--primary" onClick={() => onAddPublication(content)}>YouTube 동영상 추가</button><button className="project-button" onClick={() => onEditVideoContent(content)}>수정</button>{content.connectedProjectIds.length > 1 && <button className="project-button" onClick={() => onChangePrimaryProject(content)}>집계 프로젝트 변경</button>}{content.publications.length === 0 && <span className="project-action-tooltip" title={content.connectedProjectIds.length > 1 ? '다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}><button className="project-button project-button--danger" disabled={content.connectedProjectIds.length > 1} aria-label={content.connectedProjectIds.length > 1 ? '콘텐츠 삭제: 다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined} onClick={() => onDeleteVideoContent(content)}>콘텐츠 삭제</button></span>}</>}<button className="project-button" onClick={() => onShowContentHistory(content)}>집계 변경 이력</button></div></header>
+                            <header>
+                                <div>
+                                    <span>{content.videoType === 'LONG' ? '롱폼' : '쇼츠'}</span>
+                                    <h3>{content.title}</h3>
+                                    <p>성과 집계 프로젝트 {content.primaryProjectId === null ? '비공개' : `#${content.primaryProjectId}`} · 연결 프로젝트 {content.connectedProjectCount}개</p>
+                                </div>
+                                <div className="project-video-content__actions">
+                                    {content.primaryProjectId === detail.projectId && <strong className="project-primary-badge" title="이 콘텐츠의 성과가 현재 프로젝트와 프로젝트 그룹에 집계됩니다.">성과 집계 대상</strong>}
+                                    {(detail.archivedAt || canEditContent) && <button className="project-button" onClick={() => onManageConnections(content)}>{detail.archivedAt ? '연결 보기' : '연결 관리'}</button>}
+                                    {canEditContent && <>
+                                        <button className="project-button project-button--primary" onClick={() => onAddPublication(content)}>YouTube 동영상 추가</button>
+                                        <button className="project-button" onClick={() => onEditVideoContent(content)}>수정</button>
+                                        {canChangePrimary && <button className="project-button" onClick={() => onChangePrimaryProject(content)}>집계 프로젝트 변경</button>}
+                                        {content.publications.length === 0 && <span className="project-action-tooltip" title={multipleLinks ? '다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}>
+                                            <button className="project-button project-button--danger" disabled={multipleLinks}
+                                                aria-label={multipleLinks ? '콘텐츠 삭제: 다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}
+                                                onClick={() => onDeleteVideoContent(content)}>콘텐츠 삭제</button>
+                                        </span>}
+                                    </>}
+                                    <button className="project-button" onClick={() => onShowContentHistory(content)}>집계 변경 이력</button>
+                                </div>
+                            </header>
                             <div className="project-performance-grid"><PerformanceSummary title="현재 성과" aggregate={content.currentPerformance} canSeeRevenue={canSeeRevenue} /><PerformanceSummary title="누적 게시 성과" aggregate={content.cumulativePerformance} canSeeRevenue={canSeeRevenue} /></div>
                             {byChannel.length > 0 ? <div className="project-publication-timelines">{byChannel.map(publications => <PublicationTimeline key={publications[0].channelId} content={content} publications={publications} canEdit={canEditContent} canSeeRevenue={canSeeRevenue} onAction={onPublicationAction} onEdit={onEditPublication} onEditRevenue={onEditRevenue} onShowHistory={onShowPublicationHistory} />)}</div> : <p className="project-empty-publication">연결된 YouTube 동영상이 없습니다.</p>}
                         </article>
