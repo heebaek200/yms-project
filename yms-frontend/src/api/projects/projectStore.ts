@@ -258,21 +258,50 @@ export function readProjectOwnerHistories(projectId: number, projectMemberId: nu
         .map(history => ({ ...history }));
 }
 
-export type MockOwnerTransfer = {
-    kind: 'TRANSFERRED';
+// 새 프로젝트의 숫자 ID는 탭별로 다를 수 있으므로 생성 시 발급한 식별자로 연결합니다.
+const creationIds = new Map<number, string>();
+
+export type MockProjectCreation = Pick<ProjectDetail,
+    'title' | 'content' | 'channelId' | 'channelName' | 'projectGroupId' | 'projectGroupName'
+    | 'videoType' | 'status' | 'dueDate' | 'plannedUploadDate'
+> & { creationId: string; createdAt: string };
+
+/** 생성 이후 열린 탭에서 소유권 이전이 첫 알림이면 프로젝트 기본 정보도 함께 복원합니다. */
+export function readProjectCreation(project: ProjectDetail): MockProjectCreation | undefined {
+    const creationId = creationIds.get(project.projectId);
+    if (!creationId) return undefined;
+    const { title, content, channelId, channelName, projectGroupId, projectGroupName, videoType, status, dueDate, plannedUploadDate } = project;
+    return {
+        creationId, createdAt: project.statusHistory[0]?.changedAt ?? project.updatedAt,
+        title, content, channelId, channelName, projectGroupId, projectGroupName, videoType, status, dueDate, plannedUploadDate
+    };
+}
+
+type ProjectIdentity = {
     projectId: number;
     createdAt: string;
+    creationId?: string;
+};
+
+/** 초기 데이터는 공통 번호와 생성 시각으로, 추가된 프로젝트는 생성 식별자로 구분합니다. */
+function projectIdentity(project: ProjectDetail): ProjectIdentity {
+    return {
+        projectId: project.projectId, createdAt: project.statusHistory[0]?.changedAt ?? project.updatedAt,
+        creationId: creationIds.get(project.projectId)
+    };
+}
+
+export type MockOwnerTransfer = ProjectIdentity & {
+    kind: 'TRANSFERRED';
     ownerUserId: number;
     joinedAt: string;
     transfers: Pick<StoredProjectOwnerHistory, 'fromProjectMemberId' | 'toProjectMemberId' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
     participation: Pick<StoredProjectMemberHistory, 'eventType' | 'fromPermission' | 'toPermission' | 'changeSource' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
 };
 
-type MockOwnedProjectDeletion = {
+export type MockOwnedProjectDeletion = ProjectIdentity & {
     kind: 'DELETED';
-    projectId: number;
-    createdAt: string;
-    formerProjectMemberId: number;
+    formerWorkspaceMemberId: number;
     ownerAtDeletion: number;
 };
 
@@ -297,7 +326,7 @@ export function projectOwnerTransferChange(
         .map(({ eventType, fromPermission, toPermission, changeSource, changedByWorkspaceMemberId, changedAt }) =>
             ({ eventType, fromPermission, toPermission, changeSource, changedByWorkspaceMemberId, changedAt }));
     return {
-        kind: 'TRANSFERRED', projectId: project.projectId, createdAt: project.statusHistory[0]?.changedAt ?? project.updatedAt,
+        kind: 'TRANSFERRED', ...projectIdentity(project),
         ownerUserId: owner.userId, joinedAt: meta.joinedAt, transfers, participation
     };
 }
@@ -381,15 +410,16 @@ export function syncDepartureProjectChanges(
 ) {
     for (const change of changes) {
         if (!isTransferTime(change?.createdAt)) continue;
-        const project = readProject(workspaceId, change.projectId);
-        // 탭별로 새로 만든 프로젝트는 같은 숫자 ID를 발급받을 수 있습니다.
-        if (!project || (project.statusHistory[0]?.changedAt ?? project.updatedAt) !== change.createdAt) continue;
+        const project = projects.find(item => item.workspaceId === workspaceId
+            && (change.creationId ? creationIds.get(item.projectId) === change.creationId
+                : !creationIds.has(item.projectId) && item.projectId === change.projectId));
+        if (!project || projectIdentity(project).createdAt !== change.createdAt) continue;
         if (change.kind === 'DELETED') {
-            if (change.formerProjectMemberId !== getProjectMemberId(project.projectId, formerId)) continue;
+            if (change.formerWorkspaceMemberId !== formerId) continue;
             // 소유권 이전 신호가 먼저 도착했더라도 삭제 당시 소유자와 이전 이력이 일치하면 삭제합니다.
             if (project.ownerWorkspaceMemberId === formerId
                 || (project.ownerWorkspaceMemberId === change.ownerAtDeletion
-                    && hasTransferredProject(project.projectId, change.formerProjectMemberId))) {
+                    && hasTransferredProject(project.projectId, getProjectMemberId(project.projectId, formerId)))) {
                 removeProject(project.projectId);
             }
             continue;
@@ -401,24 +431,26 @@ export function syncDepartureProjectChanges(
 
         const { projectId } = project;
         const pending: Omit<StoredProjectOwnerHistory, 'historyId'>[] = [];
-        let previousId = getProjectMemberId(projectId, formerId);
-        // 처리 이후 관리자의 역할은 바뀔 수 있으므로 과거 이력은 ID와 이전 순서로 확인합니다.
+        let previousMemberId = formerId;
+        // 송신 탭의 참여 번호로 순서를 검증하고, 이력은 수신 탭의 프로젝트 번호로 기록합니다.
         for (const step of change.transfers) {
             const actor = members.find(member => member.workspaceMemberId === step?.changedByWorkspaceMemberId);
-            if (!actor || !isTransferTime(step.changedAt) || step.fromProjectMemberId !== previousId
-                || previousId === step.toProjectMemberId
-                || !members.some(member => getProjectMemberId(projectId, member.workspaceMemberId) === step.toProjectMemberId)) break;
+            const next = members.find(member => getProjectMemberId(change.projectId, member.workspaceMemberId) === step?.toProjectMemberId);
+            if (!actor || !next || !isTransferTime(step.changedAt)
+                || step.fromProjectMemberId !== getProjectMemberId(change.projectId, previousMemberId)
+                || previousMemberId === next.workspaceMemberId) break;
             pending.push({
-                projectId, fromProjectMemberId: previousId, toProjectMemberId: step.toProjectMemberId,
+                projectId, fromProjectMemberId: getProjectMemberId(projectId, previousMemberId),
+                toProjectMemberId: getProjectMemberId(projectId, next.workspaceMemberId),
                 changedByWorkspaceMemberId: actor.workspaceMemberId, changedByName: actor.name, changedAt: step.changedAt
             });
-            previousId = step.toProjectMemberId;
+            previousMemberId = next.workspaceMemberId;
         }
         const last = pending.at(-1);
         if (!last || pending.length !== change.transfers.length
             || last.toProjectMemberId !== getProjectMemberId(projectId, owner.workspaceMemberId)) continue;
 
-        if (!syncOwnerParticipation(change, owner, members)) continue;
+        if (!syncOwnerParticipation({ ...change, projectId }, owner, members)) continue;
         pending.forEach(appendProjectOwnerHistory);
         const { workspaceMemberId, userId, name } = owner;
         replaceProject({
@@ -471,14 +503,35 @@ export function readProject(workspaceId: number, projectId: number): ProjectDeta
     return project ? cloneProject(project) : null;
 }
 
-/** 검증된 프로젝트에 ID를 발급해 저장합니다. */
-export function insertProject(project: Omit<ProjectDetail, 'projectId'>): ProjectDetail {
-    const created = { ...project, projectId: nextProjectId };
-    nextProjectId += 1;
+/** 두 탭에서 같은 생성 요청을 반영하되 참여·금액·감사 정보는 각 저장소에서 초기화합니다. */
+export function insertProject(
+    workspaceId: number, project: MockProjectCreation, owner: Pick<WorkspaceMember, 'workspaceMemberId' | 'userId' | 'name'>,
+    recovered?: { archivedAt: string | null }
+): ProjectDetail {
+    const { name, workspaceMemberId, userId } = owner;
+    const created: ProjectDetail = {
+        projectId: nextProjectId++, workspaceId, title: project.title, content: project.content,
+        channelId: project.channelId, channelName: project.channelName, projectGroupId: project.projectGroupId,
+        projectGroupName: project.projectGroupName, videoType: project.videoType, status: project.status,
+        ownerWorkspaceMemberId: workspaceMemberId, ownerName: name, dueDate: project.dueDate,
+        plannedUploadDate: project.plannedUploadDate, archivedAt: recovered?.archivedAt ?? null, updatedAt: project.createdAt,
+        taskCount: 0, completedTaskCount: 0, isParticipant: true,
+        workerAmount: '0.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00',
+        members: [{ workspaceMemberId, userId, name, permission: 'EDIT', active: true, isOwner: true }],
+        statusHistory: [{ status: project.status, changedAt: project.createdAt, changedByName: name }], videoContents: []
+    };
+    creationIds.set(created.projectId, project.creationId);
     projects = [...projects, cloneProject(created)];
-    initializeCreatedProjectMemberRecords(created);
+    // 나중에 열린 탭에서는 직전 소유자의 과거 참여 시점과 처리자를 추측하지 않습니다.
+    if (recovered) initializeExistingProjectMemberRecords(created);
+    else initializeCreatedProjectMemberRecords(created);
     notifyProjectChange(null, created);
     return cloneProject(created);
+}
+
+/** 삭제 이력까지 식별자를 유지해 지연·중복 수신으로 삭제된 프로젝트를 되살리지 않습니다. */
+export function hasProjectCreation(creationId: string) {
+    return Array.from(creationIds.values()).includes(creationId);
 }
 
 /** 프로젝트의 최신 전체 상태를 교체합니다. */
@@ -545,6 +598,13 @@ export function readWorkspaceVideoContents(workspaceId: number) {
     return [...contents.values()].map(cloneVideoContent);
 }
 
+/** 즉시 삭제 알림과 이후 이탈 알림에서 같은 프로젝트와 삭제 시점 소유자를 확인합니다. */
+export function projectDeletionChange(
+    project: ProjectDetail, formerWorkspaceMemberId = project.ownerWorkspaceMemberId
+): MockOwnedProjectDeletion {
+    return { kind: 'DELETED', ...projectIdentity(project), formerWorkspaceMemberId, ownerAtDeletion: project.ownerWorkspaceMemberId };
+}
+
 /** 논리 삭제된 프로젝트를 일반 조회 경계 밖으로 이동하고 삭제 시점 Channel 표시명을 보존합니다. */
 export function removeProject(
     projectId: number,
@@ -558,10 +618,7 @@ export function removeProject(
             if (!member.isOwner && !hasTransferredProject(projectId, formerProjectMemberId)) continue;
             deletedOwnerships.push({
                 workspaceId: target.workspaceId, userId: member.userId,
-                change: {
-                    kind: 'DELETED', projectId, createdAt: target.statusHistory[0]?.changedAt ?? target.updatedAt,
-                    formerProjectMemberId, ownerAtDeletion: target.ownerWorkspaceMemberId
-                }
+                change: projectDeletionChange(target, member.workspaceMemberId)
             });
         }
         // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.

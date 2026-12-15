@@ -3,6 +3,8 @@ import { useParams } from 'react-router';
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
+import { resolveProjectAccess } from '../api/projects/projectAccess';
+import { readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import {
     addProjectMembers,
     getProjectMemberCandidates,
@@ -92,7 +94,7 @@ function ProjectMembersPage() {
         if (requestId !== latestMemberRequestIdRef.current || activeViewContextRef.current !== requestContextKey) return false;
         setData(response.success ? response.data : null);
         setReadError(response.success ? null : response);
-        if (showLoading) setLoading(false);
+        setLoading(false);
         return response.success;
     }, [currentWorkspace, context, projectId]);
 
@@ -120,9 +122,19 @@ function ProjectMembersPage() {
 
     useEffect(resetView, [resetView, viewContextKey]);
     useWorkspaceAdminLoss(() => {
-        // 프로젝트 소유자는 제작팀 역할이 바뀌어도 참여자를 관리할 수 있습니다.
-        if (!data?.activeMembers.some(member => member.isOwner && member.userId === user?.userId)) resetView();
+        // 소유권 이전과 강등이 연이어 오면 직전 목록이 아직 이전 소유자를 가리킬 수 있습니다.
+        const project = currentWorkspace && readProject(currentWorkspace.workspaceId, projectId);
+        if (!project || !user || !resolveProjectAccess(project, user.userId)?.canManageProject) resetView();
     });
+
+    // 소유권만 바뀌면 제작팀 문맥은 그대로입니다. 관리 권한을 잃은 즉시 후보·이력과 대기 중인 조회를 폐기합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after) => {
+        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId
+            || before.ownerWorkspaceMemberId === after?.ownerWorkspaceMemberId) return;
+        const canManage = after && user && resolveProjectAccess(after, user.userId)?.canManageProject;
+        if (!canManage) resetView();
+        void refresh(!canManage);
+    }), [currentWorkspace?.workspaceId, projectId, user, refresh, resetView]);
 
     /** 현재 문맥의 참여 후보를 다시 읽고 필요하면 여전히 유효한 선택만 보존합니다. */
     async function loadCandidates(candidateId?: number, preserveSelection = false) {
@@ -326,7 +338,7 @@ function ProjectMembersPage() {
                 </section>
             )}
 
-            {addOpen && <ModalDialog closeDisabled={submitting} titleId="project-member-add-title" title="프로젝트 참여자 추가" description="제작팀 멤버를 선택하고 모두에게 적용할 프로젝트 권한을 정합니다." onRequestClose={() => !submitting && setAddOpen(false)}>
+            {data.canManage && addOpen && <ModalDialog closeDisabled={submitting} titleId="project-member-add-title" title="프로젝트 참여자 추가" description="제작팀 멤버를 선택하고 모두에게 적용할 프로젝트 권한을 정합니다." onRequestClose={() => !submitting && setAddOpen(false)}>
                 {modalError}
                 <div className="project-member-modal">
                     <fieldset className="project-member-permission"><legend>공통 권한 (필수)</legend><label><input required type="radio" name="new-member-permission" checked={permission === 'EDIT'} onChange={() => setPermission('EDIT')} /> 편집</label><label><input required type="radio" name="new-member-permission" checked={permission === 'VIEW'} onChange={() => setPermission('VIEW')} /> 보기</label></fieldset>
@@ -336,12 +348,12 @@ function ProjectMembersPage() {
                 </div>
             </ModalDialog>}
 
-            {confirmAction && <ModalDialog closeDisabled={submitting} titleId="project-member-confirm-title" title={confirmAction.kind === 'DOWNGRADE' ? '보기 권한으로 변경' : '프로젝트 참여 종료'} description="담당 작업과 프로젝트 접근에 미치는 영향을 확인해 주세요." onRequestClose={() => !submitting && setConfirmAction(null)}>
+            {data.canManage && confirmAction && <ModalDialog closeDisabled={submitting} titleId="project-member-confirm-title" title={confirmAction.kind === 'DOWNGRADE' ? '보기 권한으로 변경' : '프로젝트 참여 종료'} description="담당 작업과 프로젝트 접근에 미치는 영향을 확인해 주세요." onRequestClose={() => !submitting && setConfirmAction(null)}>
                 {modalError}
                 <div className="project-member-modal"><div className="project-member-impact"><strong>{confirmAction.member.name}</strong><p>{confirmAction.kind === 'DOWNGRADE' ? '프로젝트 내용을 더 이상 수정할 수 없습니다.' : '프로젝트 접근이 종료되지만 과거 작업과 참여 이력은 보존됩니다.'}</p>{confirmAction.kind === 'REMOVE' && confirmAction.member.userId === user?.userId && <div className="project-member-impact__warning"><p>해당 프로젝트의 채팅 참여가 종료됩니다.</p><p>제작팀 소유자·관리자 권한은 유지됩니다.</p></div>}{confirmAction.member.incompleteTaskCount > 0 && <p className="project-member-impact__warning">미완료 작업 {confirmAction.member.incompleteTaskCount}건에 담당자 재지정 필요 표시가 생깁니다.</p>}</div><div className="project-member-modal__actions"><button className="project-button" disabled={submitting} onClick={() => setConfirmAction(null)}>취소</button><button className="project-button project-button--danger" disabled={submitting} onClick={() => void (confirmAction.kind === 'DOWNGRADE' ? changePermission(confirmAction.member, 'VIEW') : remove(confirmAction.member))}>확인하고 변경</button></div></div>
             </ModalDialog>}
 
-            {transfer && <ModalDialog closeDisabled={submitting} titleId="project-owner-transfer-title" title="프로젝트 소유권 이전" description={currentWorkspace?.myRole === 'MEMBER' ? '이전 후 다시 변경하려면 새 소유자 또는 제작팀 관리자의 협조가 필요합니다.' : '이전 후에도 제작팀 관리 권한으로 소유권을 다시 변경할 수 있습니다.'} onRequestClose={closeTransfer}>
+            {data.canManage && transfer && <ModalDialog closeDisabled={submitting} titleId="project-owner-transfer-title" title="프로젝트 소유권 이전" description={currentWorkspace?.myRole === 'MEMBER' ? '이전 후 다시 변경하려면 새 소유자 또는 제작팀 관리자의 협조가 필요합니다.' : '이전 후에도 제작팀 관리 권한으로 소유권을 다시 변경할 수 있습니다.'} onRequestClose={closeTransfer}>
                 {modalError}
                 <div className="project-member-modal project-owner-transfer">
                     <strong>{transfer.member.name} 님에게 소유권을 이전합니다.</strong>
@@ -370,7 +382,7 @@ function ProjectMembersPage() {
                 </div>
             </ModalDialog>}
 
-            {historyMember && <ModalDialog titleId="project-member-history-title" title={`${historyMember.name} 님의 참여 이력`} description="최초 기준선 이후의 권한, 참여 상태와 소유권 변경 기록입니다." onRequestClose={() => setHistoryMember(null)}>
+            {data.canManage && historyMember && <ModalDialog titleId="project-member-history-title" title={`${historyMember.name} 님의 참여 이력`} description="최초 기준선 이후의 권한, 참여 상태와 소유권 변경 기록입니다." onRequestClose={() => setHistoryMember(null)}>
                 {modalError ?? <ol className="project-member-history">{histories.length === 0 ? <li>표시할 변경 이력이 없습니다.</li> : histories.map(history => <li key={history.historyId}><strong>{history.label}</strong><span>{history.fromPermission && history.toPermission && history.fromPermission !== history.toPermission ? `${history.fromPermission} → ${history.toPermission} · ` : ''}{history.changeSource === 'WORKSPACE_MEMBERSHIP' ? '제작팀 멤버십 · ' : ''}{formatDate(history.changedAt)} · {history.changedByName}</span></li>)}</ol>}
             </ModalDialog>}
             </ProjectDetailHeader>

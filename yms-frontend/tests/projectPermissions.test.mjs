@@ -270,17 +270,20 @@ function membershipSignals(t, receiver, userId) {
     const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
     Object.defineProperty(globalThis, 'window', { configurable: true, value: target });
     const removed = [];
-    const unsubscribe = receiver.workspaces.subscribeMockWorkspaceMembershipChanges(userId, id => removed.push(id));
     t.after(() => {
-        unsubscribe();
         if (previous) Object.defineProperty(globalThis, 'window', previous);
         else Reflect.deleteProperty(globalThis, 'window');
     });
-    const deliverTwice = () => {
+    const deliverTwice = (destination = receiver) => {
         const pending = signals.splice(0);
         assert.ok(pending.some(event => event.newValue));
-        for (const signal of [...pending, ...pending]) {
-            target.dispatchEvent(Object.assign(new Event('storage'), signal));
+        const unsubscribe = destination.workspaces.subscribeMockWorkspaceMembershipChanges(userId, id => removed.push(id));
+        try {
+            for (const signal of [...pending, ...pending]) {
+                target.dispatchEvent(Object.assign(new Event('storage'), signal));
+            }
+        } finally {
+            unsubscribe();
         }
         assert.deepEqual(signals, []);
     };
@@ -332,6 +335,117 @@ test('다른 탭에서 먼저 소유권을 이전한 경우 이전 소유자가 
     assert.equal(history.filter(item => item.eventType === 'OWNER_ASSIGNED').length, 1);
     assert.deepEqual(removed, []);
     assert.deepEqual(signals, []);
+});
+
+for (const { label, existing, collision, lateJoin } of [
+    { label: '신규' },
+    { label: '다른 탭을 열기 전 생성한', lateJoin: true },
+    { label: '같은 번호의 서로 다른 신규', collision: true },
+    { label: '기존', existing: true }
+]) {
+    test(`${label} 프로젝트의 소유권 이전과 삭제가 탈퇴 전에도 다른 탭의 제외 판단에 반영된다`, async t => {
+        const { source, target } = await openWorkspaceTabs(t);
+        const request = { title: '송신 탭 프로젝트', channelId: 1, videoType: 'LONG', status: 'EDITING' };
+        // 두 탭이 독립적으로 같은 번호를 먼저 발급한 경우 수신 탭의 원본이 교체되거나 삭제되면 안 됩니다.
+        const local = collision
+            ? data(await target.projects.createWorkspaceProject(1, { ...request, title: '수신 탭 프로젝트' }, member))
+            : null;
+        const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+        const project = existing
+            ? data(await source.projects.getWorkspaceProject(1, 15, owner))
+            : data(await source.projects.createWorkspaceProject(1, request, owner));
+        const { projectId, title } = project;
+        if (local) assert.equal(projectId, local.projectId);
+        if (lateJoin) {
+            // 생성 당시 열려 있지 않은 탭은 소유권 이전부터 수신합니다.
+            signals.length = 0;
+        } else if (!existing) {
+            deliverTwice();
+            assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).ownedProjectCount, 3);
+        }
+
+        data(await source.members.addProjectMembers(1, projectId, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+        data(await source.members.transferProjectOwnership(1, projectId, projectStore.getProjectMemberId(projectId, 103), owner));
+        deliverTwice();
+        const ownedCount = () => target.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId).ownedProjectCount;
+        const impact = async () => data(await target.workspaces.getWorkspaceMemberDepartureImpact(1, 103, owner.userId));
+        const remove = () => target.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+        assert.equal(ownedCount(), 1);
+        assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).ownedProjectCount, existing ? 1 : 2);
+        const { ownedProjects } = await impact();
+        assert.deepEqual(ownedProjects.map(item => item.title), [title]);
+        assert.equal((await remove()).errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+        assert.equal((await target.workspaces.leaveWorkspace(1, admin.userId)).errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+
+        if (local) {
+            // 수신 탭의 다른 번호로 역방향 이전과 삭제를 요청해도 송신 탭에서는 원본에 반영해야 합니다.
+            const receivedId = ownedProjects[0].projectId;
+            assert.notEqual(receivedId, local.projectId);
+            const received = data(await target.projects.getWorkspaceProject(1, receivedId, owner));
+            assert.equal(received.ownerWorkspaceMemberId, 103);
+            const formerId = projectStore.getProjectMemberId(receivedId, 101);
+            data(await target.members.transferProjectOwnership(1, receivedId, formerId, owner));
+            deliverTwice(source);
+            assert.equal(data(await source.projects.getWorkspaceProject(1, projectId, owner)).ownerWorkspaceMemberId, 101);
+            data(await target.projects.deleteWorkspaceProject(1, receivedId, owner));
+            deliverTwice(source);
+            denied(await source.projects.getWorkspaceProject(1, projectId, owner));
+        } else {
+            data(await source.projects.deleteWorkspaceProject(1, projectId, owner));
+            deliverTwice();
+        }
+        assert.equal(ownedCount(), 0);
+        assert.deepEqual((await impact()).ownedProjects, []);
+        assert.equal(data(await remove()).status, 'REMOVED');
+        if (local) assert.deepEqual(data(await target.projects.getWorkspaceProject(1, local.projectId, member)), local);
+    });
+}
+
+test('두 탭에서 프로젝트 생성이 제외보다 먼저 잠금을 얻으면 새 프로젝트 소유자의 제외를 거부한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { deliverTwice, signals } = membershipSignals(t, target, owner.userId);
+    window.navigator = globalThis.navigator;
+    const creation = source.projects.createWorkspaceProject(1, {
+        title: '제외 직전 생성', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, admin);
+    const removal = target.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    data(await creation);
+    deliverTwice();
+    assert.equal((await removal).errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+    assert.deepEqual(signals, []);
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId).ownedProjectCount, 1);
+});
+
+test('두 탭에서 멤버 제외가 프로젝트 생성보다 먼저 잠금을 얻으면 생성 요청을 거부한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { deliverTwice, signals } = membershipSignals(t, target, owner.userId);
+    window.navigator = globalThis.navigator;
+    const removal = source.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    const creation = target.projects.createWorkspaceProject(1, {
+        title: '제외 중 생성', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, admin);
+    data(await removal);
+    deliverTwice();
+    assert.equal((await creation).errorCode, 'FORBIDDEN_WORKSPACE_ACCESS');
+    assert.deepEqual(signals, []);
+    assert.equal(data(await target.projects.getWorkspaceProjects(1, { keyword: '제외 중 생성' }, owner)).totalCount, 0);
+});
+
+test('생성·삭제 신호를 저장하지 못하면 원래 프로젝트 목록과 소유 건수를 유지한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals } = membershipSignals(t, target, owner.userId);
+    const list = async () => data(await source.projects.getWorkspaceProjects(1, {}, owner));
+    const before = await list();
+    t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    const creation = await source.projects.createWorkspaceProject(1, {
+        title: '생성 실패 확인', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, owner);
+    assert.equal(creation.errorCode, 'INTERNAL_SERVER_ERROR');
+    const deletion = await source.projects.deleteWorkspaceProject(1, 15, owner);
+    assert.equal(deletion.errorCode, 'INTERNAL_SERVER_ERROR');
+    assert.deepEqual(signals, []);
+    assert.deepEqual(await list(), before);
+    assert.equal(source.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).ownedProjectCount, 2);
 });
 
 test('두 탭에서 제외와 이전을 동시에 요청하면 먼저 잠금을 획득한 제외만 적용된다', async t => {

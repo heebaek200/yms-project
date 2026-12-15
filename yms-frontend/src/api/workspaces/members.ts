@@ -11,11 +11,15 @@ import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     countOwnedProjects,
     deactivateProjectMemberships,
+    hasProjectCreation,
     hasValidTransferredOwners,
+    insertProject,
     readDepartureProjectChanges,
     readWorkspaceDepartureProjectImpact,
     syncDepartureProjectChanges,
     type MockDepartureProjectChange,
+    type MockOwnedProjectDeletion,
+    type MockProjectCreation,
     type MockOwnerTransfer
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
@@ -392,8 +396,23 @@ type MembershipChange = {
     joinedAt: string;
 } & (
     | { kind: 'REMOVED'; leftAt: string; projectChanges: MockDepartureProjectChange[] }
-    | { kind: 'TRANSFERRED'; transfer: MockOwnerTransfer }
+    | { kind: 'CREATED'; project: MockProjectCreation }
+    | { kind: 'DELETED'; deletion: MockOwnedProjectDeletion }
+    | { kind: 'TRANSFERRED'; transfer: MockOwnerTransfer; project?: MockProjectCreation; archivedAt: string | null }
 );
+
+/** 브라우저에서 받은 기본 정보는 프로젝트 목록·참여자 화면이 사용할 수 있는 형식으로만 허용합니다. */
+function validProjectSnapshot(project: MockProjectCreation) {
+    return project && typeof project.creationId === 'string' && project.creationId.length > 0
+        && typeof project.createdAt === 'string' && Number.isFinite(Date.parse(project.createdAt))
+        && typeof project.title === 'string' && project.title.trim().length > 0 && project.title.length <= 150
+        && Number.isSafeInteger(project.channelId) && project.channelId > 0 && typeof project.channelName === 'string'
+        && (project.projectGroupId === null || (Number.isSafeInteger(project.projectGroupId) && project.projectGroupId > 0))
+        && [project.content, project.projectGroupName, project.dueDate, project.plannedUploadDate]
+            .every(value => value === null || typeof value === 'string')
+        && ['LONG', 'SHORTS'].includes(project.videoType)
+        && ['PLANNING', 'EDITING', 'REVIEW', 'UPLOADED', 'CANCELLED'].includes(project.status);
+}
 
 /** 다른 탭에 확정할 변경을 먼저 알립니다. 저장에 실패하면 송신 탭도 변경을 확정하지 않습니다. */
 export function publishMockWorkspaceMembershipChange(change: MembershipChange): ApiFailureResponse | null {
@@ -407,7 +426,7 @@ export function publishMockWorkspaceMembershipChange(change: MembershipChange): 
     }
 }
 
-/** 같은 제작팀의 다른 탭에서 확정된 제외와 소유권 이전을 재전송 없이 반영합니다. */
+/** 다른 탭에서 확정된 멤버 제외와 프로젝트 소유 건수 변경을 재전송 없이 반영합니다. */
 export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemoved: (workspaceId: number) => void) {
     const receive = (event: StorageEvent) => {
         if (event.key !== MEMBERSHIP_CHANGE_KEY || !event.newValue) return;
@@ -427,6 +446,22 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
         // 같은 번호의 신규 멤버와 재가입 전 멤버에게 보낸 알림을 각각 구분합니다.
         if (!actor || !target || target.status !== 'ACTIVE' || target.joinedAt !== change.joinedAt) return;
         const activeSince = reactivatedAt.get(target) ?? 0;
+        if (change.kind === 'CREATED') {
+            const project = change.project;
+            if (actor !== target || !validProjectSnapshot(project) || hasProjectCreation(project.creationId)
+                || Date.parse(project.createdAt) <= activeSince
+                || (project.projectGroupId !== null && actor.workspaceRole === 'MEMBER')
+                || !['LONG', 'SHORTS'].includes(project.videoType) || !['PLANNING', 'EDITING'].includes(project.status)) return;
+            insertProject(workspaceId, project, target);
+            return;
+        }
+        if (change.kind === 'DELETED') {
+            const deletion = change.deletion;
+            if (deletion?.kind !== 'DELETED' || deletion.ownerAtDeletion !== workspaceMemberId
+                || (actor !== target && actor.workspaceRole === 'MEMBER')) return;
+            syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), [deletion]);
+            return;
+        }
         if (change.kind === 'TRANSFERRED') {
             const transfer = change.transfer;
             if (transfer?.kind !== 'TRANSFERRED' || !Array.isArray(transfer.transfers) || transfer.transfers.length !== 1
@@ -435,6 +470,12 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
                 || (actor !== target && actor.workspaceRole === 'MEMBER')) return;
             const owner = members.find(item => item.userId === transfer.ownerUserId && item.status === 'ACTIVE');
             if (!owner || Date.parse(transfer.transfers[0].changedAt) <= (reactivatedAt.get(owner) ?? 0)) return;
+            if (transfer.creationId && !hasProjectCreation(transfer.creationId)) {
+                const { project, archivedAt } = change;
+                if (!project || !validProjectSnapshot(project) || project.creationId !== transfer.creationId
+                    || project.createdAt !== transfer.createdAt || (archivedAt !== null && !Number.isFinite(Date.parse(archivedAt)))) return;
+                insertProject(workspaceId, project, target, { archivedAt });
+            }
             syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), [transfer]);
             return;
         }

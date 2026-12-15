@@ -20,6 +20,7 @@ import {
     appendProjectOwnerHistory,
     getProjectMemberId,
     projectOwnerTransferChange,
+    readProjectCreation,
     readProject,
     readProjectMemberHistories,
     readProjectMemberMeta,
@@ -329,7 +330,8 @@ export async function transferProjectOwnership(
         if (!former || !transfer) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
         const failure = publishMockWorkspaceMembershipChange({
             kind: 'TRANSFERRED', workspaceId, actorUserId: context.userId, workspaceMemberId: former.workspaceMemberId,
-            userId: former.userId, joinedAt: former.joinedAt, transfer
+            userId: former.userId, joinedAt: former.joinedAt, transfer,
+            project: readProjectCreation(project), archivedAt: project.archivedAt
         });
         if (failure) return failure;
         appendProjectOwnerHistory(history);

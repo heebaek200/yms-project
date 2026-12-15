@@ -206,6 +206,11 @@ function ProjectTasksPage() {
 
     /** 모달을 닫고 이전 작업의 입력·비교 기준과 확인 단계를 함께 초기화합니다. */
     const resetTaskDialog = useCallback(() => {
+        // 삭제·복원이 끝나고 목록 갱신을 기다리던 경우에만 포커스 복귀와 버튼 잠금을 함께 해제합니다.
+        if (removedRow.current) {
+            removedRow.current = null;
+            setSubmitting(false);
+        }
         setDialog(null);
         initialFormRef.current = null;
         setDueDateConfirmationOpen(false);
@@ -221,7 +226,6 @@ function ProjectTasksPage() {
     useWorkspaceAdminLoss(() => {
         if (canManageTasks) return;
         latestTaskRequestIdRef.current += 1;
-        removedRow.current = null;
         setTaskList(null);
         setFeedback(null);
         setLoading(true);
@@ -234,10 +238,6 @@ function ProjectTasksPage() {
         const sameProject = previousScope.current === projectScope;
         previousScope.current = projectScope;
         if (sameProject && navigationType === 'REPLACE') return;
-        if (removedRow.current) {
-            removedRow.current = null;
-            setSubmitting(false);
-        }
         resetTaskDialog();
     }, [location.key, navigationType, projectScope, resetTaskDialog]);
 
