@@ -184,15 +184,18 @@ function ProjectTasksPage() {
     const projectScope = `${user?.userId}:${currentWorkspace?.workspaceId}:${projectId}`;
     const previousScope = useRef(projectScope);
 
-    // 한 Dialog 안에서 폼과 확인 단계만 교체되므로 교체된 버튼에 직접 포커스를 연결합니다.
+    // 저장 실패로 입력이 다시 활성화되거나 마감일 확인에서 돌아오면 첫 오류부터 수정하게 합니다.
     useLayoutEffect(() => {
+        if (savingForm) return;
         if (dueDateConfirmationOpen) {
             dueDateBackRef.current?.focus();
             return;
         }
-        const field = taskFormRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], button[type="submit"]');
-        field?.focus();
-    }, [dueDateConfirmationOpen]);
+        const target = taskFormRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-form-error], button[type="submit"]');
+        target?.focus();
+        // 좁은 모달에서는 입력 아래의 오류 문구까지 함께 보이도록 라벨 전체를 맞춥니다.
+        target?.closest('label')?.scrollIntoView({ block: 'nearest' });
+    }, [dueDateConfirmationOpen, savingForm]);
 
     /** 입력과 마감일 확인 단계는 같은 폼을 공유합니다. */
     function setForm(value: TaskForm) {
@@ -680,7 +683,7 @@ function ProjectTasksPage() {
                     <button type="button" className="primary-button" disabled={submitting} onClick={() => void persistForm()}>그래도 저장</button>
                 </div>
             </div> : <form ref={taskFormRef} className="project-task-form" noValidate onSubmit={event => void submitForm(event)}>
-                {fieldErrors.form && <div className="project-task-form__wide"><FeedbackMessage type="error" message={fieldErrors.form} /></div>}
+                {fieldErrors.form && <div className="project-task-form__wide" data-form-error tabIndex={-1}><FeedbackMessage type="error" message={fieldErrors.form} /></div>}
                 <label>
                     작업 종류 (필수)
                     <select required disabled={submitting} aria-invalid={Boolean(fieldErrors.taskTypeId)} aria-describedby={fieldErrors.taskTypeId ? 'task-type-error' : undefined} data-autofocus value={form.taskTypeId} onChange={event => setForm({ ...form, taskTypeId: Number(event.target.value) })}>{taskTypes.filter(type => type.active || type.taskTypeId === form.taskTypeId).map(type => <option key={type.taskTypeId} value={type.taskTypeId}>{type.name}</option>)}</select>

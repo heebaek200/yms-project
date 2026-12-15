@@ -84,6 +84,9 @@
 
 .settlement-detail h2 { scroll-margin-top: 8rem; }
 
+/* 목록 갱신 후 화면 가장자리에서도 버튼과 링크의 포커스 테두리가 보이도록 합니다. */
+.settlement-detail :is(button, a) { scroll-margin-block: var(--field-gap); }
+
 .settlement-detail .project-group-section__header p { margin: 0; }
 
 .settlement-inline-actions {

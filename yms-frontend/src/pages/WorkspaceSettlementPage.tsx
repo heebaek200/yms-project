@@ -156,13 +156,16 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
         if (actionMessage) actionError.current?.focus();
     }, [actionMessage]);
 
-    // 목록 재조회로 상세가 밀려도 제목과 안내를 함께 보여 주고, 사용자가 옮긴 포커스는 유지합니다.
+    // 목록 재조회 중 상세 안에서 이동했다면 포커스를 되돌리지 않고 선택한 요소만 화면 안에 유지합니다.
     useEffect(() => {
-        if (activeConfirmation || !list || !detailResult) return;
-        if (document.activeElement === detailHeading.current || (detailError && document.activeElement === document.body)) {
+        if (createOpen || activeConfirmation || !list || !detailResult) return;
+        const focused = document.activeElement;
+        if (focused === detailHeading.current || (detailError && focused === document.body)) {
             detailHeading.current?.scrollIntoView({ block: 'start' });
+        } else if (focused !== changeSummary.current && focused?.closest('.settlement-detail')) {
+            focused.scrollIntoView({ block: 'nearest' });
         }
-    }, [detailError, activeConfirmation, list, detailResult]);
+    }, [detailError, createOpen, activeConfirmation, list, detailResult]);
 
     // 재계산은 확정과 별도 동작입니다. 변경 내역을 검토한 뒤에만 다시 확정하도록 합니다.
     useEffect(() => {
