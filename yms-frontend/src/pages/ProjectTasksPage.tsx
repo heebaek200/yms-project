@@ -4,7 +4,7 @@ import { Link, useBlocker, useLocation, useNavigationType, useParams, useSearchP
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse, ApiResponse } from '../api/types';
 import { resolveProjectAccess } from '../api/projects/projectAccess';
-import { subscribeProjectChanges } from '../api/projects/projectStore';
+import { getProjectMemberId, readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import {
     changeProjectTaskStatus,
     createProjectTask,
@@ -170,6 +170,9 @@ function ProjectTasksPage() {
         ? createContext(user.userId, user.name, currentWorkspace.myRole)
         : null, [currentWorkspace, user]);
     const activeMembers = useMemo(() => project?.members.filter(member => member.active && member.permission === 'EDIT') ?? [], [project]);
+    // 참여 종료나 VIEW 변경 시 브라우저가 남은 첫 담당자를 실제 선택한 것처럼 표시하지 않게 합니다.
+    const assigneeUnavailable = form !== null && !activeMembers.some(member =>
+        getProjectMemberId(projectId, member.workspaceMemberId) === form.assigneeProjectMemberId);
     /** 작업 추가 UI도 API와 같은 Workspace 역할·Project 참여 권한으로 노출 여부를 판정합니다. */
     const canManageTasks = useMemo(() => {
         if (!project || !user || !currentWorkspace || project.archivedAt) return false;
@@ -225,6 +228,16 @@ function ProjectTasksPage() {
         return () => { mutationScope.current += 1; };
     }, [projectScope, location.key, canManageTasks]);
 
+    /** 변경 전의 작업 금액과 이력이 다시 노출되지 않도록 진행 중인 조회와 변경 결과까지 폐기합니다. */
+    const clearTaskAccess = useCallback(() => {
+        mutationScope.current += 1;
+        resetTaskDialog();
+        setSubmitting(false);
+        setFeedback(null);
+        setTaskList(null);
+        setProject(null);
+    }, [resetTaskDialog]);
+
     // 기존 EDIT의 입력과 URL 검색 조건은 유지하되, 수정 권한이 사라진 작업의 대기 요청과 모달은 폐기합니다.
     useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
         const changed = after ?? before;
@@ -232,24 +245,19 @@ function ProjectTasksPage() {
             || changed.projectId !== projectId) return;
         latestTaskRequestIdRef.current += 1;
         if (!after || after.archivedAt || !user || !resolveProjectAccess(after, user.userId)?.canEdit) {
-            mutationScope.current += 1;
-            resetTaskDialog();
-            setSubmitting(false);
-            setFeedback(null);
-            setTaskList(null);
-            setProject(null);
+            clearTaskAccess();
         }
         setLoading(true);
         setReadAttempt(attempt => attempt + 1);
-    }), [currentWorkspace?.workspaceId, projectId, resetTaskDialog, user]);
+    }), [currentWorkspace?.workspaceId, projectId, clearTaskAccess, user]);
 
     useWorkspaceAdminLoss(() => {
-        if (canManageTasks) return;
+        // 원격 참여 권한 변경과 강등이 연이어 오면 화면의 이전 EDIT 판정을 재사용할 수 없습니다.
+        const latest = currentWorkspace && readProject(currentWorkspace.workspaceId, projectId);
+        if (latest && !latest.archivedAt && user && resolveProjectAccess(latest, user.userId)?.canEdit) return;
         latestTaskRequestIdRef.current += 1;
-        setTaskList(null);
-        setFeedback(null);
+        clearTaskAccess();
         setLoading(true);
-        resetTaskDialog();
     });
 
     // 브라우저 이력 이동이 확정되면 이전 목록의 작업을 조작할 수 없도록 새 화면을 그리기 전에 닫습니다.
@@ -432,7 +440,7 @@ function ProjectTasksPage() {
         if (!task) {
             const type = taskTypes.find(item => item.active);
             const member = activeMembers[0];
-            const nextForm = createEmptyForm(type?.taskTypeId, member ? projectId * 100_000 + member.workspaceMemberId : 0);
+            const nextForm = createEmptyForm(type?.taskTypeId, member ? getProjectMemberId(projectId, member.workspaceMemberId) : 0);
             initialFormRef.current = nextForm;
             setForm(nextForm);
             return;
@@ -463,6 +471,10 @@ function ProjectTasksPage() {
     /** 확인을 마친 생성·수정 요청을 실행하고 저장된 카드로 직접 이동합니다. */
     async function persistForm() {
         if (!form || !currentWorkspace || !context || submitting) return;
+        if (assigneeUnavailable) {
+            setDueDateConfirmationOpen(false);
+            return;
+        }
         const scope = mutationScope.current;
         setSubmitting(true);
         const response = await (form.taskId === null
@@ -500,7 +512,7 @@ function ProjectTasksPage() {
     /** 날짜 범위 자체를 먼저 검증한 뒤 Project 마감일 초과만 별도 확인 단계로 보냅니다. */
     function submitForm(event: FormEvent) {
         event.preventDefault();
-        if (!form || !project) return;
+        if (!form || !project || assigneeUnavailable) return;
         if (form.startDate && form.endDate && form.startDate > form.endDate) {
             setDueDateConfirmationOpen(false);
             setFieldErrors(current => ({
@@ -728,7 +740,16 @@ function ProjectTasksPage() {
                 </label>
                 <label>
                     담당자 (필수)
-                    <select required disabled={submitting} aria-invalid={Boolean(fieldErrors.assigneeProjectMemberId)} aria-describedby={fieldErrors.assigneeProjectMemberId ? 'task-assignee-error' : undefined} value={form.assigneeProjectMemberId} onChange={event => setForm({ ...form, assigneeProjectMemberId: Number(event.target.value) })}>{activeMembers.map(member => <option key={member.workspaceMemberId} value={projectId * 100_000 + member.workspaceMemberId}>{member.name}</option>)}</select>
+                    <select required disabled={submitting} aria-invalid={assigneeUnavailable || Boolean(fieldErrors.assigneeProjectMemberId)}
+                        aria-describedby={fieldErrors.assigneeProjectMemberId ? 'task-assignee-error' : undefined}
+                        value={assigneeUnavailable ? '' : form.assigneeProjectMemberId}
+                        onChange={event => {
+                            setForm({ ...form, assigneeProjectMemberId: Number(event.target.value) });
+                            setFieldErrors(current => ({ ...current, assigneeProjectMemberId: '' }));
+                        }}>
+                        {assigneeUnavailable && <option value="" disabled>담당자를 다시 선택해 주세요.</option>}
+                        {activeMembers.map(member => <option key={member.workspaceMemberId} value={getProjectMemberId(projectId, member.workspaceMemberId)}>{member.name}</option>)}
+                    </select>
                     {fieldErrors.assigneeProjectMemberId && <span id="task-assignee-error" role="alert">{fieldErrors.assigneeProjectMemberId}</span>}
                 </label>
                 <label className="project-task-form__wide">
@@ -751,7 +772,7 @@ function ProjectTasksPage() {
                     <input required disabled={submitting} aria-invalid={Boolean(fieldErrors.workerAmount)} aria-describedby={fieldErrors.workerAmount ? 'task-worker-amount-error' : undefined} inputMode="decimal" value={form.workerAmount} onBlur={normalizeAmount} onChange={event => setForm({ ...form, workerAmount: event.target.value })} />
                     {fieldErrors.workerAmount && <span id="task-worker-amount-error" role="alert">{fieldErrors.workerAmount}</span>}
                 </label>
-                <div className="project-task-form__actions"><button type="button" disabled={submitting} onClick={closeForm}>취소</button><button type="submit" className="primary-button" disabled={submitting}>{submitting ? '저장 중…' : '저장'}</button></div>
+                <div className="project-task-form__actions"><button type="button" disabled={submitting} onClick={closeForm}>취소</button><button type="submit" className="primary-button" disabled={submitting || assigneeUnavailable}>{submitting ? '저장 중…' : '저장'}</button></div>
             </form>}</ModalDialog>}
 
             {deletionTask && <ModalDialog

@@ -404,6 +404,33 @@ for (const { label, existing, collision, lateJoin } of [
     });
 }
 
+test('다른 탭에서 EDIT를 VIEW로 변경하고 참여를 종료하면 명시적 재참여 전까지 권한을 복구하지 않는다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { deliverTwice } = membershipSignals(t, target, member.userId);
+    const projectMemberId = projectStore.getProjectMemberId(11, 104);
+    const otherTask = () => target.tasks.getProjectTask(1, 11, 103, member);
+    const edit = () => target.projects.updateWorkspaceProjectStatus(1, 11, 'EDITING', member);
+    const before = data(await otherTask());
+    assert.equal(before.workerAmount, '180000.00');
+    data(await source.members.updateProjectMemberPermission(1, 11, projectMemberId, 'VIEW', owner));
+    deliverTwice();
+    const [other, own, blocked] = await Promise.all([otherTask(), target.tasks.getProjectTask(1, 11, 102, member), edit()]);
+    assert.equal(Object.hasOwn(data(other), 'workerAmount'), false);
+    assert.equal(data(own).workerAmount, '650000.00');
+    assert.equal(blocked.errorCode, 'PROJECT_EDIT_FORBIDDEN');
+
+    data(await source.members.removeProjectMember(1, 11, projectMemberId, owner));
+    deliverTwice();
+    const afterRemoval = await Promise.all([otherTask(), target.projects.getWorkspaceProject(1, 11, member), edit()]);
+    afterRemoval.forEach(denied);
+    data(await source.members.addProjectMembers(1, 11, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
+    deliverTwice();
+    assert.deepEqual(data(await otherTask()), before);
+    assert.equal(data(await edit()).status, 'EDITING');
+    const history = data(await target.members.getProjectMemberHistories(1, 11, projectMemberId, owner));
+    assert.deepEqual(history.map(item => item.eventType), ['REJOINED', 'LEFT', 'PERMISSION_CHANGED', 'BASELINE']);
+});
+
 test('소유권이 그대로여도 제작 상태와 보관·해제 변경이 다른 탭에 중복 없이 전달된다', async t => {
     const { source, target } = await openWorkspaceTabs(t);
     const { deliverTwice } = membershipSignals(t, target, owner.userId);
@@ -457,6 +484,47 @@ test('보관된 프로젝트의 소유권을 수신한 탭은 보관 해제 전�
     data(await addMember(target));
 });
 
+test('보관을 놓친 탭의 소유권 이전은 수신 탭의 보관 상태와 제작 이력을 되돌리지 않는다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    data(await target.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    const archived = data(await target.projects.setWorkspaceProjectArchived(1, 11, true, owner));
+    signals.length = 0;
+    const assigneeProjectMemberId = projectStore.getProjectMemberId(11, 104);
+    data(await source.members.transferProjectOwnership(1, 11, assigneeProjectMemberId, owner));
+    deliverTwice();
+
+    const actual = data(await target.projects.getWorkspaceProject(1, 11, owner));
+    assert.equal(actual.ownerWorkspaceMemberId, 104);
+    assert.equal(actual.archivedAt, archived.archivedAt);
+    assert.equal(actual.status, 'UPLOADED');
+    assert.deepEqual(actual.statusHistory, archived.statusHistory);
+    const task = await target.tasks.createProjectTask(1, 11, {
+        taskTypeId: 1, assigneeProjectMemberId, workerAmount: '12345.00'
+    }, owner);
+    assert.equal(task.errorCode, 'TASK_MANAGEMENT_FORBIDDEN');
+});
+
+test('소유권 이전을 놓친 탭도 삭제를 반영하고 작업 생성을 차단한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    data(await source.members.transferProjectOwnership(1, 15, projectStore.getProjectMemberId(15, 103), owner));
+    signals.length = 0;
+    data(await source.projects.deleteWorkspaceProject(1, 15, owner));
+    deliverTwice();
+
+    const [deleted, task] = await Promise.all([
+        target.projects.getWorkspaceProject(1, 15, owner),
+        target.tasks.createProjectTask(1, 15, {
+            taskTypeId: 1, assigneeProjectMemberId: projectStore.getProjectMemberId(15, 101), workerAmount: '12345.00'
+        }, owner)
+    ]);
+    denied(deleted);
+    assert.equal(task.errorCode, 'PROJECT_NOT_FOUND');
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).ownedProjectCount, 1);
+});
+
 test('첫 소유권 이전을 놓친 탭도 다음 이전의 이력을 한 번씩 복구하고 현 소유자의 제외를 거부한다', async t => {
     const { source, target } = await openWorkspaceTabs(t);
     const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
@@ -473,6 +541,39 @@ test('첫 소유권 이전을 놓친 탭도 다음 이전의 이력을 한 번�
     const history = data(await target.members.getProjectMemberHistories(1, 11, intermediateId, owner));
     assert.deepEqual(history.filter(item => item.eventType.startsWith('OWNER_')).map(item => item.eventType),
         ['OWNER_RELEASED', 'OWNER_ASSIGNED']);
+});
+
+test('늦게 연 탭은 앞선 소유권 이전을 복구한 뒤 다음 소유자에게 이전하고 두 탭 모두 새 소유자의 제외를 거부한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals } = membershipSignals(t, target, owner.userId);
+    window.BroadcastChannel = globalThis.BroadcastChannel;
+    window.navigator = globalThis.navigator;
+    const first = source.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {});
+    let second;
+    try {
+        const intermediateId = projectStore.getProjectMemberId(11, 104);
+        data(await source.members.transferProjectOwnership(1, 11, intermediateId, owner));
+        signals.length = 0;
+        // 새 탭은 첫 이전의 storage 이벤트를 받지 못하므로 기존 탭의 응답으로 이전 순서를 복원해야 합니다.
+        second = target.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {});
+        data(await target.members.addProjectMembers(1, 11, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+        assert.equal(data(await target.projects.getWorkspaceProject(1, 11, owner)).ownerWorkspaceMemberId, 104);
+        data(await target.members.transferProjectOwnership(1, 11, projectStore.getProjectMemberId(11, 103), owner));
+        for (const signal of signals.splice(0)) {
+            window.dispatchEvent(Object.assign(new Event('storage'), signal));
+        }
+        await Promise.all([source, target].map(async tab => {
+            assert.equal(data(await tab.projects.getWorkspaceProject(1, 11, owner)).ownerWorkspaceMemberId, 103);
+            const history = data(await tab.members.getProjectMemberHistories(1, 11, intermediateId, owner));
+            assert.deepEqual(history.filter(item => item.eventType.startsWith('OWNER_')).map(item => item.eventType),
+                ['OWNER_RELEASED', 'OWNER_ASSIGNED']);
+            const removal = await tab.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+            assert.equal(removal.errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+        }));
+    } finally {
+        second?.();
+        first();
+    }
 });
 
 test('생성 알림을 놓친 탭에서 최초 소유자에게 되돌리면 두 탭 모두 직전 소유자를 제외할 수 있다', async t => {

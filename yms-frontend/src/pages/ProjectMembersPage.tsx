@@ -124,26 +124,14 @@ function ProjectMembersPage() {
     useWorkspaceAdminLoss(() => {
         // 소유권 이전과 강등이 연이어 오면 직전 목록이 아직 이전 소유자를 가리킬 수 있습니다.
         const project = currentWorkspace && readProject(currentWorkspace.workspaceId, projectId);
-        if (!project || !user || !resolveProjectAccess(project, user.userId)?.canManageProject) resetView();
+        if (!project || !user || !resolveProjectAccess(project, user.userId)?.canManageProject) {
+            activeViewContextRef.current += 1;
+            resetView();
+        }
     });
 
-    // 소유권과 보관 여부가 바뀌어도 제작팀 문맥은 그대로입니다. 이전 변경 요청이 읽기 전용 화면을 덮지 않게 합니다.
-    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
-        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId) return;
-        const archiveChanged = before.archivedAt !== after?.archivedAt;
-        if (before.ownerWorkspaceMemberId === after?.ownerWorkspaceMemberId && !archiveChanged) {
-            if (source === 'remote' && before.status !== after.status) void refresh(false);
-            return;
-        }
-        const canManage = after && user && resolveProjectAccess(after, user.userId)?.canManageProject;
-        const reset = !canManage || archiveChanged || source === 'remote';
-        if (source === 'remote') activeViewContextRef.current += 1;
-        if (reset) resetView();
-        void refresh(reset);
-    }), [currentWorkspace?.workspaceId, projectId, user, refresh, resetView]);
-
     /** 현재 문맥의 참여 후보를 다시 읽고 필요하면 여전히 유효한 선택만 보존합니다. */
-    async function loadCandidates(candidateId?: number, preserveSelection = false) {
+    const loadCandidates = useCallback(async (candidateId?: number, preserveSelection = false) => {
         if (!currentWorkspace || !context) return false;
         const requestId = ++latestCandidateRequestIdRef.current;
         const requestContextKey = activeViewContextRef.current;
@@ -160,7 +148,46 @@ function ProjectMembersPage() {
             ? current.filter(id => validIds.has(id))
             : candidateId && validIds.has(candidateId) ? [candidateId] : []);
         return true;
-    }
+    }, [context, currentWorkspace, projectId]);
+
+    // 권한을 잃거나 보관되면 대기 중인 관리 응답까지 폐기합니다. 관리가 가능하면 유효한 추가 입력을 보존합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
+        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId) return;
+        const ownerChanged = before.ownerWorkspaceMemberId !== after?.ownerWorkspaceMemberId;
+        const archiveChanged = before.archivedAt !== after?.archivedAt;
+        if (!ownerChanged && !archiveChanged && after) {
+            if (source !== 'remote') return;
+            // 상태만 변경됐을 때는 열려 있는 참여자 확인창과 이력에 영향을 주지 않습니다.
+            const membersChanged = before.members.length !== after.members.length || before.members.some((member, index) => {
+                const next = after.members[index];
+                return member.workspaceMemberId !== next.workspaceMemberId || member.active !== next.active
+                    || member.permission !== next.permission;
+            });
+            if (!membersChanged) {
+                if (before.status !== after.status) void refresh(false);
+                return;
+            }
+        }
+        if (!after || !user || !resolveProjectAccess(after, user.userId)?.canManageProject || archiveChanged) {
+            if (source === 'remote') activeViewContextRef.current += 1;
+            resetView();
+            void refresh();
+            return;
+        }
+        if (source === 'remote') {
+            if (addOpen) void loadCandidates(undefined, true);
+            // 이전 대상이나 확인 당시 권한이 달라졌다면 새 참여자 목록에서 다시 선택해야 합니다.
+            const unchanged = (member: ProjectMemberItem) => after.members.some(item =>
+                item.workspaceMemberId === member.workspaceMemberId && item.active && !item.isOwner
+                && item.permission === member.permission);
+            setConfirmAction(current => current && unchanged(current.member) ? current : null);
+            setTransfer(current => current && !ownerChanged && unchanged(current.member) ? current : null);
+            latestHistoryRequestIdRef.current += 1;
+            setHistoryMember(null);
+            setHistories([]);
+        }
+        void refresh(false);
+    }), [addOpen, currentWorkspace?.workspaceId, loadCandidates, projectId, user, refresh, resetView]);
 
     /** 참여 후보를 최신 상태로 불러오고 선택값을 초기화한 뒤 추가 모달을 엽니다. */
     async function openAdd(candidateId?: number) {

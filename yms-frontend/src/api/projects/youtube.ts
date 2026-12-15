@@ -16,16 +16,18 @@ import type {
 } from '../../types/project';
 import type { ApiResponse } from '../types';
 import { findWorkspaceChannel } from '../workspaces/channels';
-import { findActiveWorkspaceMemberByUserId } from '../workspaces/members';
+import { findActiveWorkspaceMemberByUserId, publishMockWorkspaceMembershipChange } from '../workspaces/members';
+import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
 import {
+    applyVideoLink,
     deleteVideoContent,
-    linkVideoContentToProject,
     readProject,
     readProjects,
     readWorkspaceVideoContents,
+    registerVideoCreation,
     replaceProject,
     replaceVideoContent,
-    unlinkVideoContentFromProject
+    videoLinkChange
 } from './projectStore';
 import { toProjectDetailResponse } from './projectResponses';
 import { canViewProject } from './projects';
@@ -408,6 +410,7 @@ export async function createProjectVideoContent(workspaceId: number, projectId: 
         primaryProjectHistory: [{ fromProjectId: null, toProjectId: projectId, fromProjectName: null, toProjectName: project.title, fromProjectGroupId: null, toProjectGroupId: project.projectGroupId, fromProjectGroupName: null, toProjectGroupName: project.projectGroupName, changedByName: context.userName, changedAt: now, reasonType: 'CONNECTION_CORRECTION', reason: '콘텐츠 생성' }],
         publications, currentPerformance: aggregatePublications(publications, 'current'), cumulativePerformance: aggregatePublications(publications, 'cumulative')
     };
+    registerVideoCreation(content.videoContentId);
     replaceProject({ ...project, videoContents: [...project.videoContents, content], updatedAt: now });
     return successDetail(workspaceId, projectId, context, publication ? '콘텐츠와 YouTube 동영상을 함께 추가했습니다.' : '콘텐츠를 추가했습니다.');
 }
@@ -495,30 +498,44 @@ export async function getVideoContentProjectCandidates(
 
 /** 관리 가능한 활성 Project를 공유 VideoContent에 연결합니다. */
 export async function connectVideoContentProject(workspaceId: number, anchorProjectId: number, videoContentId: number, targetProjectId: number, expectedVersion: number, context: YouTubeContext): Promise<MutationResponse> {
-    const target = findWritableContent(workspaceId, anchorProjectId, videoContentId, context);
-    const project = readProject(workspaceId, targetProjectId);
-    if (!target || !project || project.archivedAt || !canManageProject(project, context)) return { success: false, errorCode: 'VIDEO_CONTENT_PROJECT_FORBIDDEN', message: '연결할 수 있는 활성 프로젝트를 선택해 주세요.', errors: null };
-    if (expectedVersion !== target.content.version) return { success: false, errorCode: 'VIDEO_CONTENT_VERSION_CONFLICT', message: '다른 사용자가 콘텐츠를 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
-    if (target.content.connectedProjectIds.includes(targetProjectId)) return successDetail(workspaceId, anchorProjectId, context, '이미 연결된 프로젝트입니다.');
-    const next = { ...target.content, connectedProjectIds: [...target.content.connectedProjectIds, targetProjectId], version: target.content.version + 1 };
-    replaceVideoContent(videoContentId, next);
-    linkVideoContentToProject(targetProjectId, next);
-    return successDetail(workspaceId, anchorProjectId, context, '프로젝트를 연결했습니다.');
+    return withWorkspaceMutation(workspaceId, 180, () =>
+        changeVideoLink(workspaceId, anchorProjectId, videoContentId, targetProjectId, expectedVersion, context, true));
 }
 
 /** 대표·마지막 연결을 보호하면서 Project 연결을 해제합니다. */
 export async function disconnectVideoContentProject(workspaceId: number, anchorProjectId: number, videoContentId: number, targetProjectId: number, expectedVersion: number, context: YouTubeContext): Promise<MutationResponse> {
+    return withWorkspaceMutation(workspaceId, 180, () =>
+        changeVideoLink(workspaceId, anchorProjectId, videoContentId, targetProjectId, expectedVersion, context, false));
+}
+
+/** 프로젝트 삭제와 같은 순서로 변경을 처리하고, 다른 탭에 알리지 못한 경우 기존 연결을 유지합니다. */
+function changeVideoLink(
+    workspaceId: number, anchorProjectId: number, videoContentId: number, targetProjectId: number,
+    expectedVersion: number, context: YouTubeContext, connected: boolean
+): MutationResponse {
     const target = findWritableContent(workspaceId, anchorProjectId, videoContentId, context);
     const project = readProject(workspaceId, targetProjectId);
-    if (!target || !project || project.archivedAt || !canManageProject(project, context)) return { success: false, errorCode: 'ARCHIVED_PROJECT_VIDEO_CONTENT_CHANGE_FORBIDDEN', message: '보관 프로젝트는 복원한 뒤 연결을 해제할 수 있습니다.', errors: null };
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    if (!actor || !target || !project || project.archivedAt || !canManageProject(project, context)) {
+        return connected
+            ? { success: false, errorCode: 'VIDEO_CONTENT_PROJECT_FORBIDDEN', message: '연결할 수 있는 활성 프로젝트를 선택해 주세요.', errors: null }
+            : { success: false, errorCode: 'ARCHIVED_PROJECT_VIDEO_CONTENT_CHANGE_FORBIDDEN', message: '보관 프로젝트는 복원한 뒤 연결을 해제할 수 있습니다.', errors: null };
+    }
+    if (connected && target.content.connectedProjectIds.includes(targetProjectId)) return successDetail(workspaceId, anchorProjectId, context, '이미 연결된 프로젝트입니다.');
     if (expectedVersion !== target.content.version) return { success: false, errorCode: 'VIDEO_CONTENT_VERSION_CONFLICT', message: '다른 사용자가 콘텐츠를 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
-    if (!target.content.connectedProjectIds.includes(targetProjectId)) return { success: false, errorCode: 'PROJECT_NOT_LINKED_TO_VIDEO_CONTENT', message: '연결된 프로젝트만 해제할 수 있습니다.', errors: null };
-    if (target.content.primaryProjectId === targetProjectId) return { success: false, errorCode: 'PRIMARY_PROJECT_UNLINK_FORBIDDEN', message: '성과 집계 프로젝트는 다른 프로젝트로 변경한 뒤 연결을 해제할 수 있습니다.', errors: null };
-    if (target.content.connectedProjectIds.length <= 1) return { success: false, errorCode: 'LAST_VIDEO_CONTENT_PROJECT', message: '마지막 프로젝트 연결은 해제할 수 없습니다.', errors: null };
-    const next = { ...target.content, connectedProjectIds: target.content.connectedProjectIds.filter(id => id !== targetProjectId), version: target.content.version + 1 };
-    replaceVideoContent(videoContentId, next);
-    unlinkVideoContentFromProject(targetProjectId, videoContentId);
-    return successDetail(workspaceId, anchorProjectId, context, '프로젝트 연결을 해제했습니다.');
+    if (!connected) {
+        if (!target.content.connectedProjectIds.includes(targetProjectId)) return { success: false, errorCode: 'PROJECT_NOT_LINKED_TO_VIDEO_CONTENT', message: '연결된 프로젝트만 해제할 수 있습니다.', errors: null };
+        if (target.content.primaryProjectId === targetProjectId) return { success: false, errorCode: 'PRIMARY_PROJECT_UNLINK_FORBIDDEN', message: '성과 집계 프로젝트는 다른 프로젝트로 변경한 뒤 연결을 해제할 수 있습니다.', errors: null };
+        if (target.content.connectedProjectIds.length <= 1) return { success: false, errorCode: 'LAST_VIDEO_CONTENT_PROJECT', message: '마지막 프로젝트 연결은 해제할 수 없습니다.', errors: null };
+    }
+    const change = videoLinkChange(target.project, project, target.content, connected);
+    const failure = publishMockWorkspaceMembershipChange({
+        kind: 'VIDEO_LINK', workspaceId, actorUserId: actor.userId, userId: actor.userId,
+        workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, change
+    });
+    if (failure) return failure;
+    applyVideoLink(target.project, project, change, 'local');
+    return successDetail(workspaceId, anchorProjectId, context, connected ? '프로젝트를 연결했습니다.' : '프로젝트 연결을 해제했습니다.');
 }
 
 /** 연결된 Project 사이에서 권한·그룹 경계·사유를 검증해 콘텐츠 성과 집계 대상을 변경합니다. */

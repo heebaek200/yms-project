@@ -4,7 +4,7 @@ import { getWorkspaceChannels } from '../api/workspaces/channels';
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
 import { resolveProjectAccess } from '../api/projects/projectAccess';
-import { subscribeProjectChanges } from '../api/projects/projectStore';
+import { readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/projects/projects';
 import {
     changeVideoContentPrimaryProject,
@@ -183,11 +183,9 @@ function ProjectsPage() {
     }, [currentWorkspace?.workspaceId, viewContextKey]);
 
     useWorkspaceAdminLoss(() => {
-        // 생성은 모든 활성 멤버에게, 기본 정보 수정은 EDIT에게 계속 허용됩니다.
-        // 같은 폼을 유지해야 이미 전송한 저장의 결과도 원래 요청에 반영됩니다.
-        const canEdit = detail?.members.some(member =>
-            member.userId === context.userId && member.active && member.permission === 'EDIT'
-        );
+        // 소유권 이전 직후 상세를 다시 읽는 동안에도 실제 EDIT가 유지되면 미저장 입력과 저장 요청을 보존합니다.
+        const project = currentWorkspace && projectId !== null && readProject(currentWorkspace.workspaceId, projectId);
+        const canEdit = project && resolveProjectAccess(project, context.userId)?.canEdit;
         latestReadRequestIdRef.current += 1;
         latestConnectionRequestIdRef.current += 1;
         setProjectList(null);
@@ -198,6 +196,8 @@ function ProjectsPage() {
             setEditingProject(null);
             setForm(EMPTY_FORM);
             setInitialForm(EMPTY_FORM);
+            setErrors({});
+            setSubmitting(false);
         } else if (modalOpen) {
             const projectGroupId = String(editingProject?.projectGroupId ?? '');
             setForm(values => ({ ...values, projectGroupId }));
