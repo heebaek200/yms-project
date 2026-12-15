@@ -11,6 +11,8 @@ type ModalDialogProps = {
     children: ReactNode;
     onRequestClose: () => void;
     closeDisabled?: boolean;
+    /** 긴 확인 내역은 하단 버튼으로 스크롤하지 않고 상단 안내부터 읽도록 합니다. */
+    initialFocus?: 'title' | 'auto';
     /** 호출 버튼이 제거되거나 교체된 경우 목록에서 다시 찾을 포커스 대상입니다. */
     focusFallback?: () => HTMLElement | null;
 };
@@ -26,9 +28,11 @@ function ModalDialog({
     children,
     onRequestClose,
     closeDisabled = false,
+    initialFocus = 'auto',
     focusFallback
 }: ModalDialogProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
+    const titleRef = useRef<HTMLHeadingElement>(null);
     const triggerRef = useRef<HTMLElement | null>(null);
     const onRequestCloseRef = useRef<(() => void) | null>(onRequestClose);
     const fallbackRef = useRef(focusFallback);
@@ -88,7 +92,7 @@ function ModalDialog({
             const lastElement = focusableElements[focusableElements.length - 1];
             const activeElement = document.activeElement;
 
-            if (activeElement === dialog || !dialog.contains(activeElement)) {
+            if (activeElement === dialog || activeElement === titleRef.current || !dialog.contains(activeElement)) {
                 event.preventDefault();
                 (event.shiftKey ? lastElement : firstElement).focus();
             } else if (event.shiftKey && activeElement === firstElement) {
@@ -131,7 +135,14 @@ function ModalDialog({
             >
                 <header className="modal-dialog__header">
                     <div>
-                        <h2 id={titleId}>{title}</h2>
+                        <h2
+                            id={titleId}
+                            ref={titleRef}
+                            tabIndex={initialFocus === 'title' ? -1 : undefined}
+                            data-autofocus={initialFocus === 'title' || undefined}
+                        >
+                            {title}
+                        </h2>
                         <p id={descriptionId}>{description}</p>
                     </div>
 

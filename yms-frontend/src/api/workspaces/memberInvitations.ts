@@ -3,7 +3,7 @@ import type {
     WorkspaceSentInvitation
 } from '../../types/workspaceSettings';
 import type { WorkspaceRole } from '../../types/workspace';
-import type { ApiResponse, ApiSuccessResponse } from '../types';
+import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
 import { findActiveWorkspaceMemberByUserId, findMockWorkspaceMemberByEmail } from './members';
 import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
@@ -22,6 +22,17 @@ export type WorkspaceSentInvitationListResponse =
     ApiSuccessResponse<WorkspaceSentInvitation[]>;
 export type WorkspaceSentInvitationResponse =
     ApiResponse<WorkspaceSentInvitation>;
+
+/** 필드 오류가 없는 중복 응답도 이메일 입력과 연결하고 권한·서비스 오류는 폼에 남깁니다. */
+export function getInvitationEmailError(response: ApiFailureResponse): string | undefined {
+    const reason = response.errors?.find(error => error.field === 'email')?.reason;
+    if (reason) return reason;
+
+    // 기존 Mock과 REST 명세가 같은 중복 사유에 서로 다른 코드를 사용합니다.
+    const duplicate = ['WORKSPACE_MEMBER_ALREADY_ACTIVE', 'WORKSPACE_INVITATION_ALREADY_PENDING',
+        'ALREADY_WORKSPACE_MEMBER', 'PENDING_INVITATION_EXISTS'].includes(response.errorCode);
+    return duplicate ? response.message : undefined;
+}
 
 /** PENDING 초대의 현재 만료 여부를 서버와 같은 시점 기준으로 판정합니다. */
 export function isWorkspaceInvitationExpired(

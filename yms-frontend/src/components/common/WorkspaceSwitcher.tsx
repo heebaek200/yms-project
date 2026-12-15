@@ -53,13 +53,13 @@ function WorkspaceSwitcher() {
         });
     }, []);
 
-    // Popover 바깥을 클릭하거나 Escape를 누르면 전환 목록을 닫습니다.
+    // 메뉴 밖으로 이동한 포커스는 유지하고 Escape로 닫을 때만 전환 버튼으로 복귀합니다.
     useEffect(() => {
         if (!isOpen) {
             return;
         }
 
-        const handlePointerDown = (event: PointerEvent) => {
+        const dismissOutside = (event: Event) => {
             if (
                 event.target instanceof Node
                 && !containerRef.current?.contains(event.target)
@@ -75,11 +75,13 @@ function WorkspaceSwitcher() {
             }
         };
 
-        document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('pointerdown', dismissOutside);
+        document.addEventListener('focusin', dismissOutside);
         document.addEventListener('keydown', handleKeyDown);
 
         return () => {
-            document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('pointerdown', dismissOutside);
+            document.removeEventListener('focusin', dismissOutside);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [closeAndFocusTrigger, isOpen]);

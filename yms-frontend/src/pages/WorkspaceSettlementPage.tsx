@@ -366,6 +366,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
 
             {activeConfirmation && <ModalDialog titleId="settlement-action-title" title={ACTIONS[activeConfirmation.action].title}
                 description={ACTIONS[activeConfirmation.action].help} closeDisabled={saving}
+                initialFocus={activeConfirmation.action === 'confirm' ? 'title' : undefined}
                 onRequestClose={() => { if (!lock.current) setConfirmation(undefined); }}>
                 <div className="project-group-form">
                     {modalError && <FeedbackMessage type="error" message={modalError} />}

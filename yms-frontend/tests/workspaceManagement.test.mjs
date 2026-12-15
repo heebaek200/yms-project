@@ -8,7 +8,9 @@ const vite = await createServer({
     appType: 'custom'
 });
 after(() => vite.close());
-const { getWorkspaceSentInvitationPage } = await vite.ssrLoadModule('/src/api/workspaces/memberInvitations.ts');
+const {
+    createWorkspaceMemberInvitation, getInvitationEmailError, getWorkspaceSentInvitationPage
+} = await vite.ssrLoadModule('/src/api/workspaces/memberInvitations.ts');
 const { addMockWorkspaceInvitation } = await vite.ssrLoadModule('/src/api/workspaces/workspaceInvitationStore.ts');
 
 test('발송 초대는 유효한 대기 건을 먼저 필터링하고 동시 발송 건을 ID 역순으로 페이징한다', async () => {
@@ -49,4 +51,23 @@ test('발송 초대 목록은 일반 멤버와 탈퇴 멤버의 접근 및 잘�
         'INVALID_FILTER_OPTION', 'INVALID_INPUT_VALUE'
     ]);
     assert.ok(results.every(result => !result.success && !result.data));
+});
+
+test('멤버 초대에서 형식·활동 중·대기 중 오류만 이메일에 연결하고 권한 오류는 폼에 남긴다', async () => {
+    const invite = (email, role = 'OWNER') =>
+        createWorkspaceMemberInvitation(1, 'YMS Media Team', 8, email, '테스트 사용자', role);
+    assert.equal((await invite('pending@example.test')).success, true);
+    const [invalid, active, pending, denied] = await Promise.all([
+        invite('invalid'), invite('test@test.com'), invite(' PENDING@example.test '), invite('test@test.com', 'MEMBER')
+    ]);
+    assert.equal(getInvitationEmailError(invalid), invalid.errors[0].reason);
+    for (const result of [active, pending]) {
+        assert.equal(result.success, false);
+        assert.equal(getInvitationEmailError(result), result.message);
+    }
+    for (const errorCode of ['ALREADY_WORKSPACE_MEMBER', 'PENDING_INVITATION_EXISTS']) {
+        assert.equal(getInvitationEmailError({ ...pending, errorCode }), pending.message);
+    }
+    assert.equal(denied.success, false);
+    assert.equal(getInvitationEmailError(denied), undefined);
 });

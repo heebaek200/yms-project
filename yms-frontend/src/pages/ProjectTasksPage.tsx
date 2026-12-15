@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useBlocker, useLocation, useParams, useSearchParams } from 'react-router';
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
@@ -43,6 +43,12 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
     COMPLETED: '완료'
 };
 const TASK_STATUS_ORDER: readonly TaskStatus[] = ['WAITING', 'PROGRESS', 'REVIEW', 'COMPLETED'];
+const STATUS_ACTIONS: Record<TaskStatus, { label: string; next: TaskStatus }> = {
+    WAITING: { label: '작업 시작', next: 'PROGRESS' },
+    PROGRESS: { label: '검토 요청', next: 'REVIEW' },
+    REVIEW: { label: '완료 승인', next: 'COMPLETED' },
+    COMPLETED: { label: '완료 취소', next: 'REVIEW' }
+};
 const HISTORY_LABELS: Record<ProjectTaskHistory['eventType'], string> = {
     CREATED: '생성',
     UPDATED: '정보 수정',
@@ -110,17 +116,17 @@ function ProjectTasksPage() {
     const [searchParams, setSearchParams] = useSearchParams();
     const [project, setProject] = useState<ProjectDetailResponse | null>(null);
     const [taskTypes, setTaskTypes] = useState<WorkspaceTaskType[]>([]);
-    const [tasks, setTasks] = useState<ProjectTask[]>([]);
+    const [taskList, setTaskList] = useState<{ locationKey: string; items: ProjectTask[] } | null>(null);
+    const tasks = taskList?.items ?? [];
     const [loading, setLoading] = useState(true);
     const [readAttempt, setReadAttempt] = useState(0);
     const [projectError, setProjectError] = useState<ApiFailureResponse | null>(null);
     const [directTaskError, setDirectTaskError] = useState<ApiFailureResponse | null>(null);
-    const [listState, setListState] = useState<'loading' | ApiFailureResponse | null>('loading');
+    const [listState, setListState] = useState<'loading' | 'refreshing' | ApiFailureResponse | null>('loading');
     const [submitting, setSubmitting] = useState(false);
     const [feedback, setFeedback] = useState<Feedback | null>(null);
     const [page, setPage] = useState(1);
     const [totalPages, setTotalPages] = useState(1);
-    const [deletedOpen, setDeletedOpen] = useState(searchParams.get('deletedState') === 'DELETED');
     const [deletedCount, setDeletedCount] = useState<number | null>(null);
     const [form, setForm] = useState<TaskForm | null>(null);
     const initialFormRef = useRef<TaskForm | null>(null);
@@ -134,7 +140,10 @@ function ProjectTasksPage() {
     const [deletionTask, setDeletionTask] = useState<ProjectTask | null>(null);
     const [uploadPromptOpen, setUploadPromptOpen] = useState(false);
     const latestTaskRequestIdRef = useRef(0);
-    const focusedNotificationTaskRef = useRef<string | null>(null);
+    const displayedAnchorRef = useRef<string | null>(null);
+    const savedTaskIdRef = useRef<number | null>(null);
+    const taskFormRef = useRef<HTMLFormElement>(null);
+    const dueDateBackRef = useRef<HTMLButtonElement>(null);
     const allowSuccessfulSaveNavigationRef = useRef(false);
 
     const context = useMemo(() => user && currentWorkspace
@@ -154,7 +163,17 @@ function ProjectTasksPage() {
     const formDirty = form !== null && JSON.stringify(form) !== JSON.stringify(initialFormRef.current);
     const directTaskId = Number(searchParams.get('taskId')) || null;
     const requestedPage = Math.max(1, Number(searchParams.get('page')) || 1);
-    const requestedDeletionState = searchParams.get('deletedState');
+    const deletedOpen = searchParams.get('deletedState') === 'DELETED';
+
+    // 한 Dialog 안에서 폼과 확인 단계만 교체되므로 교체된 버튼에 직접 포커스를 연결합니다.
+    useLayoutEffect(() => {
+        if (dueDateConfirmationOpen) {
+            dueDateBackRef.current?.focus();
+            return;
+        }
+        const field = taskFormRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], button[type="submit"]');
+        field?.focus();
+    }, [dueDateConfirmationOpen]);
 
     /** 확인을 마친 폼 폐기에서 입력값·비교 기준과 폼 전용 보조 상태를 함께 초기화합니다. */
     const discardFormState = useCallback(() => {
@@ -191,10 +210,11 @@ function ProjectTasksPage() {
     }, [formDirty]);
 
     /** 현재 URL 필터로 작업 목록을 다시 조회하고 anchor가 있으면 해당 페이지를 선택합니다. */
-    const refreshTasks = useCallback(async (requestedPage: number) => {
+    const refreshTasks = useCallback(async (requestedPage: number, keepCards = false) => {
         if (!currentWorkspace || !context || !Number.isInteger(projectId)) return;
         const requestId = ++latestTaskRequestIdRef.current;
-        setListState('loading');
+        // 같은 조건으로 상태만 갱신할 때 카드와 페이지 이동 버튼을 유지해 스크롤이 튀지 않게 합니다.
+        setListState(keepCards ? 'refreshing' : 'loading');
         const response = await getProjectTasks(currentWorkspace.workspaceId, projectId, {
             keyword: searchParams.get('keyword') ?? '',
             taskTypeId: Number(searchParams.get('taskTypeId')) || null,
@@ -209,12 +229,19 @@ function ProjectTasksPage() {
         if (requestId !== latestTaskRequestIdRef.current) return;
         if (!response.success) {
             setListState(response);
-            setTasks([]);
+            setTaskList(null);
             setDeletedCount(null);
             return;
         }
+        if (response.data.filtersOverridden) {
+            const next = new URLSearchParams(searchParams);
+            ['keyword', 'taskTypeId', 'assigneeProjectMemberId', 'status', 'mineOnly'].forEach(name => next.delete(name));
+            setSearchParams(next, { replace: true, state: location.state });
+            setFeedback({ type: 'info', message: '요청한 작업을 표시하기 위해 작업 필터를 초기화했습니다.' });
+            return;
+        }
         setListState(null);
-        setTasks(response.data.items);
+        setTaskList({ locationKey: location.key, items: response.data.items });
         setPage(response.data.page);
         setTotalPages(response.data.totalPages);
         if (deletedOpen) setDeletedCount(response.data.totalCount);
@@ -223,13 +250,7 @@ function ProjectTasksPage() {
             if (requestId !== latestTaskRequestIdRef.current) return;
             setDeletedCount(deletedResponse.success ? deletedResponse.data.totalCount : null);
         }
-        if (response.data.filtersOverridden) {
-            const next = new URLSearchParams(searchParams);
-            ['keyword', 'taskTypeId', 'assigneeProjectMemberId', 'status', 'mineOnly'].forEach(name => next.delete(name));
-            setSearchParams(next, { replace: true, state: location.state });
-            setFeedback({ type: 'info', message: '요청한 작업을 표시하기 위해 작업 필터를 초기화했습니다.' });
-        }
-    }, [context, currentWorkspace, deletedOpen, location.state, projectId, searchParams, setSearchParams]);
+    }, [context, currentWorkspace, deletedOpen, location.key, location.state, projectId, searchParams, setSearchParams]);
 
     /** 검색 조건은 유지한 채 제작팀·프로젝트 변경 또는 명시적 재시도 때 기본 정보를 조회합니다. */
     useEffect(() => {
@@ -264,8 +285,7 @@ function ProjectTasksPage() {
             }
 
             const deleted = Boolean(response.data.deletedAt);
-            setDeletedOpen(deleted);
-            if ((deleted && requestedDeletionState !== 'DELETED') || (!deleted && requestedDeletionState === 'DELETED')) {
+            if (deleted !== deletedOpen) {
                 setSearchParams(current => {
                     const next = new URLSearchParams(current);
                     if (deleted) next.set('deletedState', 'DELETED');
@@ -275,7 +295,7 @@ function ProjectTasksPage() {
             }
         });
         return () => { cancelled = true; };
-    }, [context, currentWorkspace, directTaskId, location.state, projectId, readAttempt, requestedDeletionState, setSearchParams]);
+    }, [context, currentWorkspace, deletedOpen, directTaskId, location.state, projectId, readAttempt, setSearchParams]);
 
     useEffect(() => {
         if (loading || project?.projectId !== projectId || project.workspaceId !== currentWorkspace?.workspaceId) return;
@@ -283,21 +303,18 @@ function ProjectTasksPage() {
         return () => { latestTaskRequestIdRef.current += 1; };
     }, [currentWorkspace?.workspaceId, loading, project?.projectId, project?.workspaceId, projectId, refreshTasks, requestedPage]);
 
-    /** 직접 링크로 조회된 작업 카드가 화면에 들어오도록 목록 갱신 뒤 부드럽게 이동합니다. */
+    /** 같은 작업을 수정한 경우에도 이전 목록을 건너뛰고 새 URL의 결과가 표시된 뒤 한 번만 이동합니다. */
     useEffect(() => {
-        const taskId = Number(searchParams.get('taskId'));
-        if (!taskId || !tasks.some(task => task.taskId === taskId)) return;
-        const target = document.getElementById(`task-${taskId}`);
-        const focusKey = `${location.key}:${taskId}`;
-        if (
-            shouldFocusNotificationTarget(location.state)
-            && focusedNotificationTaskRef.current !== focusKey
-        ) {
-            focusedNotificationTaskRef.current = focusKey;
-            target?.focus({ preventScroll: true });
+        if (taskList?.locationKey !== location.key || !directTaskId || displayedAnchorRef.current === location.key) return;
+        const target = document.getElementById(`task-${directTaskId}`);
+        if (!target) return;
+        displayedAnchorRef.current = location.key;
+        if (savedTaskIdRef.current === directTaskId || shouldFocusNotificationTarget(location.state)) {
+            target.focus({ preventScroll: true });
         }
-        target?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, [location.key, location.state, searchParams, tasks]);
+        savedTaskIdRef.current = null;
+        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, [directTaskId, location.key, location.state, taskList]);
 
     /** 필터 하나를 URL에 저장하고 페이지·직접 진입 anchor를 초기화합니다. */
     function setFilter(name: string, value: string) {
@@ -358,9 +375,10 @@ function ProjectTasksPage() {
     async function persistForm() {
         if (!form || !currentWorkspace || !context) return;
         setSubmitting(true);
-        const response = form.taskId === null
-            ? await createProjectTask(currentWorkspace.workspaceId, projectId, form, context)
-            : await updateProjectTask(currentWorkspace.workspaceId, projectId, form.taskId, { ...form, expectedVersion: form.expectedVersion! }, context);
+        const response = await (form.taskId === null
+            ? createProjectTask(currentWorkspace.workspaceId, projectId, form, context)
+            : updateProjectTask(currentWorkspace.workspaceId, projectId, form.taskId, { ...form, expectedVersion: form.expectedVersion! }, context)
+        ).catch(toApiFailureResponse);
         setSubmitting(false);
         if (!response.success) {
             if (response.errorCode === 'TASK_VERSION_CONFLICT') {
@@ -382,6 +400,10 @@ function ProjectTasksPage() {
         initialFormRef.current = null;
         setDueDateConfirmationOpen(false);
         const next = new URLSearchParams(searchParams);
+        savedTaskIdRef.current = response.data.task.taskId;
+        // 저장한 활성 작업의 위치는 이전 목록의 페이지가 아니라 anchor 조회로 결정합니다.
+        next.delete('deletedState');
+        next.delete('page');
         next.set('taskId', String(response.data.task.taskId));
         // 저장 성공으로 발생한 Query 이동은 닫힘 상태가 렌더링되기 전이라도 미저장 이탈로 취급하지 않습니다.
         allowSuccessfulSaveNavigationRef.current = true;
@@ -390,7 +412,6 @@ function ProjectTasksPage() {
             allowSuccessfulSaveNavigationRef.current = false;
         }, 0);
         setFeedback({ type: 'success', message: response.message ?? '작업을 저장했습니다.' });
-        await refreshTasks(1);
     }
 
     /** 날짜 범위 자체를 먼저 검증한 뒤 Project 마감일 초과만 별도 확인 단계로 보냅니다. */
@@ -414,22 +435,25 @@ function ProjectTasksPage() {
 
     /** 상태 전이 성공 후 마지막 활성 작업이면 Project 업로드 완료 전환을 선택적으로 제안합니다. */
     async function changeStatus(task: ProjectTask, status: TaskStatus, reason?: string) {
-        if (!currentWorkspace || !context) return;
+        if (!currentWorkspace || !context || submitting || listState) return;
+        const requestId = latestTaskRequestIdRef.current;
         setSubmitting(true);
-        const response = await changeProjectTaskStatus(currentWorkspace.workspaceId, projectId, task.taskId, { status, rejectionReason: reason, expectedVersion: task.version }, context);
+        const response = await changeProjectTaskStatus(currentWorkspace.workspaceId, projectId, task.taskId, { status, rejectionReason: reason, expectedVersion: task.version }, context).catch(toApiFailureResponse);
         setSubmitting(false);
+        // 저장 중 페이지나 필터가 바뀌었다면 이전 조건으로 최신 목록을 덮어쓰지 않습니다.
+        if (requestId !== latestTaskRequestIdRef.current) return;
         if (!response.success) {
             const rejectionError = response.errors?.find(error => error.field === 'rejectionReason');
             if (reason) setRejectionReasonError(rejectionError?.reason ?? response.message);
             else setFeedback({ type: 'error', message: response.message });
-            await refreshTasks(page);
+            await refreshTasks(page, true);
             return;
         }
         setRejectionTask(null);
         setRejectionReason('');
         setRejectionReasonError('');
         setFeedback({ type: 'success', message: response.message ?? '상태를 변경했습니다.' });
-        await refreshTasks(page);
+        await refreshTasks(page, true);
         if (response.data.suggestProjectUpload && project) setUploadPromptOpen(true);
     }
 
@@ -537,9 +561,9 @@ function ProjectTasksPage() {
                 <label><span>내 작업만</span><input type="checkbox" checked={searchParams.get('mineOnly') === 'true'} onChange={event => setFilter('mineOnly', event.target.checked ? 'true' : '')} /></label>
             </FilterCard>
 
-            <div className="project-task-list">
+            <div className="project-task-list" aria-busy={listState === 'loading' || listState === 'refreshing'}>
                 {listState === 'loading' ? <p role="status">작업을 불러오는 중입니다.</p>
-                    : listState ? <FeedbackMessage type="error" message={listState.message} onRetry={isRetryableReadError(listState.errorCode) ? () => void refreshTasks(requestedPage) : undefined} />
+                    : listState && listState !== 'refreshing' ? <FeedbackMessage type="error" message={listState.message} onRetry={isRetryableReadError(listState.errorCode) ? () => void refreshTasks(requestedPage) : undefined} />
                     : tasks.length === 0 ? <div className="projects-empty"><strong>{deletedOpen ? '삭제된 작업이 없습니다.' : '조건에 맞는 작업이 없습니다.'}</strong></div> : tasks.map(task => (
                     <article key={task.taskId} id={`task-${task.taskId}`} tabIndex={-1} className={`project-task-card${task.deletedAt ? ' project-task-card--deleted' : ''}${Number(searchParams.get('taskId')) === task.taskId ? ' project-task-card--anchored' : ''}`}>
                         <div className="project-task-card__main">
@@ -550,21 +574,43 @@ function ProjectTasksPage() {
                         </div>
                         <dl className="project-task-card__meta"><div><dt>담당자</dt><dd>{task.assigneeName}</dd></div><div><dt>일정</dt><dd>{formatSchedule(task.startDate, task.endDate)}</dd></div><div><dt>지급 예정 금액</dt><dd>{task.workerAmount === undefined ? '확인 권한 없음' : `${formatMoney(task.workerAmount)}원`}</dd></div></dl>
                         <div className="project-task-card__actions">
-                            {!task.deletedAt && task.canChangeStatus && task.status === 'WAITING' && <button type="button" onClick={() => void changeStatus(task, 'PROGRESS')}>작업 시작</button>}
-                            {!task.deletedAt && task.canChangeStatus && task.status === 'PROGRESS' && <button type="button" onClick={() => void changeStatus(task, 'REVIEW')}>검토 요청</button>}
-                            {!task.deletedAt && task.canChangeStatus && task.status === 'REVIEW' && <><button type="button" onClick={() => void changeStatus(task, 'COMPLETED')}>완료 승인</button><button type="button" onClick={() => { setRejectionTask(task); setRejectionReason(''); setRejectionReasonError(''); }}>반려</button></>}
-                            {!task.deletedAt && task.canChangeStatus && task.status === 'COMPLETED' && <button type="button" onClick={() => void changeStatus(task, 'REVIEW')}>완료 취소</button>}
-                            {task.canEdit && <button type="button" onClick={() => openForm(task)}>수정</button>}
+                            {!task.deletedAt && task.canChangeStatus && (
+                                <button
+                                    type="button"
+                                    aria-disabled={submitting || listState === 'refreshing'}
+                                    onClick={() => void changeStatus(task, STATUS_ACTIONS[task.status].next)}
+                                >
+                                    {STATUS_ACTIONS[task.status].label}
+                                </button>
+                            )}
+                            {!task.deletedAt && task.canChangeStatus && task.status === 'REVIEW' && <button type="button" disabled={submitting || listState === 'refreshing'} onClick={() => { setRejectionTask(task); setRejectionReason(''); setRejectionReasonError(''); }}>반려</button>}
+                            {task.canEdit && <button type="button" disabled={submitting || listState === 'refreshing'} onClick={() => openForm(task)}>수정</button>}
                             <button type="button" onClick={() => void openHistory(task)}>이력</button>
-                            {(task.canDelete || task.canRestore) && <button type="button" className="danger-text-button" onClick={() => setDeletionTask(task)}>{task.deletedAt ? '복원' : '삭제'}</button>}
+                            {(task.canDelete || task.canRestore) && <button type="button" disabled={submitting || listState === 'refreshing'} className="danger-text-button" onClick={() => setDeletionTask(task)}>{task.deletedAt ? '복원' : '삭제'}</button>}
                         </div>
                     </article>
                 ))}
             </div>
-            {!listState && totalPages > 1 && <nav className="project-task-pagination" aria-label="작업 페이지"><button type="button" disabled={page <= 1} onClick={() => moveToPage(page - 1)}>이전</button><span>{page} / {totalPages}</span><button type="button" disabled={page >= totalPages} onClick={() => moveToPage(page + 1)}>다음</button></nav>}
-            <button type="button" className="deleted-task-toggle" onClick={() => { const next = !deletedOpen; setDeletedOpen(next); const params = new URLSearchParams(searchParams); if (next) params.set('deletedState', 'DELETED'); else params.delete('deletedState'); params.delete('taskId'); params.delete('page'); setSearchParams(params, { replace: true }); }}>{deletedOpen ? '활성 작업 보기' : deletedCount === null ? '삭제된 작업 보기' : `삭제된 작업 ${deletedCount}개`}</button>
+            {(!listState || listState === 'refreshing') && totalPages > 1 && <nav className="project-task-pagination" aria-label="작업 페이지"><button type="button" disabled={page <= 1} onClick={() => moveToPage(page - 1)}>이전</button><span>{page} / {totalPages}</span><button type="button" disabled={page >= totalPages} onClick={() => moveToPage(page + 1)}>다음</button></nav>}
+            <button type="button" className="deleted-task-toggle" onClick={() => setFilter('deletedState', deletedOpen ? '' : 'DELETED')}>
+                {deletedOpen ? '활성 작업 보기' : deletedCount === null ? '삭제된 작업 보기' : `삭제된 작업 ${deletedCount}개`}
+            </button>
 
-            {form && <ModalDialog titleId="task-form-title" closeDisabled={submitting} title={dueDateConfirmationOpen ? '프로젝트 마감일을 넘습니다' : form.taskId ? '작업 수정' : '작업 추가'} description={dueDateConfirmationOpen && project.dueDate ? `프로젝트 마감일은 ${project.dueDate}, 작업 종료일은 ${form.endDate}입니다.` : '작업 종류와 담당자, 일정과 금액을 입력합니다.'} onRequestClose={() => dueDateConfirmationOpen ? setDueDateConfirmationOpen(false) : closeForm()}>{dueDateConfirmationOpen ? <div className="project-task-dialog-body"><p>일정을 다시 확인해 주세요. 그대로 저장해도 프로젝트 마감일은 변경되지 않습니다.</p><div><button type="button" disabled={submitting} onClick={() => setDueDateConfirmationOpen(false)}>돌아가기</button><button type="button" className="primary-button" disabled={submitting} onClick={() => void persistForm()}>그래도 저장</button></div></div> : <form className="project-task-form" noValidate onSubmit={event => void submitForm(event)}>
+            {form && <ModalDialog
+                titleId="task-form-title"
+                closeDisabled={submitting}
+                title={dueDateConfirmationOpen ? '프로젝트 마감일을 넘습니다' : form.taskId ? '작업 수정' : '작업 추가'}
+                description={dueDateConfirmationOpen && project.dueDate
+                    ? `프로젝트 마감일은 ${project.dueDate}, 작업 종료일은 ${form.endDate}입니다.`
+                    : '작업 종류와 담당자, 일정과 금액을 입력합니다.'}
+                onRequestClose={() => dueDateConfirmationOpen ? setDueDateConfirmationOpen(false) : closeForm()}
+            >{dueDateConfirmationOpen ? <div className="project-task-dialog-body">
+                <p>일정을 다시 확인해 주세요. 그대로 저장해도 프로젝트 마감일은 변경되지 않습니다.</p>
+                <div>
+                    <button ref={dueDateBackRef} type="button" disabled={submitting} onClick={() => setDueDateConfirmationOpen(false)}>돌아가기</button>
+                    <button type="button" className="primary-button" disabled={submitting} onClick={() => void persistForm()}>그래도 저장</button>
+                </div>
+            </div> : <form ref={taskFormRef} className="project-task-form" noValidate onSubmit={event => void submitForm(event)}>
                 {fieldErrors.form && <div className="project-task-form__wide"><FeedbackMessage type="error" message={fieldErrors.form} /></div>}
                 <label>
                     작업 종류 (필수)

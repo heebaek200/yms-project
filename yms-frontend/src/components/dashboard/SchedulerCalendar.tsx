@@ -24,7 +24,7 @@ export type SchedulerDateRange = {
 
 type SchedulerCalendarProps = {
     events: EventInput[];
-    isLoading: boolean;
+    queryState: 'loading' | 'success' | 'error';
 
     onRangeChange: (
         range: SchedulerDateRange
@@ -48,7 +48,7 @@ export type SchedulerEventClickData = {
  */
 function SchedulerCalendar({
     events,
-    isLoading,
+    queryState,
     onRangeChange,
     onEventClick
 }: SchedulerCalendarProps) {
@@ -104,7 +104,7 @@ function SchedulerCalendar({
     return (
         <div
             className="scheduler-calendar"
-            aria-busy={isLoading}
+            aria-busy={queryState === 'loading'}
         >
             <FullCalendar
                 plugins={[
@@ -193,8 +193,8 @@ function SchedulerCalendar({
 
                 listItemEventClass="scheduler-calendar__list-event"
 
-                /* 목록 View는 로딩 완료 후에만 실제 빈 결과 문구를 표시합니다. */
-                noEventsContent={isLoading ? '' : '일정이 없습니다.'}
+                /* 조회에 성공한 경우에만 빈 목록을 안내합니다. */
+                noEventsContent={queryState === 'success' ? '일정이 없습니다.' : ''}
 
                 /* 일정 */
                 eventClass="scheduler-calendar__event"
@@ -240,7 +240,7 @@ function SchedulerCalendar({
             />
 
             {/* FullCalendar의 View 종류와 관계없이 같은 위치와 문구로 로딩 상태를 표시합니다. */}
-            {isLoading && (
+            {queryState === 'loading' && (
                 <div
                     className="scheduler-calendar__loading"
                     role="status"

@@ -39,6 +39,7 @@
 /* 항목 사이의 간격은 목록 자체에서 관리해 빈 상태와 레이아웃을 분리합니다. */
 .deadline-feed__list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
 
     margin: 0;
@@ -53,6 +54,7 @@
 
 .deadline-feed__button {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
 
     width: 100%;
@@ -86,12 +88,10 @@
 
 .deadline-feed__project-title {
     min-width: 0;
-    overflow: hidden;
+    overflow-wrap: anywhere;
 
     font-size: var(--font-size-base);
     line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .deadline-feed__status {
@@ -210,14 +210,6 @@
 
     50% {
         opacity: 1;
-    }
-}
-
-/* 작은 화면에서는 긴 프로젝트 제목을 생략하지 않고 여러 줄로 제공합니다. */
-@media (max-width: 520px) {
-
-    .deadline-feed__project-title {
-        white-space: normal;
     }
 }
 

@@ -4,6 +4,7 @@ import { Link, useNavigate } from 'react-router';
 import {
     cancelWorkspaceMemberInvitation,
     createWorkspaceMemberInvitation,
+    getInvitationEmailError,
     getWorkspaceSentInvitationPage,
     type WorkspaceInvitationListRequest,
     isWorkspaceInvitationExpired
@@ -218,6 +219,7 @@ function MemberManagement({
         useState<WorkspaceDepartureImpact | null>(null);
     const [checkingDepartureMemberId, setCheckingDepartureMemberId] =
         useState<number | null>(null);
+    const departureRequestId = useRef(0);
     const [ownerRemovalEmail, setOwnerRemovalEmail] = useState('');
     const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
     const [inviteEmail, setInviteEmail] = useState('');
@@ -273,8 +275,15 @@ function MemberManagement({
         });
     }, [loadActiveOwnerCount]);
 
+    /** 뒤늦게 완료된 제외 영향 조회가 사용자가 새로 선택한 모달을 덮지 않도록 합니다. */
+    const cancelDepartureCheck = () => {
+        departureRequestId.current++;
+        setCheckingDepartureMemberId(null);
+    };
+
     /** 선택한 멤버의 현재 권한을 복사해 권한 변경 모달을 엽니다. */
     const openRoleModal = (member: WorkspaceMember) => {
+        cancelDepartureCheck();
         setRestoreRoleSubmit(false);
         setEditingMember(member);
         setSelectedWorkspaceRole(member.workspaceRole);
@@ -432,6 +441,7 @@ function MemberManagement({
     const openRemoveMemberModal = async (member: WorkspaceMember) => {
         if (!user || checkingDepartureMemberId !== null) return;
 
+        const requestId = ++departureRequestId.current;
         try {
             setCheckingDepartureMemberId(member.workspaceMemberId);
             setMemberFeedback(null);
@@ -441,6 +451,7 @@ function MemberManagement({
                 member.workspaceMemberId,
                 user.userId
             );
+            if (requestId !== departureRequestId.current) return;
 
             if (!response.success) {
                 setMemberFeedback({ type: 'error', message: response.message });
@@ -457,13 +468,14 @@ function MemberManagement({
             setRemovingMember(member);
             setOwnerRemovalEmail('');
         } catch (error) {
+            if (requestId !== departureRequestId.current) return;
             console.error(error);
             setMemberFeedback({
                 type: 'error',
                 message: '멤버 제외 영향을 확인하지 못했습니다.'
             });
         } finally {
-            setCheckingDepartureMemberId(null);
+            if (requestId === departureRequestId.current) setCheckingDepartureMemberId(null);
         }
     };
 
@@ -544,9 +556,9 @@ function MemberManagement({
             );
 
             if (!response.success) {
-                const fieldError = response.errors?.find(error => error.field === 'email');
+                const fieldError = getInvitationEmailError(response);
                 if (fieldError) {
-                    setInviteEmailError(fieldError.reason);
+                    setInviteEmailError(fieldError);
                     window.requestAnimationFrame(() => inviteEmailRef.current?.focus());
                 } else {
                     setModalError(response.message);
@@ -634,6 +646,7 @@ function MemberManagement({
                         id="member-invite-trigger"
                         aria-haspopup="dialog"
                         onClick={() => {
+                            cancelDepartureCheck();
                             setInviteEmail('');
                             setInviteEmailError('');
                             setModalError(null);
@@ -863,6 +876,7 @@ function MemberManagement({
                                             type="button"
                                             className="settings-button settings-button--danger"
                                             onClick={() => {
+                                                cancelDepartureCheck();
                                                 setModalError(null);
                                                 setCancellingInvitation(invitation);
                                             }}
@@ -1224,7 +1238,7 @@ function MemberManagement({
                                 }}
                             />
                             {inviteEmailError && (
-                                <p id="member-invite-email-error" className="settings-field__error">{inviteEmailError}</p>
+                                <p id="member-invite-email-error" className="settings-field__error" role="alert">{inviteEmailError}</p>
                             )}
                         </div>
                         <div className="settings-form__actions">

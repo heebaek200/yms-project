@@ -48,7 +48,6 @@ function DashboardSchedule({
     const navigate = useNavigate();
 
     const [retry, setRetry] = useState(0);
-    const [isLoading, setIsLoading] = useState(true);       // 초기 호출 동작 중 로딩
     const [mockData, setMockData] = useState<DashboardScheduleResponse | null>(null);
 
     const [dateRange, setDateRange] =
@@ -92,7 +91,6 @@ function DashboardSchedule({
          */
         const loadDashboardSchedule = async () => {
             try {
-                setIsLoading(true);
                 // 재조회 중 이전 성공 또는 오류 응답이 현재 조건의 결과처럼 남지 않도록 비웁니다.
                 setMockData(null);
 
@@ -136,11 +134,6 @@ function DashboardSchedule({
                     message: '일정을 불러오지 못했습니다.',
                     errors: null
                 });
-
-            } finally {
-                if (isCurrentRequest) {
-                    setIsLoading(false);
-                }
             }
         };
 
@@ -175,11 +168,12 @@ function DashboardSchedule({
         }
 
         // View 전환 직후 빈 결과가 먼저 보이지 않도록 범위 변경 시점에 즉시 로딩으로 전환합니다.
-        setIsLoading(true);
         setMockData(null);
         setDateRange(range);
     };
 
+    // 실패와 빈 응답 모두 이벤트가 없으므로 조회 상태는 응답 자체에서 판별합니다.
+    const queryState = mockData === null ? 'loading' : mockData.success ? 'success' : 'error';
     const calendarEvents = mockData?.success
         ? toFullCalendarEvents(
             mockData.data.calendarEvents
@@ -206,7 +200,7 @@ function DashboardSchedule({
                 )}
                 <SchedulerCalendar
                     events={calendarEvents}
-                    isLoading={isLoading}
+                    queryState={queryState}
                     onRangeChange={handleRangeChange}
                     onEventClick={handleEventClick}
                 />
@@ -217,7 +211,7 @@ function DashboardSchedule({
                 {!failure && (
                     <DeadlineFeed
                         deadlines={todayDeadlines}
-                        isLoading={isLoading}
+                        isLoading={queryState === 'loading'}
                         onDeadlineClick={handleDeadlineClick}
                     />
                 )}
