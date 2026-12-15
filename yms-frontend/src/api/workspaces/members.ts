@@ -409,16 +409,28 @@ export function subscribeMockWorkspaceRoleChanges(
     };
 }
 
-/** 성공한 권한 변경만 화면에 알리고 다른 탭에는 Mock 초기화 후 남지 않는 일회성 신호를 보냅니다. */
+/** 다른 탭의 변경으로 화면에서 확인한 권한이 만료된 경우에만 사용하는 Mock 내부 결과입니다. */
+const roleChanged = {
+    success: false,
+    errorCode: 'WORKSPACE_MEMBER_ROLE_CHANGED',
+    message: '요청을 적용하지 않았습니다. 목록에서 최신 권한을 확인한 뒤 다시 시도해 주세요.',
+    errors: null
+} as const;
+
+/**
+ * 성공한 권한 변경만 화면과 다른 탭에 알립니다.
+ * @param reviewedRole 모달에서 확인한 권한. REST 요청에 포함하지 않는 Mock의 동시성 검사 값입니다.
+ */
 export async function updateWorkspaceMemberRole(
     workspaceId: number,
     workspaceMemberId: number,
     workspaceRole: WorkspaceRole,
-    actorUserId: number
+    actorUserId: number,
+    reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
 
-    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local');
+    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local', reviewedRole);
 }
 
 /** OWNER만 멤버 권한을 바꾸며 마지막 ACTIVE OWNER의 강등을 차단합니다. */
@@ -427,7 +439,8 @@ function applyWorkspaceMemberRole(
     workspaceMemberId: number,
     workspaceRole: WorkspaceRole,
     actorUserId: number,
-    source: 'local' | 'remote'
+    source: 'local' | 'remote',
+    reviewedRole?: WorkspaceRole
 ): WorkspaceMemberResponse {
     const members = getMemberStore(workspaceId);
     const actor = members.find(member => member.userId === actorUserId);
@@ -452,6 +465,9 @@ function applyWorkspaceMemberRole(
             errors: null
         };
     }
+
+    // 확인을 마친 뒤 다른 탭에서 OWNER가 됐다면 일반 권한 변경으로 강등하지 않습니다.
+    if (reviewedRole !== undefined && target.workspaceRole !== reviewedRole) return roleChanged;
 
     const activeOwnerCount = members.filter(member => (
         member.status === 'ACTIVE' && member.workspaceRole === 'OWNER'
@@ -501,11 +517,13 @@ function applyWorkspaceMemberRole(
 /**
  * OWNER는 자신을 제외한 멤버를, ADMIN은 일반 MEMBER만 제작팀에서 제외합니다.
  * 제외는 이력을 보존하도록 REMOVED 상태와 처리 시각만 갱신합니다.
+ * @param reviewedRole 제외 모달에서 확인한 권한. Mock의 변경 큐 안에서만 대조합니다.
  */
 export async function removeWorkspaceMember(
     workspaceId: number,
     workspaceMemberId: number,
-    actorUserId: number
+    actorUserId: number,
+    reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
     return withWorkspaceMutation(workspaceId, () => {
@@ -517,6 +535,7 @@ export async function removeWorkspaceMember(
         if (!actor || actor.status !== 'ACTIVE' || actor.workspaceRole === 'MEMBER') return { success: false, errorCode: 'WORKSPACE_MEMBER_REMOVE_FORBIDDEN', message: '멤버를 제외할 권한이 없습니다.', errors: null };
         if (!target || target.status !== 'ACTIVE') return { success: false, errorCode: 'WORKSPACE_MEMBER_NOT_ACTIVE', message: '활동 중인 멤버를 찾을 수 없습니다.', errors: null };
         if (target.userId === actorUserId) return { success: false, errorCode: 'SELF_REMOVE_NOT_ALLOWED', message: '자기 자신은 제작팀에서 제외할 수 없습니다.', errors: null };
+        if (reviewedRole !== undefined && target.workspaceRole !== reviewedRole) return roleChanged;
         if (actor.workspaceRole === 'ADMIN' && target.workspaceRole !== 'MEMBER') return { success: false, errorCode: 'ADMIN_TARGET_FORBIDDEN', message: '관리자는 일반 멤버만 제외할 수 있습니다.', errors: null };
         if (countOwnedProjects(workspaceId, target.workspaceMemberId) > 0) return { success: false, errorCode: 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED', message: '소유 중인 프로젝트의 소유자를 먼저 변경해 주세요.', errors: null };
 

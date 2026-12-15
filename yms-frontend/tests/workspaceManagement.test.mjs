@@ -12,6 +12,8 @@ const {
     createWorkspaceMemberInvitation, getInvitationEmailError, getWorkspaceSentInvitationPage
 } = await vite.ssrLoadModule('/src/api/workspaces/memberInvitations.ts');
 const { addMockWorkspaceInvitation } = await vite.ssrLoadModule('/src/api/workspaces/workspaceInvitationStore.ts');
+const { readWorkspaceMembers, removeWorkspaceMember, updateWorkspaceMemberRole } =
+    await vite.ssrLoadModule('/src/api/workspaces/members.ts');
 
 test('발송 초대는 유효한 대기 건을 먼저 필터링하고 동시 발송 건을 ID 역순으로 페이징한다', async () => {
     const records = Array.from({ length: 22 }, (_, index) => addMockWorkspaceInvitation({
@@ -70,4 +72,27 @@ test('멤버 초대에서 형식·활동 중·대기 중 오류만 이메일에 
     }
     assert.equal(denied.success, false);
     assert.equal(getInvitationEmailError(denied), undefined);
+});
+
+test('다른 탭에서 승격된 멤버는 이전 권한으로 강등하거나 제외할 수 없다', async () => {
+    const role = id => readWorkspaceMembers(1).find(member => member.workspaceMemberId === id);
+    const actor = 24601;
+    const change = (id, next, reviewed) => updateWorkspaceMemberRole(1, id, next, actor, reviewed);
+
+    // 변경 전에 소유자로 승격됐거나, 제외 요청이 처리되는 동안 승격된 경우를 각각 검증합니다.
+    assert.equal((await change(104, 'OWNER', 'MEMBER')).success, true);
+    const [demotion, promotion, removal] = await Promise.all([
+        change(104, 'ADMIN', 'MEMBER'),
+        change(103, 'OWNER', 'ADMIN'),
+        removeWorkspaceMember(1, 103, actor, 'ADMIN')
+    ]);
+    assert.equal(promotion.success, true);
+    assert.equal(demotion.errorCode, 'WORKSPACE_MEMBER_ROLE_CHANGED');
+    assert.equal(removal.errorCode, 'WORKSPACE_MEMBER_ROLE_CHANGED');
+    for (const id of [103, 104]) {
+        assert.equal(role(id).workspaceRole, 'OWNER');
+        assert.equal(role(id).status, 'ACTIVE');
+    }
+    assert.equal((await change(104, 'MEMBER', 'OWNER')).success, true);
+    assert.equal((await change(103, 'ADMIN', 'OWNER')).success, true);
 });

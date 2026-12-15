@@ -205,6 +205,11 @@ function MemberManagement({
         useState<FeedbackState | null>(null);
     const [editingMember, setEditingMember] =
         useState<WorkspaceMember | null>(null);
+    const [changedTarget, setChangedTarget] = useState<{
+        member: WorkspaceMember;
+        action: 'role' | 'remove';
+        message: string;
+    } | null>(null);
     const [selectedWorkspaceRole, setSelectedWorkspaceRole] =
         useState<WorkspaceRole>('MEMBER');
     const [activeOwnerCount, setActiveOwnerCount] = useState<number | null>(null);
@@ -334,6 +339,18 @@ function MemberManagement({
         onDirtyChange(false);
     }, [isDirty, onDirtyChange]);
 
+    /** 다른 탭에서 대상 권한이 바뀌면 이전 확인과 입력을 폐기하고 갱신된 목록에서 다시 시작합니다. */
+    const stopChangedTargetAction = async (member: WorkspaceMember, action: 'role' | 'remove', message: string) => {
+        await memberList.load(memberList.page);
+        setEditingMember(null);
+        setRemovingMember(null);
+        setIsOwnerConfirmationOpen(false);
+        setOwnerConfirmationEmail('');
+        setOwnerRemovalEmail('');
+        setChangedTarget({ member, action, message });
+        onDirtyChange(false);
+    };
+
     /** 권한 변경 후 멤버 목록을 갱신합니다. 자기 권한은 WorkspaceProvider의 변경 구독으로 반영됩니다. */
     const saveRoleChange = async () => {
         if (!editingMember || !user) {
@@ -347,10 +364,15 @@ function MemberManagement({
                 workspaceId,
                 editingMember.workspaceMemberId,
                 selectedWorkspaceRole,
-                user.userId
+                user.userId,
+                editingMember.workspaceRole
             );
 
             if (!response.success) {
+                if (response.errorCode === 'WORKSPACE_MEMBER_ROLE_CHANGED') {
+                    await stopChangedTargetAction(editingMember, 'role', response.message);
+                    return;
+                }
                 setModalError(response.message);
                 return;
             }
@@ -500,10 +522,15 @@ function MemberManagement({
             const response = await removeWorkspaceMember(
                 workspaceId,
                 removingMember.workspaceMemberId,
-                user.userId
+                user.userId,
+                removingMember.workspaceRole
             );
 
             if (!response.success) {
+                if (response.errorCode === 'WORKSPACE_MEMBER_ROLE_CHANGED') {
+                    await stopChangedTargetAction(removingMember, 'remove', response.message);
+                    return;
+                }
                 if (response.errorCode === 'LAST_OWNER_REQUIRED'
                     || response.errorCode === 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED') {
                     const impactResponse = await getWorkspaceMemberDepartureImpact(
@@ -904,6 +931,22 @@ function MemberManagement({
                     <ManagementPagination label="초대 목록 페이지" {...invitationList} />
                 )}
             </section>
+
+            {changedTarget && (
+                <ModalDialog
+                    titleId="member-role-changed-title"
+                    title={`${changedTarget.member.name} 님의 권한이 변경되었습니다`}
+                    description={changedTarget.message}
+                    focusFallback={() => memberFocus(changedTarget.member, changedTarget.action)}
+                    onRequestClose={() => setChangedTarget(null)}
+                >
+                    <div className="settings-form__actions">
+                        <button data-autofocus type="button" className="settings-button" onClick={() => setChangedTarget(null)}>
+                            목록으로 돌아가기
+                        </button>
+                    </div>
+                </ModalDialog>
+            )}
 
             {editingMember && !isOwnerConfirmationOpen && (
                 <ModalDialog

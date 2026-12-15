@@ -21,12 +21,17 @@ import './WorkspaceSettlementPage.css';
 
 type List = { items: SettlementSummary[]; totalCount: number; page: number; size: number };
 type Action = 'confirm' | 'pay' | 'delete';
-type Notice = { type: 'error' | 'success'; message: string };
+type Notice = { listKey: string; settlementId: number | undefined; type: 'error' | 'success'; message: string };
 const ACTIONS = {
     confirm: { title: '정산 확정', help: '작업과 지급액을 확정합니다. 확정을 되돌릴 수 없습니다.', complete: '정산을 확정했습니다.' },
     pay: { title: '지급 완료', help: '실제 지급을 마친 뒤 기록해 주세요. 지급 완료를 되돌릴 수 없습니다.', complete: '지급 완료를 기록했습니다.' },
     delete: { title: '초안 삭제', help: '초안을 삭제하면 포함된 작업을 다시 정산할 수 있습니다.', complete: '초안을 삭제했습니다.' }
 };
+
+/** 처리 결과는 해당 목록 조건과 정산 ID가 일치하는 화면에서만 표시합니다. */
+function matchingNotice(notice: Notice | undefined, listKey: string, settlementId?: number) {
+    return notice?.listKey === listKey && notice.settlementId === settlementId ? notice : undefined;
+}
 
 /** 제작팀과 로그인 사용자 단위로 조회와 변경 상태를 초기화합니다. */
 export default function WorkspaceSettlementPage() {
@@ -60,7 +65,8 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
     const [confirmation, setConfirmation] = useState<{ action: Action; settlement: SettlementDetail }>();
     const [staleDraft, setStaleDraft] = useState<{ settlementId: number; version: number; message: string }>();
     const [changes, setChanges] = useState<SettlementRecalculation>();
-    const [notice, setNotice] = useState<Notice>();
+    const [noticeState, setNotice] = useState<Notice>();
+    const notice = matchingNotice(noticeState, listKey, selectedId);
     const [modalError, setModalError] = useState('');
     const [saving, setSaving] = useState(false);
     const lock = useRef(false);
@@ -80,7 +86,9 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
         setConfirmation(undefined);
         setChanges(undefined);
         setModalError('');
-    }, [location]);
+        // 뒤로 갔다가 다시 돌아와도 이전 지급 결과가 되살아나지 않도록 합니다.
+        setNotice(current => matchingNotice(current, listKey, selectedId));
+    }, [location, listKey, selectedId]);
     useEffect(() => {
         if (selectedId) {
             detailHeading.current?.focus({ preventScroll: true });
@@ -117,7 +125,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             if (response.success) {
                 setDetailState({ id: selectedId, data: response.data });
             } else if (response.errorCode === 'SETTLEMENT_NOT_FOUND') {
-                setNotice({ type: 'error', message: response.message });
+                setNotice({ listKey, settlementId: undefined, type: 'error', message: response.message });
                 setParams(current => {
                     const next = new URLSearchParams(current);
                     next.delete('settlementId');
@@ -130,7 +138,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             if (active) setDetailState({ id: selectedId, error: '정산 상세를 불러오지 못했습니다.' });
         });
         return () => { active = false; };
-    }, [workspaceId, userId, selectedId, reloadDetail, setParams]);
+    }, [workspaceId, userId, selectedId, listKey, reloadDetail, setParams]);
 
     const list = listState?.key === listKey ? listState : undefined;
     const detailResult = detailState?.id === selectedId ? detailState : undefined;
@@ -228,7 +236,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             setModalError(message);
             return;
         }
-        setNotice({ type: 'error', message });
+        setNotice({ listKey, settlementId: selectedId, type: 'error', message });
     }
 
     function beginMutation() {
@@ -262,7 +270,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             setCreateOpen(false);
             setDetailState({ id: response.data.settlementId, data: response.data });
             updateQuery({ settlementId: String(response.data.settlementId) });
-            setNotice({ type: 'success', message: '정산 초안을 생성했습니다.' });
+            setNotice({ listKey, settlementId: response.data.settlementId, type: 'success', message: '정산 초안을 생성했습니다.' });
         } catch {
             if (mounted.current && activeLocation.current === location) setModalError('정산을 생성하지 못했습니다. 다시 시도해 주세요.');
         } finally {
@@ -294,7 +302,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
             if (mounted.current && activeLocation.current === location) {
                 const message = '재계산하지 못했습니다. 다시 시도해 주세요.';
                 if (activeConfirmation) setModalError(message);
-                else setNotice({ type: 'error', message });
+                else setNotice({ listKey, settlementId: selectedId, type: 'error', message });
             }
         } finally {
             finishMutation();
@@ -328,7 +336,7 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
                 setDetailState(undefined);
                 updateQuery({ settlementId: '' }, false, true);
             }
-            setNotice({ type: 'success', message: ACTIONS[action].complete });
+            setNotice({ listKey, settlementId: response.data?.settlementId, type: 'success', message: ACTIONS[action].complete });
         } catch {
             if (mounted.current && activeLocation.current === location) setModalError('정산을 변경하지 못했습니다. 다시 시도해 주세요.');
         } finally {
