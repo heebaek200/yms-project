@@ -28,8 +28,9 @@ import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { createProjectFormGuard } from '../navigation/projectFormGuard';
 import { projectListDestination, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
-import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, PrimaryProjectChangeReasonType, ProjectAccessRole, ProjectDetailResponse, ProjectListItemResponse, ProjectRevenueOption, ProjectVideoType, VideoContentProjectCandidate, VideoContentResponse, YouTubePublicationResponse, YouTubeRemovalReason } from '../types/project';
 import type { ProjectStatus } from '../types/projectGroup';
 import type { WorkspaceChannelListItem } from '../types/workspaceSettings';
@@ -152,9 +153,11 @@ function ProjectsPage() {
     const channels = useMemo(() => channelList && channelList.workspaceId === currentWorkspace?.workspaceId
         ? channelList.items : [], [channelList, currentWorkspace?.workspaceId]);
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
-    const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}:${location.key}`;
+    const viewContextKey = `${context.userId}:${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}:${location.key}`;
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
-    const blocker = useBlocker(({ currentLocation, nextLocation }) => !isConfirmedNavigation() && !allowNavigation.current && dirty && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search));
+    const savingForm = modalOpen && submitting;
+    const formGuard = useMemo(() => createProjectFormGuard({ dirty, saving: savingForm }), [dirty, savingForm]);
+    const blocker = useBlocker(transition => !allowNavigation.current && !!formGuard?.shouldBlock(transition));
 
     // 응답 적용 기준을 Paint 전에 갱신해 이전 제작팀·Route 요청이 새 화면을 덮어쓰지 못하게 합니다.
     useLayoutEffect(() => {
@@ -225,23 +228,35 @@ function ProjectsPage() {
         setInitialForm(current => current.channelId ? current : { ...current, channelId });
     }, [channels, editingProject, modalOpen]);
     useEffect(() => { allowNavigation.current = false; }, [location.pathname]);
-    useLayoutEffect(() => dirty ? registerUnsavedChangesGuard(() => window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) : undefined, [dirty]);
+    useLayoutEffect(() => {
+        if (!formGuard) return;
+        const unregister = registerUnsavedChangesGuard(formGuard.confirmDeparture);
+        const handler = (event: BeforeUnloadEvent) => event.preventDefault();
+        window.addEventListener('beforeunload', handler);
+        return () => {
+            unregister();
+            window.removeEventListener('beforeunload', handler);
+        };
+    }, [formGuard]);
+
     useEffect(() => {
         if (blocker.state !== 'blocked') return;
-        if (!window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) {
+        if (!formGuard?.confirmDeparture()) {
             blocker.reset();
             return;
         }
         setModalOpen(false);
         setEditingProject(null);
         blocker.proceed();
-    }, [blocker]);
-    useEffect(() => {
-        if (!dirty) return;
-        const handler = (event: BeforeUnloadEvent) => event.preventDefault();
-        window.addEventListener('beforeunload', handler);
-        return () => window.removeEventListener('beforeunload', handler);
-    }, [dirty]);
+    }, [blocker, formGuard]);
+
+    // 저장 실패로 입력이 다시 활성화된 뒤 오류 위치에서 키보드로 수정을 이어갑니다.
+    useLayoutEffect(() => {
+        if (savingForm) return;
+        const target = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"], [data-form-error]');
+        target?.focus();
+        target?.closest('label')?.scrollIntoView({ block: 'nearest' });
+    }, [savingForm]);
 
     /** 단일 필터를 URL에 반영하고 페이지를 초기화합니다. */
     const setFilter = (key: string, value: string) => {
@@ -316,6 +331,7 @@ function ProjectsPage() {
 
     /** 미저장 확인을 통과할 때만 모달을 닫습니다. */
     const closeForm = () => {
+        if (savingForm) return;
         if (dirty && !window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 닫을까요?')) return;
         setModalOpen(false); setEditingProject(null); setForm(EMPTY_FORM);
         clearCreateQuery();
@@ -324,6 +340,8 @@ function ProjectsPage() {
     /** 입력값을 API 요청으로 변환해 생성 또는 수정을 수행합니다. */
     const submit = async (event: React.SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
+        if (submitting) return;
+        const submittedForm = event.currentTarget;
         if (!currentWorkspace || !form.videoType) { setErrors(current => ({ ...current, videoType: '기본 콘텐츠 유형을 선택해 주세요.' })); return; }
         let confirmContentPerformanceMove = false;
         if (editingProject && isAdmin && Number(form.projectGroupId || 0) !== (editingProject.projectGroupId ?? 0)) {
@@ -338,8 +356,13 @@ function ProjectsPage() {
         }
         setSubmitting(true); setErrors({});
         const base: SaveProjectRequest = { title: form.title, content: form.content, channelId: Number(form.channelId), projectGroupId: form.projectGroupId ? Number(form.projectGroupId) : null, videoType: form.videoType, status: form.status, dueDate: form.dueDate, plannedUploadDate: form.plannedUploadDate };
-        const response = editingProject ? await updateWorkspaceProject(currentWorkspace.workspaceId, editingProject.projectId, { ...base, confirmContentPerformanceMove }, context) : await createWorkspaceProject(currentWorkspace.workspaceId, base, context);
+        const response = await (editingProject
+            ? updateWorkspaceProject(currentWorkspace.workspaceId, editingProject.projectId, { ...base, confirmContentPerformanceMove }, context)
+            : createWorkspaceProject(currentWorkspace.workspaceId, base, context)
+        ).catch(toApiFailureResponse);
         setSubmitting(false);
+        // 세션 종료 등으로 원래 폼을 벗어난 경우 뒤늦은 응답으로 현재 이력을 교체하지 않습니다.
+        if (formRef.current !== submittedForm || activeViewContextRef.current !== viewContextKey) return;
         if (!response.success) {
             const next: Errors = {};
             response.errors?.forEach(item => {
@@ -347,7 +370,7 @@ function ProjectsPage() {
             });
             if (Object.keys(next).length === 0) next.form = response.message;
             setErrors(next);
-            window.requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()); return;
+            return;
         }
         setModalOpen(false); setEditingProject(null); setFeedback({ type: 'success', message: response.message ?? '프로젝트를 저장했습니다.' });
         if (editingProject) {
@@ -1308,7 +1331,7 @@ type ProjectChoice = {
 };
 
 /** 고정된 소수 선택지를 한눈에 비교할 수 있는 라디오 카드 그룹으로 표시합니다. */
-function ProjectChoiceField({ name, legend, value, options, error, onChange }: { name: string; legend: string; value: string; options: ProjectChoice[]; error?: string; onChange: (value: string) => void }) {
+function ProjectChoiceField({ name, legend, value, options, error, disabled, onChange }: { disabled?: boolean; name: string; legend: string; value: string; options: ProjectChoice[]; error?: string; onChange: (value: string) => void }) {
     const errorId = `${name}-error`;
 
     return (
@@ -1329,6 +1352,7 @@ function ProjectChoiceField({ name, legend, value, options, error, onChange }: {
                     >
                         <input
                             type="radio"
+                            disabled={disabled}
                             required
                             name={name}
                             value={option.value}
@@ -1355,24 +1379,24 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
         }));
 
     return (
-        <form ref={formRef} className="project-form" onSubmit={onSubmit} noValidate>
-            {errors.form && <FeedbackMessage type="error" message={errors.form} />}
+        <form ref={formRef} className="project-form" onSubmit={onSubmit} aria-busy={submitting} noValidate>
+            {errors.form && <div data-form-error tabIndex={-1}><FeedbackMessage type="error" message={errors.form} /></div>}
             {/* 제목과 내용은 자유 입력값이므로 기존 텍스트 필드를 유지합니다. */}
             <label>
                 <span>프로젝트 제목 <em>필수</em></span>
-                <input data-autofocus value={values.title} maxLength={150} required aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'project-title-error' : undefined} onChange={event => onChange('title', event.target.value)} />
+                <input disabled={submitting} data-autofocus value={values.title} maxLength={150} required aria-invalid={Boolean(errors.title)} aria-describedby={errors.title ? 'project-title-error' : undefined} onChange={event => onChange('title', event.target.value)} />
                 {errors.title && <small id="project-title-error" role="alert">{errors.title}</small>}
             </label>
             <label>
                 <span>내용 <em>선택</em></span>
-                <textarea value={values.content} maxLength={2000} rows={4} aria-invalid={Boolean(errors.content)} aria-describedby={errors.content ? 'project-content-error' : undefined} onChange={event => onChange('content', event.target.value)} />
+                <textarea disabled={submitting} value={values.content} maxLength={2000} rows={4} aria-invalid={Boolean(errors.content)} aria-describedby={errors.content ? 'project-content-error' : undefined} onChange={event => onChange('content', event.target.value)} />
                 {errors.content && <small id="project-content-error" role="alert">{errors.content}</small>}
             </label>
 
             {/* 채널은 증가 가능한 자원이고 영상 유형은 고정 선택지이므로 조작 방식을 구분합니다. */}
             <label>
                 <span>채널 <em>필수</em></span>
-                <select value={values.channelId} required aria-invalid={Boolean(errors.channelId)} aria-describedby={errors.channelId ? 'project-channel-id-error' : undefined} onChange={event => onChange('channelId', event.target.value)}>
+                <select disabled={submitting} value={values.channelId} required aria-invalid={Boolean(errors.channelId)} aria-describedby={errors.channelId ? 'project-channel-id-error' : undefined} onChange={event => onChange('channelId', event.target.value)}>
                     <option value="">선택</option>
                     {channels.map(item => <option key={item.channelId} value={item.channelId}>{item.name}</option>)}
                 </select>
@@ -1380,6 +1404,7 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             </label>
             <ProjectChoiceField
                 name="project-video-type"
+                disabled={submitting}
                 legend="기본 콘텐츠 유형"
                 value={values.videoType}
                 options={[
@@ -1393,6 +1418,7 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             {/* 상태 변경은 상세 정보 탭에서 처리하고 생성 시에만 초기 상태 두 개를 제공합니다. */}
             {!edit && <ProjectChoiceField
                 name="project-status"
+                disabled={submitting}
                 error={errors.status}
                 legend="프로젝트 상태"
                 value={values.status}
@@ -1402,7 +1428,7 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             {admin && (
                 <label>
                     <span>프로젝트 그룹 <em>선택</em></span>
-                    <select value={values.projectGroupId} aria-invalid={Boolean(errors.projectGroupId)} aria-describedby={errors.projectGroupId ? 'project-group-id-error' : undefined} onChange={event => onChange('projectGroupId', event.target.value)}>
+                    <select disabled={submitting} value={values.projectGroupId} aria-invalid={Boolean(errors.projectGroupId)} aria-describedby={errors.projectGroupId ? 'project-group-id-error' : undefined} onChange={event => onChange('projectGroupId', event.target.value)}>
                         <option value="">그룹 없음</option>
                         {groups.map(item => <option key={item.projectGroupId} value={item.projectGroupId}>{item.name}</option>)}
                     </select>
@@ -1414,12 +1440,12 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             <div className="project-form__columns">
                 <label>
                     <span>마감일 <em>선택</em></span>
-                    <input type="date" value={values.dueDate} aria-invalid={Boolean(errors.dueDate)} aria-describedby={errors.dueDate ? 'project-due-date-error' : undefined} onChange={event => onChange('dueDate', event.target.value)} />
+                    <input disabled={submitting} type="date" value={values.dueDate} aria-invalid={Boolean(errors.dueDate)} aria-describedby={errors.dueDate ? 'project-due-date-error' : undefined} onChange={event => onChange('dueDate', event.target.value)} />
                     {errors.dueDate && <small id="project-due-date-error" role="alert">{errors.dueDate}</small>}
                 </label>
                 <label>
                     <span>업로드 예정일 <em>선택</em></span>
-                    <input type="date" value={values.plannedUploadDate} aria-invalid={Boolean(errors.plannedUploadDate)} aria-describedby={errors.plannedUploadDate ? 'project-planned-upload-date-error' : undefined} onChange={event => onChange('plannedUploadDate', event.target.value)} />
+                    <input disabled={submitting} type="date" value={values.plannedUploadDate} aria-invalid={Boolean(errors.plannedUploadDate)} aria-describedby={errors.plannedUploadDate ? 'project-planned-upload-date-error' : undefined} onChange={event => onChange('plannedUploadDate', event.target.value)} />
                     {errors.plannedUploadDate && <small id="project-planned-upload-date-error" role="alert">{errors.plannedUploadDate}</small>}
                 </label>
             </div>
