@@ -6,7 +6,7 @@ import type {
     WorkspaceMember,
     WorkspaceMemberStatus
 } from '../../types/workspaceSettings';
-import type { ApiResponse, ApiSuccessResponse } from '../types';
+import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     countOwnedProjects,
@@ -180,6 +180,18 @@ export function findActiveWorkspaceMemberByUserId(
         item.userId === userId && item.status === 'ACTIVE'
     ));
     return member ? toWorkspaceMember(workspaceId, member) : null;
+}
+
+/** 프로젝트 그룹 재무 정보와 채널 단가를 다루는 요청은 처리 직전에 관리 권한을 검사합니다. */
+export function workspaceAdminError(workspaceId: number, userId: number): ApiFailureResponse | null {
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, userId);
+    if (actor?.workspaceRole === 'OWNER' || actor?.workspaceRole === 'ADMIN') return null;
+    return {
+        success: false,
+        errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+        message: actor ? '제작팀 소유자 또는 관리자만 이용할 수 있습니다.' : '현재 제작팀에 접근할 권한이 없습니다.',
+        errors: null
+    };
 }
 
 /** Project Member 후보와 응답 조합에서 최신 Workspace 멤버를 지연 없이 복사해 사용합니다. */

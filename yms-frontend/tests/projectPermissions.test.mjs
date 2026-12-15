@@ -1,0 +1,223 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createServer } from 'vite';
+
+const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+after(() => vite.close());
+
+const projects = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+const tasks = await vite.ssrLoadModule('/src/api/projects/projectTasks.ts');
+const members = await vite.ssrLoadModule('/src/api/projects/projectMembers.ts');
+const youtube = await vite.ssrLoadModule('/src/api/projects/youtube.ts');
+const workspaces = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
+const projectStore = await vite.ssrLoadModule('/src/api/projects/projectStore.ts');
+const taskStore = await vite.ssrLoadModule('/src/api/projects/projectTaskStore.ts');
+
+const owner = { userId: 24601, userName: '테스트 사용자', workspaceRole: 'OWNER' };
+const admin = { userId: 24603, userName: '김관리', workspaceRole: 'ADMIN' };
+const member = { userId: 24604, userName: '이편집', workspaceRole: 'MEMBER' };
+const totals = ['workerAmount', 'directExpenseAmount', 'directRevenueAmount'];
+
+function data(response) {
+    assert.equal(response.success, true, response.message);
+    return response.data;
+}
+
+function denied(response) {
+    assert.equal(response.success, false);
+    assert.equal(Object.hasOwn(response, 'data'), false);
+}
+
+function snapshot(workspaceId, projectId) {
+    const rows = taskStore.readStoredProjectTasks(workspaceId, projectId);
+    return {
+        project: projectStore.readProject(workspaceId, projectId),
+        tasks: rows,
+        histories: rows.map(row => taskStore.readProjectTaskHistories(row.taskId))
+    };
+}
+
+function addMember(userId, userName) {
+    const { workspaceMemberId } = data(workspaces.activateMockWorkspaceMember(1, {
+        userId, name: userName, email: `worker-${userId}@example.test`, roles: ['EDITOR'], profileSetupRequired: false
+    }));
+    return { userId, userName, workspaceMemberId, workspaceRole: 'MEMBER' };
+}
+
+test('uses team 2 VIEW and EDIT permissions even when team 1 OWNER is supplied', async () => {
+    const before = snapshot(2, 31);
+    const list = data(await projects.getWorkspaceProjects(2, {}, owner));
+    const viewer = list.items.find(item => item.projectId === 31);
+    assert.equal(viewer.myAccessRole, 'PROJECT_VIEWER');
+    assert.equal(Object.hasOwn(viewer.currentPerformance, 'estimatedRevenue'), false);
+
+    const project = data(await projects.getWorkspaceProject(2, 31, owner));
+    for (const field of totals) assert.equal(Object.hasOwn(project, field), false, field);
+    const page = data(await tasks.getProjectTasks(2, 31, {}, owner));
+    const task = data(await tasks.getProjectTask(2, 31, 201, owner));
+    assert.deepEqual(page.items, [task]);
+    assert.equal(Object.hasOwn(task, 'workerAmount'), false);
+    assert.equal(task.canEdit, false);
+    assert.equal(task.canChangeStatus, false);
+
+    denied(await projects.updateWorkspaceProjectStatus(2, 31, 'CANCELLED', owner));
+    denied(await tasks.changeProjectTaskStatus(2, 31, 201, { status: 'REVIEW', expectedVersion: task.version }, owner));
+    assert.deepEqual(snapshot(2, 31), before);
+
+    // 같은 팀의 EDIT 참여자는 제작 상태를 저장할 수 있지만 관리자 전용 프로젝트 금액은 받지 않습니다.
+    const edited = data(await projects.updateWorkspaceProjectStatus(2, 32, 'REVIEW', owner));
+    assert.equal(edited.status, 'REVIEW');
+    for (const field of totals) assert.equal(Object.hasOwn(edited, field), false, field);
+    denied(await projects.deleteWorkspaceProject(2, 32, owner));
+    assert.equal(projectStore.readProject(2, 32).status, 'REVIEW');
+});
+
+test('rejects foreign projects, non-members, inactive members and non-participants even with an ADMIN role', async () => {
+    denied(await projects.getWorkspaceProjects(2, {}, admin));
+    const cases = [
+        [1, 31, 201, owner],
+        [2, 31, 201, admin],
+        [1, 11, 101, { ...admin, userId: 24605 }],
+        [1, 11, 101, { ...admin, userId: 24606 }],
+        [1, 15, 151, { ...member, workspaceRole: 'ADMIN' }]
+    ];
+    for (const [workspaceId, projectId, taskId, actor] of cases) {
+        const actualWorkspaceId = projectId === 31 ? 2 : 1;
+        const before = snapshot(actualWorkspaceId, projectId);
+        const responses = await Promise.all([
+            projects.getWorkspaceProject(workspaceId, projectId, actor),
+            tasks.getProjectTasks(workspaceId, projectId, {}, actor),
+            tasks.getProjectTask(workspaceId, projectId, taskId, actor),
+            tasks.getProjectTaskHistories(workspaceId, projectId, taskId, actor),
+            projects.updateWorkspaceProjectStatus(workspaceId, projectId, 'CANCELLED', actor),
+            tasks.deleteProjectTask(workspaceId, projectId, taskId, { expectedVersion: 1 }, actor)
+        ]);
+        responses.forEach(denied);
+        assert.deepEqual(snapshot(actualWorkspaceId, projectId), before);
+    }
+});
+
+test('uses the current OWNER or ADMIN role when a previous MEMBER role is supplied', async () => {
+    for (const user of [owner, admin]) {
+        const actor = { ...user, workspaceRole: 'MEMBER' };
+        const project = data(await projects.getWorkspaceProject(1, 12, actor));
+        for (const field of totals) assert.equal(Object.hasOwn(project, field), true, field);
+        const task = data(await tasks.getProjectTask(1, 12, 111, actor));
+        assert.equal(task.workerAmount, '100000.00');
+        assert.equal(task.canEdit, false);
+    }
+});
+
+test('an EDIT participant cannot reveal or change revenue through a publication with a stale ADMIN role', async () => {
+    const actor = { ...member, workspaceRole: 'ADMIN' };
+    const before = snapshot(1, 11);
+    const response = await youtube.updateYouTubePublicationRevenue(1, 11, 101, 1002, {
+        expectedVersion: 0, revenueOption: 'DISABLED'
+    }, actor);
+    assert.equal(response.errorCode, 'PUBLICATION_REVENUE_FORBIDDEN');
+    assert.deepEqual(snapshot(1, 11), before);
+
+    const project = data(await youtube.syncYouTubePublication(1, 11, 101, 1002, actor));
+    for (const field of totals) assert.equal(Object.hasOwn(project, field), false, field);
+    const content = project.videoContents.find(item => item.videoContentId === 101);
+    assert.equal(Object.hasOwn(content.currentPerformance, 'estimatedRevenue'), false);
+    const publication = content.publications.find(item => item.publicationId === 1002);
+    assert.equal(Object.hasOwn(publication, 'appliedRate'), false);
+    assert.equal(Object.hasOwn(publication, 'revenueOption'), false);
+});
+
+test('rechecks workspace membership when delayed project reads and writes complete', async () => {
+    const actor = addMember(87003, '권한 회수');
+    data(await members.addProjectMembers(1, 15, {
+        workspaceMemberIds: [actor.workspaceMemberId], permissionLevel: 'EDIT'
+    }, owner));
+    const before = snapshot(1, 15);
+    const pending = Promise.all([
+        projects.getWorkspaceProject(1, 15, actor),
+        tasks.getProjectTask(1, 15, 151, actor),
+        projects.updateWorkspaceProjectStatus(1, 15, 'CANCELLED', actor),
+        tasks.deleteProjectTask(1, 15, 151, { expectedVersion: 1 }, actor)
+    ]);
+    workspaces.invalidateMockWorkspaceMembership(1, actor.userId);
+    (await pending).forEach(denied);
+    assert.deepEqual(snapshot(1, 15), before);
+});
+
+async function assignAndChangeAmount(projectId, actor, assigneeProjectMemberId, amount) {
+    const input = { taskTypeId: 1, assigneeProjectMemberId, workerAmount: '100.00' };
+    const created = data(await tasks.createProjectTask(1, projectId, input, member)).task;
+    const update = { ...input, content: '금액 변경', workerAmount: amount, expectedVersion: created.version };
+    const task = data(await tasks.updateProjectTask(1, projectId, created.taskId, update, actor)).task;
+    assert.equal(task.assigneeUserId, actor.userId);
+    assert.equal(task.workerAmount, amount);
+    assert.equal(task.status, 'WAITING');
+    assert.equal(task.settled, false);
+    return task;
+}
+
+async function checkAmounts(projectId, actor, assigned, archived, viewOnly) {
+    const project = data(await projects.getWorkspaceProject(1, projectId, actor));
+    assert.equal(Boolean(project.archivedAt), archived);
+    for (const field of totals) assert.equal(Object.hasOwn(project, field), actor.workspaceRole !== 'MEMBER', field);
+    const page = data(await tasks.getProjectTasks(1, projectId, {}, actor));
+    assert.equal(page.totalCount, assigned.length);
+    await Promise.all(assigned.map(async original => {
+        const [detail, histories] = await Promise.all([
+            tasks.getProjectTask(1, projectId, original.taskId, actor),
+            tasks.getProjectTaskHistories(1, projectId, original.taskId, actor)
+        ]);
+        const task = data(detail);
+        assert.deepEqual(page.items.find(item => item.taskId === task.taskId), task);
+        assert.equal(task.canEdit, !archived && !viewOnly);
+        assert.equal(task.canDelete, !archived && !viewOnly);
+        if (archived || viewOnly) assert.equal(task.canChangeStatus, false);
+        const changes = data(histories).find(item => item.eventType === 'UPDATED').changedFields;
+        assert.ok(changes.some(item => item.field === 'content'));
+        const amount = changes.find(item => item.field === 'workerAmount');
+        if (viewOnly && actor.userId !== original.assigneeUserId) {
+            assert.equal(Object.hasOwn(task, 'workerAmount'), false);
+            assert.equal(amount, undefined);
+        } else {
+            assert.equal(task.workerAmount, original.workerAmount);
+            assert.equal(amount.previousValue, '100.00');
+            assert.equal(amount.nextValue, original.workerAmount);
+        }
+    }));
+}
+
+test('archiving prevents edits without changing task or history amount visibility after EDIT becomes VIEW', async () => {
+    const { projectId } = data(await projects.createWorkspaceProject(1, {
+        title: '보관 전후 작업 금액', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, member));
+    const editor = addMember(87001, '편집 담당자');
+    const viewer = addMember(87002, '열람 담당자');
+    const { activeMembers } = data(await members.addProjectMembers(1, projectId, {
+        workspaceMemberIds: [editor.workspaceMemberId, viewer.workspaceMemberId], permissionLevel: 'EDIT'
+    }, member));
+    const participantId = actor => activeMembers.find(item => item.userId === actor.userId).projectMemberId;
+    const first = await assignAndChangeAmount(projectId, editor, participantId(editor), '200.00');
+    const second = await assignAndChangeAmount(projectId, viewer, participantId(viewer), '300.00');
+    const input = { taskTypeId: first.taskTypeId, assigneeProjectMemberId: first.assigneeProjectMemberId, workerAmount: '400.00' };
+    const extra = data(await tasks.createProjectTask(1, projectId, input, editor)).task;
+    const deleted = data(await tasks.deleteProjectTask(1, projectId, extra.taskId, { expectedVersion: extra.version }, editor));
+    assert.equal(deleted.canRestore, true);
+    data(await members.updateProjectMemberPermission(1, projectId, participantId(viewer), 'VIEW', member));
+    data(await projects.updateWorkspaceProjectStatus(1, projectId, 'UPLOADED', member));
+
+    const actors = [owner, admin, member, editor, viewer];
+    const verify = archived => Promise.all(actors.map(actor =>
+        checkAmounts(projectId, actor, [first, second], archived, actor === viewer)
+    ));
+    await verify(false);
+    data(await projects.setWorkspaceProjectArchived(1, projectId, true, member));
+    await verify(true);
+
+    const before = snapshot(1, projectId);
+    const version = { expectedVersion: first.version };
+    denied(await tasks.updateProjectTask(1, projectId, first.taskId, { ...input, ...version }, editor));
+    denied(await tasks.createProjectTask(1, projectId, input, owner));
+    denied(await tasks.deleteProjectTask(1, projectId, first.taskId, version, member));
+    denied(await tasks.changeProjectTaskStatus(1, projectId, first.taskId, { ...version, status: 'PROGRESS' }, admin));
+    denied(await tasks.restoreProjectTask(1, projectId, deleted.taskId, { expectedVersion: deleted.version }, editor));
+    assert.deepEqual(snapshot(1, projectId), before);
+});

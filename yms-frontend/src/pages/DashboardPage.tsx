@@ -136,7 +136,7 @@ function DashboardContent() {
 
                 const response = await getWorkspaceChannels(
                     currentWorkspace.workspaceId,
-                    { workspaceRole: currentWorkspace.myRole }
+                    dashboardContext.userId
                 );
 
                 if (isCurrentRequest) {
@@ -162,7 +162,7 @@ function DashboardContent() {
         return () => {
             isCurrentRequest = false;
         };
-    }, [currentWorkspace, channelRetry]);
+    }, [currentWorkspace, dashboardContext.userId, channelRetry]);
 
     /** 캘린더의 조회 기간과 보기를 유지하고 일정 필터 카드의 조건만 초기화합니다. */
     const handleFilterReset = () => {

@@ -1,4 +1,6 @@
 import type { WorkspaceRole } from '../../types/workspace';
+import type { WorkspaceMember } from '../../types/workspaceSettings';
+import { resolveProjectAccess } from './projectAccess';
 import type { ProjectStatus } from '../../types/projectGroup';
 import type {
     ProjectDetail,
@@ -79,26 +81,18 @@ function optional(value?: string | null): string | null {
 
 /** 조회 권한이 있는지 제작팀 관리 권한과 활성 참여 정보를 함께 확인합니다. */
 export function canViewProject(project: ProjectDetail, context: Pick<ProjectMutationContext, 'workspaceRole' | 'userId'>): boolean {
-    return context.workspaceRole !== 'MEMBER'
-        || project.members.some(member => member.userId === context.userId && member.active);
-}
-
-/** 수정 권한을 소유자, EDIT 참여자와 제작팀 관리자 기준으로 판정합니다. */
-function canEditProject(project: ProjectDetail, context: ProjectMutationContext): boolean {
-    return context.workspaceRole !== 'MEMBER'
-        || project.ownerWorkspaceMemberId === findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId)?.workspaceMemberId
-        || project.members.some(member => member.userId === context.userId && member.active && member.permission === 'EDIT');
+    return resolveProjectAccess(project, context.userId) !== null;
 }
 
 /** 프로젝트와의 직접 관계를 우선해 목록 카드에 표시할 현재 사용자의 접근 역할을 계산합니다. */
-function getProjectAccessRole(project: ProjectDetail, context: ProjectMutationContext): ProjectAccessRole | null {
-    const member = project.members.find(item => item.userId === context.userId && item.active);
+function getProjectAccessRole(project: ProjectDetail, actor: WorkspaceMember): ProjectAccessRole | null {
+    const member = project.members.find(item => item.workspaceMemberId === actor.workspaceMemberId && item.active);
 
     if (member?.isOwner) return 'PROJECT_OWNER';
     if (member?.permission === 'EDIT') return 'PROJECT_EDITOR';
     if (member?.permission === 'VIEW') return 'PROJECT_VIEWER';
-    if (context.workspaceRole === 'ADMIN') return 'WORKSPACE_ADMIN';
-    if (context.workspaceRole === 'OWNER') return 'WORKSPACE_OWNER';
+    if (actor.workspaceRole === 'ADMIN') return 'WORKSPACE_ADMIN';
+    if (actor.workspaceRole === 'OWNER') return 'WORKSPACE_OWNER';
     return null;
 }
 
@@ -148,30 +142,32 @@ export async function getWorkspaceProjects(
     context: ProjectMutationContext
 ): Promise<ApiResponse<ProjectListPageResponse>> {
     await waitForMockResponse();
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    if (!actor) return { success: false, errorCode: 'FORBIDDEN_WORKSPACE_ACCESS', message: '현재 제작팀에 접근할 권한이 없습니다.', errors: null };
     const view = request.view ?? 'active';
     const page = Math.max(1, request.page ?? 1);
     const pageSize = 6;
     const keyword = request.keyword?.trim().toLocaleLowerCase() ?? '';
 
     const filtered = readProjects()
-        .filter(project => project.workspaceId === workspaceId && canViewProject(project, context))
+        .filter(project => project.workspaceId === workspaceId && getProjectAccessRole(project, actor) !== null)
         .filter(project => view === 'archived' ? project.archivedAt !== null : project.archivedAt === null)
         .filter(project => !request.status || request.status === 'ALL' || project.status === request.status)
         .filter(project => !request.channelId || project.channelId === request.channelId)
         .filter(project => !request.projectGroupId || project.projectGroupId === request.projectGroupId)
-        .filter(project => request.participation !== 'MINE' || project.members.some(member => member.userId === context.userId && member.active))
+        .filter(project => request.participation !== 'MINE' || project.members.some(member => member.workspaceMemberId === actor.workspaceMemberId && member.active))
         .filter(project => !keyword || project.title.toLocaleLowerCase().includes(keyword) || project.content?.toLocaleLowerCase().includes(keyword))
         .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
     const items = filtered.slice((page - 1) * pageSize, page * pageSize).map(project => (
         toProjectListItemResponse(
             project,
             {
-                isParticipant: project.members.some(member => member.userId === context.userId && member.active),
-                // canViewProject를 통과한 항목은 프로젝트 관계 또는 제작팀 관리 역할 중 하나가 반드시 존재합니다.
-                myAccessRole: getProjectAccessRole(project, context) as ProjectAccessRole
+                isParticipant: project.members.some(member => member.workspaceMemberId === actor.workspaceMemberId && member.active),
+                // 권한 필터를 통과한 항목은 프로젝트 관계 또는 제작팀 관리 역할 중 하나가 반드시 존재합니다.
+                myAccessRole: getProjectAccessRole(project, actor) as ProjectAccessRole
             },
             getProjectCurrentPerformance(project),
-            context.workspaceRole
+            actor.workspaceRole
         )
     ));
 
@@ -182,8 +178,9 @@ export async function getWorkspaceProjects(
 export async function getWorkspaceProject(workspaceId: number, projectId: number, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    if (!project || !canViewProject(project, context)) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
-    return { success: true, data: toProjectDetailResponse(project, context.workspaceRole) };
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
+    return { success: true, data: toProjectDetailResponse(project, access.workspaceRole) };
 }
 
 /** ACTIVE 멤버를 소유자 겸 EDIT 참여자로 등록하며 결과물·게시물은 별도 흐름에서 생성합니다. */
@@ -191,7 +188,7 @@ export async function createWorkspaceProject(workspaceId: number, request: SaveP
     await waitForMockResponse();
     const member = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
     if (!member) return { success: false, errorCode: 'WORKSPACE_MEMBER_NOT_ACTIVE', message: '현재 제작팀의 활동 중인 멤버만 프로젝트를 만들 수 있습니다.', errors: null };
-    if (context.workspaceRole === 'MEMBER' && request.projectGroupId != null) {
+    if (member.workspaceRole === 'MEMBER' && request.projectGroupId != null) {
         return { success: false, errorCode: 'PROJECT_GROUP_EDIT_FORBIDDEN', message: '프로젝트 그룹은 제작팀 소유자 또는 관리자만 지정할 수 있습니다.', errors: null };
     }
     const validation = validateProjectRequest(workspaceId, request);
@@ -201,17 +198,18 @@ export async function createWorkspaceProject(workspaceId: number, request: SaveP
     const group = request.projectGroupId ? readProjectGroup(workspaceId, request.projectGroupId) : null;
     const now = new Date().toISOString();
     const created = insertProject({ workspaceId, title: validation.normalized.title, content: validation.normalized.content, channelId: validation.normalized.channel.channelId, channelName: validation.normalized.channel.name, projectGroupId: group?.projectGroupId ?? null, projectGroupName: group?.name ?? null, videoType: request.videoType, status: request.status, ownerWorkspaceMemberId: member.workspaceMemberId, ownerName: member.name, dueDate: validation.normalized.dueDate, plannedUploadDate: validation.normalized.plannedUploadDate, archivedAt: null, updatedAt: now, taskCount: 0, completedTaskCount: 0, isParticipant: true, workerAmount: '0.00', directExpenseAmount: '0.00', directRevenueAmount: '0.00', members: [{ workspaceMemberId: member.workspaceMemberId, userId: member.userId, name: member.name, permission: 'EDIT', active: true, isOwner: true }], statusHistory: [{ status: request.status, changedAt: now, changedByName: context.userName }], videoContents: [] });
-    return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, context.workspaceRole) };
+    return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, member.workspaceRole) };
 }
 
 /** 수정 권한과 ProjectGroup 권한을 분리하고 Project 기본값만 변경합니다. */
 export async function updateWorkspaceProject(workspaceId: number, projectId: number, request: UpdateProjectRequest, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    if (!project || !canEditProject(project, context)) return { success: false, errorCode: 'PROJECT_EDIT_FORBIDDEN', message: '프로젝트를 수정할 권한이 없습니다.', errors: null };
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access?.canEdit) return { success: false, errorCode: 'PROJECT_EDIT_FORBIDDEN', message: '프로젝트를 수정할 권한이 없습니다.', errors: null };
     const validation = validateProjectRequest(workspaceId, request);
     if (validation.errors.length > 0 || !validation.normalized.channel) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '입력값을 다시 확인해 주세요.', errors: validation.errors };
-    const isAdmin = context.workspaceRole !== 'MEMBER';
+    const isAdmin = access.isManager;
     if (!isAdmin && (
         request.projectGroupId !== project.projectGroupId
     )) return { success: false, errorCode: 'PROJECT_GROUP_EDIT_FORBIDDEN', message: '프로젝트 그룹은 제작팀 소유자 또는 관리자만 변경할 수 있습니다.', errors: null };
@@ -228,7 +226,7 @@ export async function updateWorkspaceProject(workspaceId: number, projectId: num
     const group = request.projectGroupId ? readProjectGroup(workspaceId, request.projectGroupId) : null;
     const updated: ProjectDetail = { ...project, title: validation.normalized.title, content: validation.normalized.content, channelId: validation.normalized.channel.channelId, channelName: validation.normalized.channel.name, projectGroupId: isAdmin ? group?.projectGroupId ?? null : project.projectGroupId, projectGroupName: isAdmin ? group?.name ?? null : project.projectGroupName, videoType: request.videoType, status: request.status, dueDate: validation.normalized.dueDate, plannedUploadDate: validation.normalized.plannedUploadDate, archivedAt: project.archivedAt && ACTIVE_STATUSES.includes(request.status) ? null : project.archivedAt, updatedAt: now, statusHistory: request.status === project.status ? project.statusHistory : [...project.statusHistory, { status: request.status, changedAt: now, changedByName: context.userName }] };
     replaceProject(updated);
-    return { success: true, message: '프로젝트를 저장했습니다.', data: toProjectDetailResponse(updated, context.workspaceRole) };
+    return { success: true, message: '프로젝트를 저장했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
 /** 다른 기본 정보를 덮어쓰지 않고 Project 상태와 상태 변경 이력만 갱신합니다. */
@@ -240,14 +238,15 @@ export async function updateWorkspaceProjectStatus(
 ): Promise<ApiResponse<ProjectDetailResponse>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    if (!project || !canEditProject(project, context)) {
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access?.canEdit) {
         return { success: false, errorCode: 'PROJECT_EDIT_FORBIDDEN', message: '프로젝트 상태를 변경할 권한이 없습니다.', errors: null };
     }
     if (!EDITABLE_STATUSES.includes(status)) {
         return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '올바른 프로젝트 상태를 선택해 주세요.', errors: [{ field: 'status', value: status, reason: '올바른 프로젝트 상태를 선택해 주세요.' }] };
     }
     if (status === project.status) {
-        return { success: true, message: '프로젝트 상태가 이미 선택한 값입니다.', data: toProjectDetailResponse(project, context.workspaceRole) };
+        return { success: true, message: '프로젝트 상태가 이미 선택한 값입니다.', data: toProjectDetailResponse(project, access.workspaceRole) };
     }
 
     const now = new Date().toISOString();
@@ -260,28 +259,27 @@ export async function updateWorkspaceProjectStatus(
         statusHistory: [...project.statusHistory, { status, changedAt: now, changedByName: context.userName }]
     };
     replaceProject(updated);
-    return { success: true, message: '프로젝트 상태를 변경했습니다.', data: toProjectDetailResponse(updated, context.workspaceRole) };
+    return { success: true, message: '프로젝트 상태를 변경했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
 /** 완료·취소 프로젝트를 보관하거나 다시 활성 목록으로 복원합니다. */
 export async function setWorkspaceProjectArchived(workspaceId: number, projectId: number, archived: boolean, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    const member = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
-    const canManage = context.workspaceRole !== 'MEMBER' || project?.ownerWorkspaceMemberId === member?.workspaceMemberId;
-    if (!project || !canManage) return { success: false, errorCode: 'PROJECT_ARCHIVE_FORBIDDEN', message: '프로젝트를 보관할 권한이 없습니다.', errors: null };
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access?.canManageProject) return { success: false, errorCode: 'PROJECT_ARCHIVE_FORBIDDEN', message: '프로젝트를 보관할 권한이 없습니다.', errors: null };
     if (archived && project.status !== 'UPLOADED' && project.status !== 'CANCELLED') return { success: false, errorCode: 'PROJECT_STATUS_NOT_ARCHIVABLE', message: '업로드 완료 또는 취소 상태의 프로젝트만 보관할 수 있습니다.', errors: null };
     const updated = { ...project, archivedAt: archived ? new Date().toISOString() : null, updatedAt: new Date().toISOString() };
     replaceProject(updated);
-    return { success: true, message: archived ? '프로젝트를 보관했습니다.' : '프로젝트를 활성 목록으로 복원했습니다.', data: toProjectDetailResponse(updated, context.workspaceRole) };
+    return { success: true, message: archived ? '프로젝트를 보관했습니다.' : '프로젝트를 활성 목록으로 복원했습니다.', data: toProjectDetailResponse(updated, access.workspaceRole) };
 }
 
 /** 소유자 또는 제작팀 관리자가 프로젝트를 논리 삭제해 모든 일반 조회에서 제외합니다. */
 export async function deleteWorkspaceProject(workspaceId: number, projectId: number, context: ProjectMutationContext, request: DeleteProjectRequest = {}): Promise<ApiResponse<{ projectId: number }>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    const member = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
-    if (!project || (context.workspaceRole === 'MEMBER' && project.ownerWorkspaceMemberId !== member?.workspaceMemberId)) return { success: false, errorCode: 'PROJECT_DELETE_FORBIDDEN', message: '프로젝트를 삭제할 권한이 없습니다.', errors: null };
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access?.canManageProject) return { success: false, errorCode: 'PROJECT_DELETE_FORBIDDEN', message: '프로젝트를 삭제할 권한이 없습니다.', errors: null };
 
     const replacements = new Map(
         request.primaryProjectReassignments?.map(item => [item.videoContentId, item.newPrimaryProjectId]) ?? []
@@ -299,8 +297,8 @@ export async function deleteWorkspaceProject(workspaceId: number, projectId: num
         if (!replacement) return { success: false, errorCode: 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED', message: `${content.title} 콘텐츠의 새 성과 집계 프로젝트를 선택해 주세요.`, errors: null };
 
         const crossesGroupBoundary = project.projectGroupId !== replacement.projectGroupId;
-        if (crossesGroupBoundary && context.workspaceRole === 'MEMBER') return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 집계 프로젝트 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
-        if (!crossesGroupBoundary && !canEditProject(replacement, context)) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '새 성과 집계 프로젝트를 관리할 권한이 없습니다.', errors: null };
+        if (crossesGroupBoundary && !access.isManager) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 집계 프로젝트 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
+        if (!crossesGroupBoundary && !resolveProjectAccess(replacement, context.userId)?.canEdit) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '새 성과 집계 프로젝트를 관리할 권한이 없습니다.', errors: null };
         if (
             crossesGroupBoundary
             && content.cumulativePerformance.includedPublicationCount > 0
@@ -343,9 +341,11 @@ export async function deleteWorkspaceProject(workspaceId: number, projectId: num
 
 /** 프로젝트 그룹 선택지를 관리자 전체 또는 MEMBER가 참여 중인 프로젝트 범위로 제한합니다. */
 export function getProjectGroupOptions(workspaceId: number, context: ProjectMutationContext) {
-    const visibleGroupIds = context.workspaceRole === 'MEMBER'
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    if (!actor) return [];
+    const visibleGroupIds = actor.workspaceRole === 'MEMBER'
         ? new Set(readProjects()
-            .filter(project => project.workspaceId === workspaceId && canViewProject(project, context))
+            .filter(project => project.workspaceId === workspaceId && getProjectAccessRole(project, actor) !== null)
             .map(project => project.projectGroupId)
             .filter((projectGroupId): projectGroupId is number => projectGroupId !== null))
         : null;

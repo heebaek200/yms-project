@@ -10,14 +10,13 @@ import type {
     ChannelIntegrationStatus,
     WorkspaceChannelListItem
 } from '../../types/workspaceSettings';
-import type { WorkspaceRole } from '../../types/workspace';
+import { useAuth } from '../../contexts/AuthContext';
 import FeedbackMessage, { type FeedbackMessageType } from '../common/FeedbackMessage';
 import ModalDialog from '../common/ModalDialog';
 import { normalizeRateInput } from '../../utils/format';
 
 type ChannelManagementProps = {
     workspaceId: number;
-    workspaceRole: WorkspaceRole;
     onDirtyChange: (isDirty: boolean) => void;
 };
 
@@ -74,9 +73,10 @@ function toChannelFormValues(channel: WorkspaceChannelListItem): ChannelFormValu
  */
 function ChannelManagement({
     workspaceId,
-    workspaceRole,
     onDirtyChange
 }: ChannelManagementProps) {
+    const { user } = useAuth();
+    const userId = user?.userId ?? 0;
     const [channels, setChannels] = useState<WorkspaceChannelListItem[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -128,7 +128,7 @@ function ChannelManagement({
 
             const response = await getWorkspaceChannels(
                 workspaceId,
-                { workspaceRole },
+                userId,
                 { activeOnly: false }
             );
 
@@ -146,7 +146,7 @@ function ChannelManagement({
         } finally {
             setIsLoading(false);
         }
-    }, [workspaceId, workspaceRole]);
+    }, [workspaceId, userId]);
 
     useEffect(() => {
         void loadChannels();
@@ -219,10 +219,11 @@ function ChannelManagement({
             const response = editingChannel
                 ? await updateWorkspaceChannel(
                     workspaceId,
+                    userId,
                     editingChannel.channelId,
                     { ...formValues, active: editingChannel.active }
                 )
-                : await createWorkspaceChannel(workspaceId, formValues);
+                : await createWorkspaceChannel(workspaceId, userId, formValues);
 
             if (!response.success) {
                 const nextErrors: ChannelFieldErrors = {};
@@ -291,6 +292,7 @@ function ChannelManagement({
 
             const response = await updateWorkspaceChannel(
                 workspaceId,
+                userId,
                 channel.channelId,
                 {
                     ...toChannelFormValues(channel),
@@ -337,6 +339,7 @@ function ChannelManagement({
 
             const response = await deleteWorkspaceChannel(
                 workspaceId,
+                userId,
                 channel.channelId
             );
 

@@ -170,10 +170,10 @@ function ProjectsPage() {
         if (!currentWorkspace) return;
         const workspaceId = currentWorkspace.workspaceId;
         const requestId = ++latestChannelRequestIdRef.current;
-        const response = await getWorkspaceChannels(workspaceId, { workspaceRole: currentWorkspace.myRole }, { activeOnly: true });
+        const response = await getWorkspaceChannels(workspaceId, context.userId, { activeOnly: true });
         if (requestId !== latestChannelRequestIdRef.current || activeWorkspaceIdRef.current !== workspaceId) return;
         setChannelList({ workspaceId, items: response.success ? response.data : [] });
-    }, [currentWorkspace]);
+    }, [currentWorkspace, context.userId]);
 
     /** query string을 AND 조건으로 전달해 프로젝트 목록을 조회합니다. */
     const loadList = useCallback(async () => {

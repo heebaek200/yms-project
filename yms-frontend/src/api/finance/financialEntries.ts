@@ -128,9 +128,8 @@ function validate(workspaceId: number, kind: FinancialEntryKind, request: SaveFi
 
 /** 현재 제작팀의 선택 가능한 대상과 직접 귀속 이력이 있는 삭제 프로젝트를 제공합니다. */
 export async function listFinancialTargets(workspaceId: number, userId: number): Promise<ApiResponse<FinanceTargetOption[]>> {
-    const member = financeMember(workspaceId, userId);
-    if (!member) return forbidden();
-    const channels = await getWorkspaceChannels(workspaceId, member, { activeOnly: false });
+    if (!financeMember(workspaceId, userId)) return forbidden();
+    const channels = await getWorkspaceChannels(workspaceId, userId, { activeOnly: false });
     if (!financeMember(workspaceId, userId)) return forbidden();
     if (!channels.success) return channels;
     const groupLabels = { COMPLETED: '완료', CANCELLED: '취소' } as const;

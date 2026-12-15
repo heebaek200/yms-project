@@ -7,9 +7,9 @@ after(() => vite.close());
 
 const finance = await vite.ssrLoadModule('/src/api/finance/financialEntries.ts');
 const { financeTargetId, readFinanceQuery } = await vite.ssrLoadModule('/src/pages/financeQuery.ts');
-const { getWorkspaceProjectGroup } = await vite.ssrLoadModule('/src/api/projectGroups/projectGroups.ts');
+const { getWorkspaceProjectGroup, getWorkspaceProjectGroups, getUngroupedProjects, createWorkspaceProjectGroup } = await vite.ssrLoadModule('/src/api/projectGroups/projectGroups.ts');
 const { readProject, removeProject } = await vite.ssrLoadModule('/src/api/projects/projectStore.ts');
-const { deleteWorkspaceChannel } = await vite.ssrLoadModule('/src/api/workspaces/channels.ts');
+const { getWorkspaceChannels, createWorkspaceChannel, deleteWorkspaceChannel } = await vite.ssrLoadModule('/src/api/workspaces/channels.ts');
 const { sumMoney, subtractMoney } = await vite.ssrLoadModule('/src/utils/decimal.ts');
 
 const workspaceId = 1;
@@ -25,7 +25,39 @@ function data(response) {
 
 const list = (query, userId = owner) => finance.listFinancialEntries(workspaceId, userId, 'EXPENSE', query);
 const create = (target, userId = owner, fields = request) => finance.createFinancialEntry(workspaceId, userId, 'EXPENSE', { ...fields, ...target });
-const group = async () => data(await getWorkspaceProjectGroup(workspaceId, 1));
+const group = async () => data(await getWorkspaceProjectGroup(workspaceId, owner, 1));
+
+test('checks current membership before exposing group totals, project candidates or channel rates', async () => {
+    for (const [teamId, actor, errorCode] of [
+        [1, member, 'FORBIDDEN_WORKSPACE_ADMIN'],
+        [2, owner, 'FORBIDDEN_WORKSPACE_ADMIN'],
+        [2, member, 'FORBIDDEN_WORKSPACE_ACCESS'],
+        [7, owner, 'FORBIDDEN_WORKSPACE_ACCESS']
+    ]) {
+        const responses = await Promise.all([
+            getWorkspaceProjectGroup(teamId, actor, 1),
+            getWorkspaceProjectGroups(teamId, actor),
+            getUngroupedProjects(teamId, actor),
+            createWorkspaceProjectGroup(teamId, actor, { name: '권한 검증' }),
+            createWorkspaceChannel(teamId, actor, { name: '권한 검증' }),
+            deleteWorkspaceChannel(teamId, actor, 1)
+        ]);
+        for (const response of responses) {
+            assert.equal(response.errorCode, errorCode);
+            assert.equal(Object.hasOwn(response, 'data'), false);
+        }
+    }
+
+    assert.equal((await getWorkspaceChannels(2, member)).errorCode, 'FORBIDDEN_WORKSPACE_ACCESS');
+    const channels = data(await getWorkspaceChannels(2, owner));
+    assert.ok(channels.length > 0);
+    for (const channel of channels) {
+        assert.equal(Object.hasOwn(channel, 'longFormRate'), false);
+        assert.equal(Object.hasOwn(channel, 'shortFormRate'), false);
+    }
+    assert.ok(data(await getWorkspaceChannels(1, admin))[0].longFormRate);
+    assert.equal(data(await getWorkspaceProjectGroup(1, admin, 1)).projectGroupId, 1);
+});
 
 test('preserves seed totals and shows only directly attributed entries in group and channel filters', async () => {
     const groupDetail = await group();
@@ -98,13 +130,13 @@ test('keeps one record across group detail, new attribution and void history', a
     const moved = data(await finance.updateFinancialEntry(workspaceId, owner, 'EXPENSE', groupEntry.entryId, channelRequest));
     assert.equal(moved.projectGroupId, null);
     assert.equal((await group()).actualCost, originalCost);
-    assert.equal((await deleteWorkspaceChannel(workspaceId, 4)).errorCode, 'CHANNEL_IN_USE');
+    assert.equal((await deleteWorkspaceChannel(workspaceId, owner, 4)).errorCode, 'CHANNEL_IN_USE');
     assert.deepEqual(data(await list({ channelId: 4, entryType: 'STUDIO' })).items.map(entry => entry.entryId), [moved.entryId]);
     data(await finance.voidFinancialEntry(workspaceId, owner, 'EXPENSE', moved.entryId));
     assert.equal(data(await list({ channelId: 4 })).totalCount, 0);
     assert.equal(data(await list({ channelId: 4, status: 'VOIDED' })).items[0].status, 'VOIDED');
     assert.equal((await finance.updateFinancialEntry(workspaceId, owner, 'EXPENSE', moved.entryId, channelRequest)).errorCode, 'INVALID_RESOURCE_STATE');
-    assert.equal((await deleteWorkspaceChannel(workspaceId, 4)).errorCode, 'CHANNEL_IN_USE');
+    assert.equal((await deleteWorkspaceChannel(workspaceId, owner, 4)).errorCode, 'CHANNEL_IN_USE');
 });
 
 test('preserves deleted project attribution until void, and rejects new or edited entries', async () => {

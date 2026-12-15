@@ -1,4 +1,5 @@
 import type { ApiResponse } from '../types';
+import { workspaceAdminError } from '../workspaces/members';
 import type {
     ProjectGroupDetail,
     ProjectGroupProject,
@@ -215,9 +216,12 @@ function validateProjectGroupRequest(
 /** 현재 Workspace의 ProjectGroup을 필터링하고 확정된 상태·날짜 순서로 반환합니다. */
 export async function getWorkspaceProjectGroups(
     workspaceId: number,
+    userId: number,
     request: ProjectGroupListRequest = {}
 ): Promise<ProjectGroupListResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -269,9 +273,12 @@ export async function getWorkspaceProjectGroups(
 /** Workspace 경계를 확인한 뒤 ProjectGroup 상세와 계산된 재무 요약을 반환합니다. */
 export async function getWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number
 ): Promise<ProjectGroupDetailResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -289,9 +296,12 @@ export async function getWorkspaceProjectGroup(
 /** 새 ProjectGroup을 PLANNING 상태로 저장하고 선택한 미연결 Project를 함께 연결합니다. */
 export async function createWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     request: SaveProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const validation = validateProjectGroupRequest(workspaceId, request);
 
     if (validation.errors.length > 0) {
@@ -364,10 +374,13 @@ export async function createWorkspaceProjectGroup(
 /** ProjectGroup 기본 정보와 상태를 변경하되 연결·재무 이력은 그대로 보존합니다. */
 export async function updateWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     request: UpdateProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const currentGroup = readProjectGroup(workspaceId, projectGroupId);
 
     if (!currentGroup) {
@@ -420,9 +433,12 @@ export async function updateWorkspaceProjectGroup(
 /** 활성·삭제 Project 이력과 직접 재무 항목이 모두 없는 빈 ProjectGroup만 삭제합니다. */
 export async function deleteWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number
 ): Promise<ProjectGroupDeleteResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -457,19 +473,25 @@ export async function deleteWorkspaceProjectGroup(
 
 /** ProjectGroup 생성·연결 모달에서 사용할 미연결 Project 목록을 반환합니다. */
 export async function getUngroupedProjects(
-    workspaceId: number
+    workspaceId: number,
+    userId: number
 ): Promise<ProjectListResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     return { success: true, data: readUngroupedProjects(workspaceId) };
 }
 
 /** 진행 가능한 ProjectGroup에 아직 그룹이 없는 Project들을 일괄 연결합니다. */
 export async function addProjectsToProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     request: AddProjectsToProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -531,11 +553,14 @@ export async function addProjectsToProjectGroup(
 /** Project 데이터는 유지하면서 현재 ProjectGroup과의 연결만 해제합니다. */
 export async function removeProjectFromProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     projectId: number,
     request: ProjectGroupContentMoveConfirmationRequest = {}
 ): Promise<ProjectGroupMutationResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
     const project = readProjectsByGroup(projectGroupId).find(
         item => item.projectId === projectId

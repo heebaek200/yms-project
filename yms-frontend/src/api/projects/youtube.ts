@@ -29,6 +29,7 @@ import {
 } from './projectStore';
 import { toProjectDetailResponse } from './projectResponses';
 import { canViewProject } from './projects';
+import { resolveProjectAccess } from './projectAccess';
 
 export type YouTubeContext = { userId: number; userName: string; workspaceRole: WorkspaceRole };
 export type InitialPublicationRequest = {
@@ -140,10 +141,13 @@ function normalizeCustomRate(value?: string | null): string | null {
 
 /** Project의 결과물 관리 권한을 확인합니다. */
 function canManageProject(project: ProjectDetail, context: YouTubeContext) {
-    const member = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    return context.workspaceRole !== 'MEMBER'
-        || project.ownerWorkspaceMemberId === member?.workspaceMemberId
-        || project.members.some(item => item.userId === context.userId && item.active && item.permission === 'EDIT');
+    return resolveProjectAccess(project, context.userId)?.canEdit === true;
+}
+
+/** 공유 콘텐츠의 단가 공개와 그룹 경계 변경에는 실제 제작팀 관리 권한이 필요합니다. */
+function isWorkspaceManager(workspaceId: number, context: YouTubeContext): boolean {
+    const member = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    return member?.workspaceRole === 'OWNER' || member?.workspaceRole === 'ADMIN';
 }
 
 /** 중복 동영상의 연결 Project 중 현재 사용자가 조회할 수 있는 대표 이동 위치만 반환합니다. */
@@ -220,8 +224,9 @@ function recalculateContent(content: VideoContent): VideoContent {
 /** 결과물과 게시물 변경 성공 응답을 현재 Project 상세로 만듭니다. */
 function successDetail(workspaceId: number, projectId: number, context: YouTubeContext, message: string): MutationResponse {
     const project = readProject(workspaceId, projectId);
-    if (!project || !canViewProject(project, context)) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
-    return { success: true, message, data: toProjectDetailResponse(project, context.workspaceRole) };
+    const access = project && resolveProjectAccess(project, context.userId);
+    if (!project || !access) return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '현재 제작팀에서 확인할 수 있는 프로젝트가 없습니다.', errors: null };
+    return { success: true, message, data: toProjectDetailResponse(project, access.workspaceRole) };
 }
 
 /** 변경된 DEFAULT 단가의 권한별 확인 응답을 구성합니다. */
@@ -229,7 +234,7 @@ function visibleConfirmation(record: ConfirmationRecord, impacts: DefaultRateCha
     return {
         confirmationToken: record.token,
         expiresAt: new Date(record.expiresAt).toISOString(),
-        impacts: context.workspaceRole === 'MEMBER'
+        impacts: !isWorkspaceManager(record.workspaceId, context)
             ? impacts.map(({ currentRate: _currentRate, nextRate: _nextRate, estimatedRevenueDelta: _estimatedRevenueDelta, ...publicImpact }) => publicImpact)
             : impacts
     };
@@ -352,7 +357,7 @@ function videoTypeRateImpacts(workspaceId: number, content: VideoContent, videoT
 export async function createProjectVideoContent(workspaceId: number, projectId: number, request: CreateVideoContentRequest, context: YouTubeContext): Promise<MutationResponse> {
     await new Promise(resolve => setTimeout(resolve, 200));
     const project = readProject(workspaceId, projectId);
-    if (!project || project.archivedAt || !canViewProject(project, context) || !canManageProject(project, context)) return { success: false, errorCode: 'VIDEO_CONTENT_FORBIDDEN', message: '콘텐츠를 추가할 권한이 없습니다.', errors: null };
+    if (!project || project.archivedAt || !canManageProject(project, context)) return { success: false, errorCode: 'VIDEO_CONTENT_FORBIDDEN', message: '콘텐츠를 추가할 권한이 없습니다.', errors: null };
     const title = request.title.trim();
     if (!title || title.length > 150) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '콘텐츠 제목은 1자 이상 150자 이하로 입력해 주세요.', errors: [{ field: 'title', value: request.title, reason: '콘텐츠 제목은 1자 이상 150자 이하로 입력해 주세요.' }] };
     if (request.videoType !== 'LONG' && request.videoType !== 'SHORTS') return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '콘텐츠 유형을 선택해 주세요.', errors: [{ field: 'videoType', value: request.videoType, reason: 'LONG 또는 SHORTS' }] };
@@ -375,7 +380,7 @@ export async function createProjectVideoContent(workspaceId: number, projectId: 
         data: duplicateVideoLocation(workspaceId, duplicate.content, duplicate.publication, context)
     };
 
-    const revenueOption: ProjectRevenueOption = context.workspaceRole === 'MEMBER' ? 'DEFAULT' : initialRequest?.revenueOption ?? 'DEFAULT';
+    const revenueOption: ProjectRevenueOption = !isWorkspaceManager(workspaceId, context) ? 'DEFAULT' : initialRequest?.revenueOption ?? 'DEFAULT';
     const customRate = initialRequest && revenueOption === 'CUSTOM' ? normalizeCustomRate(initialRequest.customRevenuePerView) : null;
     if (initialRequest && revenueOption === 'CUSTOM' && customRate === null) return { success: false, errorCode: 'CUSTOM_REVENUE_RATE_REQUIRED', message: '개별 단가는 0 이상의 숫자로 소수점 여섯째 자리까지 입력해 주세요.', errors: [{ field: 'customRevenuePerView', value: initialRequest.customRevenuePerView ?? null, reason: '개별 단가는 0 이상의 숫자로 소수점 여섯째 자리까지 입력해 주세요.' }] };
 
@@ -528,7 +533,7 @@ export async function changeVideoContentPrimaryProject(workspaceId: number, proj
     const reason = request.changeReason?.trim() || null;
     if (reason && reason.length > 255) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '사유 메모는 255자 이하로 입력해 주세요.', errors: [{ field: 'changeReason', value: reason, reason: '255자 이하' }] };
     const crossesGroupBoundary = oldPrimary.projectGroupId !== newPrimary.projectGroupId;
-    if (crossesGroupBoundary && context.workspaceRole === 'MEMBER') return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
+    if (crossesGroupBoundary && !isWorkspaceManager(workspaceId, context)) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
     if (!crossesGroupBoundary && (!canManageProject(oldPrimary, context) || !canManageProject(newPrimary, context))) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '현재와 새 성과 집계 프로젝트를 모두 관리할 수 있어야 합니다.', errors: null };
     if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !request.confirmContentPerformanceMove) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
     const now = new Date().toISOString();
@@ -562,7 +567,7 @@ export async function createYouTubePublication(workspaceId: number, projectId: n
     if (request.supersedesPublicationId != null && request.supersedesPublicationId !== current?.publicationId) return { success: false, errorCode: 'INVALID_PUBLICATION_REPLACEMENT', message: '대체할 게시 중 영상을 다시 확인해 주세요.', errors: null };
     if (current && request.supersedesPublicationId == null) return { success: false, errorCode: 'CURRENT_PUBLICATION_EXISTS', message: `${channel.name}에는 게시 중인 동영상이 있습니다. 기존 동영상을 대체할지 확인해 주세요.`, errors: null };
     if (current && request.supersedesPublicationVersion !== current.version) return { success: false, errorCode: 'YOUTUBE_PUBLICATION_VERSION_CONFLICT', message: '다른 사용자가 대체할 동영상을 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
-    const revenueOption: ProjectRevenueOption = context.workspaceRole === 'MEMBER' ? 'DEFAULT' : request.revenueOption ?? 'DEFAULT';
+    const revenueOption: ProjectRevenueOption = !isWorkspaceManager(workspaceId, context) ? 'DEFAULT' : request.revenueOption ?? 'DEFAULT';
     const customRate = revenueOption === 'CUSTOM' ? normalizeCustomRate(request.customRevenuePerView) : null;
     if (revenueOption === 'CUSTOM' && customRate === null) return { success: false, errorCode: 'CUSTOM_REVENUE_RATE_REQUIRED', message: '개별 단가는 0 이상의 숫자로 소수점 여섯째 자리까지 입력해 주세요.', errors: [{ field: 'customRevenuePerView', value: request.customRevenuePerView ?? null, reason: '0 이상, 소수점 6자리 이하' }] };
     const appliedRate = revenueOption === 'DEFAULT' ? (defaultRate(workspaceId, channelId, target.content.videoType) ?? '0') : revenueOption === 'CUSTOM' ? customRate as string : '0';
@@ -611,7 +616,7 @@ export async function updateYouTubePublication(workspaceId: number, projectId: n
 export async function updateYouTubePublicationRevenue(workspaceId: number, projectId: number, videoContentId: number, publicationId: number, request: UpdatePublicationRevenueRequest, context: YouTubeContext): Promise<MutationResponse> {
     const target = findWritableContent(workspaceId, projectId, videoContentId, context);
     const publication = target?.content.publications.find(item => item.publicationId === publicationId);
-    if (context.workspaceRole === 'MEMBER') return { success: false, errorCode: 'PUBLICATION_REVENUE_FORBIDDEN', message: '예상 수익 설정은 제작팀 소유자 또는 관리자만 변경할 수 있습니다.', errors: null };
+    if (!isWorkspaceManager(workspaceId, context)) return { success: false, errorCode: 'PUBLICATION_REVENUE_FORBIDDEN', message: '예상 수익 설정은 제작팀 소유자 또는 관리자만 변경할 수 있습니다.', errors: null };
     if (!target || !publication) return { success: false, errorCode: 'PUBLICATION_NOT_FOUND', message: 'YouTube 동영상을 찾을 수 없습니다.', errors: null };
     if (request.expectedVersion !== publication.version) return { success: false, errorCode: 'YOUTUBE_PUBLICATION_VERSION_CONFLICT', message: '다른 사용자가 동영상을 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
     if (publication.lifecycleStatus === 'REMOVED' && publication.removalReason === 'INCORRECT') return { success: false, errorCode: 'PUBLICATION_REVENUE_FORBIDDEN', message: '잘못 연결한 동영상은 예상 수익을 설정할 수 없습니다.', errors: null };
