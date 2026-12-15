@@ -156,10 +156,10 @@ function WorkspaceSettlements({ workspaceId, userId, workspaceName }: { workspac
         if (actionMessage) actionError.current?.focus();
     }, [actionMessage]);
 
-    // 충돌로 목록 높이가 달라져도 갱신된 상세 제목과 오류가 한 화면에 보이게 합니다.
+    // 목록 재조회로 상세가 밀려도 제목과 안내를 함께 보여 주고, 사용자가 옮긴 포커스는 유지합니다.
     useEffect(() => {
-        if (!detailError || activeConfirmation || !list || !detailResult) return;
-        if (document.activeElement === detailHeading.current || document.activeElement === document.body) {
+        if (activeConfirmation || !list || !detailResult) return;
+        if (document.activeElement === detailHeading.current || (detailError && document.activeElement === document.body)) {
             detailHeading.current?.scrollIntoView({ block: 'start' });
         }
     }, [detailError, activeConfirmation, list, detailResult]);

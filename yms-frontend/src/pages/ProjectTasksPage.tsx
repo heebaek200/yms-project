@@ -24,7 +24,7 @@ import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
-import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { isConfirmedNavigation, navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { ProjectDetailResponse } from '../types/project';
 import type { ProjectTask, ProjectTaskHistory, SaveProjectTaskRequest, TaskStatus } from '../types/projectTask';
 import type { WorkspaceTaskType } from '../types/workspaceSettings';
@@ -156,12 +156,10 @@ function ProjectTasksPage() {
     const [dueDateConfirmationOpen, setDueDateConfirmationOpen] = useState(false);
     const latestTaskRequestIdRef = useRef(0);
     const displayedAnchorRef = useRef<string | null>(null);
-    const savedTaskIdRef = useRef<number | null>(null);
     const removedRow = useRef<{ page: number; index: number; items: ProjectTask[] } | null>(null);
     const listHeading = useRef<HTMLHeadingElement>(null);
     const taskFormRef = useRef<HTMLFormElement>(null);
     const dueDateBackRef = useRef<HTMLButtonElement>(null);
-    const allowSuccessfulSaveNavigationRef = useRef(false);
 
     const context = useMemo(() => user && currentWorkspace
         ? createContext(user.userId, user.name, currentWorkspace.myRole)
@@ -178,6 +176,7 @@ function ProjectTasksPage() {
         ));
     }, [currentWorkspace, project, user]);
     const formDirty = form !== null && JSON.stringify(form) !== JSON.stringify(initialFormRef.current);
+    const savingForm = form !== null && submitting;
     const directTaskId = Number(searchParams.get('taskId')) || null;
     const requestedPage = Math.max(1, Number(searchParams.get('page')) || 1);
     const deletedOpen = searchParams.get('deletedState') === 'DELETED';
@@ -222,30 +221,30 @@ function ProjectTasksPage() {
         resetTaskDialog();
     }, [location.key, navigationType, projectScope, resetTaskDialog]);
 
-    const blocker = useBlocker(() => !isConfirmedNavigation() && !allowSuccessfulSaveNavigationRef.current && formDirty);
+    const blocker = useBlocker(() => !isConfirmedNavigation() && (savingForm || formDirty));
 
-    /** 앱 내부 Route 이동이 막히면 변경 폐기 여부를 한 번 확인하고 선택에 따라 진행하거나 유지합니다. */
+    /** 전송된 변경은 폐기할 수 없으므로 저장 응답을 기다리는 동안에는 이력 이동을 취소합니다. */
     useEffect(() => {
         if (blocker.state !== 'blocked') return;
-        if (window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) {
+        if (!savingForm && formDirty && window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?')) {
             resetTaskDialog();
             blocker.proceed();
             return;
         }
         blocker.reset();
-    }, [blocker, resetTaskDialog]);
+    }, [blocker, savingForm, formDirty, resetTaskDialog]);
 
     /** Header·제작팀 전환과 브라우저 새로고침에서도 같은 미저장 변경 보호 규칙을 적용합니다. */
     useEffect(() => {
-        if (!formDirty) return;
-        const unregister = registerUnsavedChangesGuard(() => window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?'));
+        if (!formDirty && !savingForm) return;
+        const unregister = registerUnsavedChangesGuard(() => !savingForm && window.confirm('저장하지 않은 변경사항이 있습니다. 변경사항을 버리고 이동할까요?'));
         const handleBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
         window.addEventListener('beforeunload', handleBeforeUnload);
         return () => {
             unregister();
             window.removeEventListener('beforeunload', handleBeforeUnload);
         };
-    }, [formDirty]);
+    }, [formDirty, savingForm]);
 
     /** 현재 URL 필터로 작업 목록을 다시 조회하고 anchor가 있으면 해당 페이지를 선택합니다. */
     const refreshTasks = useCallback(async (requestedPage: number, keepCards = false) => {
@@ -358,11 +357,10 @@ function ProjectTasksPage() {
         const target = document.getElementById(`task-${directTaskId}`);
         if (!target) return;
         displayedAnchorRef.current = location.key;
-        // 이전 모달의 호출 버튼이 사라진 뒤에도 Tab 탐색을 복귀한 카드에서 이어갑니다.
-        if (navigationType === 'POP' || savedTaskIdRef.current === directTaskId || shouldFocusNotificationTarget(location.state)) {
+        // 이력 복귀(POP)와 저장·필터 자동 보정(REPLACE) 후에는 새 카드에서 Tab 탐색을 이어갑니다.
+        if (navigationType === 'POP' || navigationType === 'REPLACE' || shouldFocusNotificationTarget(location.state)) {
             target.focus({ preventScroll: true });
         }
-        savedTaskIdRef.current = null;
         target.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, [directTaskId, location.key, location.state, navigationType, taskList, dialog?.kind]);
 
@@ -424,13 +422,16 @@ function ProjectTasksPage() {
 
     /** 확인을 마친 생성·수정 요청을 실행하고 저장된 카드로 직접 이동합니다. */
     async function persistForm() {
-        if (!form || !currentWorkspace || !context) return;
+        if (!form || !currentWorkspace || !context || submitting) return;
+        const requestId = latestTaskRequestIdRef.current;
         setSubmitting(true);
         const response = await (form.taskId === null
             ? createProjectTask(currentWorkspace.workspaceId, projectId, form, context)
             : updateProjectTask(currentWorkspace.workspaceId, projectId, form.taskId, { ...form, expectedVersion: form.expectedVersion! }, context)
         ).catch(toApiFailureResponse);
         setSubmitting(false);
+        // 강제 화면 전환이나 제작팀 변경 뒤에는 이전 응답으로 현재 URL과 폼을 덮어쓰지 않습니다.
+        if (requestId !== latestTaskRequestIdRef.current) return;
         if (!response.success) {
             if (response.errorCode === 'TASK_VERSION_CONFLICT') {
                 resetTaskDialog();
@@ -447,17 +448,12 @@ function ProjectTasksPage() {
         }
         resetTaskDialog();
         const next = new URLSearchParams(searchParams);
-        savedTaskIdRef.current = response.data.task.taskId;
         // 저장한 활성 작업의 위치는 이전 목록의 페이지가 아니라 anchor 조회로 결정합니다.
         next.delete('deletedState');
         next.delete('page');
         next.set('taskId', String(response.data.task.taskId));
-        // 저장 성공으로 발생한 Query 이동은 닫힘 상태가 렌더링되기 전이라도 미저장 이탈로 취급하지 않습니다.
-        allowSuccessfulSaveNavigationRef.current = true;
-        updateTaskQuery(next);
-        window.setTimeout(() => {
-            allowSuccessfulSaveNavigationRef.current = false;
-        }, 0);
+        // 저장한 카드로 이동하는 한 번의 요청에만 이탈 보호를 해제합니다.
+        navigateAfterConfirmation(() => updateTaskQuery(next));
         setFeedback({ type: 'success', message: response.message ?? '작업을 저장했습니다.' });
     }
 
@@ -687,32 +683,32 @@ function ProjectTasksPage() {
                 {fieldErrors.form && <div className="project-task-form__wide"><FeedbackMessage type="error" message={fieldErrors.form} /></div>}
                 <label>
                     작업 종류 (필수)
-                    <select required aria-invalid={Boolean(fieldErrors.taskTypeId)} aria-describedby={fieldErrors.taskTypeId ? 'task-type-error' : undefined} data-autofocus value={form.taskTypeId} onChange={event => setForm({ ...form, taskTypeId: Number(event.target.value) })}>{taskTypes.filter(type => type.active || type.taskTypeId === form.taskTypeId).map(type => <option key={type.taskTypeId} value={type.taskTypeId}>{type.name}</option>)}</select>
+                    <select required disabled={submitting} aria-invalid={Boolean(fieldErrors.taskTypeId)} aria-describedby={fieldErrors.taskTypeId ? 'task-type-error' : undefined} data-autofocus value={form.taskTypeId} onChange={event => setForm({ ...form, taskTypeId: Number(event.target.value) })}>{taskTypes.filter(type => type.active || type.taskTypeId === form.taskTypeId).map(type => <option key={type.taskTypeId} value={type.taskTypeId}>{type.name}</option>)}</select>
                     {fieldErrors.taskTypeId && <span id="task-type-error" role="alert">{fieldErrors.taskTypeId}</span>}
                 </label>
                 <label>
                     담당자 (필수)
-                    <select required aria-invalid={Boolean(fieldErrors.assigneeProjectMemberId)} aria-describedby={fieldErrors.assigneeProjectMemberId ? 'task-assignee-error' : undefined} value={form.assigneeProjectMemberId} onChange={event => setForm({ ...form, assigneeProjectMemberId: Number(event.target.value) })}>{activeMembers.map(member => <option key={member.workspaceMemberId} value={projectId * 100_000 + member.workspaceMemberId}>{member.name}</option>)}</select>
+                    <select required disabled={submitting} aria-invalid={Boolean(fieldErrors.assigneeProjectMemberId)} aria-describedby={fieldErrors.assigneeProjectMemberId ? 'task-assignee-error' : undefined} value={form.assigneeProjectMemberId} onChange={event => setForm({ ...form, assigneeProjectMemberId: Number(event.target.value) })}>{activeMembers.map(member => <option key={member.workspaceMemberId} value={projectId * 100_000 + member.workspaceMemberId}>{member.name}</option>)}</select>
                     {fieldErrors.assigneeProjectMemberId && <span id="task-assignee-error" role="alert">{fieldErrors.assigneeProjectMemberId}</span>}
                 </label>
                 <label className="project-task-form__wide">
                     작업 내용 (선택)
-                    <input aria-invalid={Boolean(fieldErrors.content)} aria-describedby={fieldErrors.content ? 'task-content-error' : undefined} value={form.content ?? ''} maxLength={150} onChange={event => setForm({ ...form, content: event.target.value })} placeholder="작업 범위나 전달사항을 입력하세요" />
+                    <input disabled={submitting} aria-invalid={Boolean(fieldErrors.content)} aria-describedby={fieldErrors.content ? 'task-content-error' : undefined} value={form.content ?? ''} maxLength={150} onChange={event => setForm({ ...form, content: event.target.value })} placeholder="작업 범위나 전달사항을 입력하세요" />
                     {fieldErrors.content && <span id="task-content-error" role="alert">{fieldErrors.content}</span>}
                 </label>
                 <label>
                     시작일 (선택)
-                    <input aria-invalid={Boolean(fieldErrors.startDate)} aria-describedby={fieldErrors.startDate ? 'task-start-date-error' : undefined} type="date" value={form.startDate ?? ''} onChange={event => { setForm({ ...form, startDate: event.target.value }); setFieldErrors(current => ({ ...current, endDate: '' })); }} />
+                    <input disabled={submitting} aria-invalid={Boolean(fieldErrors.startDate)} aria-describedby={fieldErrors.startDate ? 'task-start-date-error' : undefined} type="date" value={form.startDate ?? ''} onChange={event => { setForm({ ...form, startDate: event.target.value }); setFieldErrors(current => ({ ...current, endDate: '' })); }} />
                     {fieldErrors.startDate && <span id="task-start-date-error" role="alert">{fieldErrors.startDate}</span>}
                 </label>
                 <label>
                     종료일 (선택)
-                    <input aria-invalid={Boolean(fieldErrors.endDate)} aria-describedby={fieldErrors.endDate ? 'task-end-date-error' : undefined} type="date" value={form.endDate ?? ''} onChange={event => { setForm({ ...form, endDate: event.target.value }); setFieldErrors(current => ({ ...current, endDate: '' })); }} />
+                    <input disabled={submitting} aria-invalid={Boolean(fieldErrors.endDate)} aria-describedby={fieldErrors.endDate ? 'task-end-date-error' : undefined} type="date" value={form.endDate ?? ''} onChange={event => { setForm({ ...form, endDate: event.target.value }); setFieldErrors(current => ({ ...current, endDate: '' })); }} />
                     {fieldErrors.endDate && <span id="task-end-date-error" role="alert">{fieldErrors.endDate}</span>}
                 </label>
                 <label className="project-task-form__wide">
                     지급 예정 금액 (필수)
-                    <input required aria-invalid={Boolean(fieldErrors.workerAmount)} aria-describedby={fieldErrors.workerAmount ? 'task-worker-amount-error' : undefined} inputMode="decimal" value={form.workerAmount} onBlur={normalizeAmount} onChange={event => setForm({ ...form, workerAmount: event.target.value })} />
+                    <input required disabled={submitting} aria-invalid={Boolean(fieldErrors.workerAmount)} aria-describedby={fieldErrors.workerAmount ? 'task-worker-amount-error' : undefined} inputMode="decimal" value={form.workerAmount} onBlur={normalizeAmount} onChange={event => setForm({ ...form, workerAmount: event.target.value })} />
                     {fieldErrors.workerAmount && <span id="task-worker-amount-error" role="alert">{fieldErrors.workerAmount}</span>}
                 </label>
                 <div className="project-task-form__actions"><button type="button" disabled={submitting} onClick={closeForm}>취소</button><button type="submit" className="primary-button" disabled={submitting}>{submitting ? '저장 중…' : '저장'}</button></div>
