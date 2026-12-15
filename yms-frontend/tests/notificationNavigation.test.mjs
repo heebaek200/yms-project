@@ -19,6 +19,7 @@ const {
     getNotificationHistoryDestination,
     isNotificationPushPending,
     markNotificationNavigationSource,
+    readProjectWorkspaceSwitchQuery,
     rememberNotificationHistoryWorkspace,
     replaceNotificationHistoryWorkspace
 } = await vite.ssrLoadModule('/src/navigation/notificationNavigationHistory.ts');
@@ -268,6 +269,29 @@ test('shares pending rows across both entry points without cancelling the other 
     assert.equal(getNotificationSelectionSnapshot().pendingNotificationId, null);
     assert.equal(getNotificationSelectionSnapshot().owner, dashboard);
     assert.equal(getNotificationSelectionSnapshot().feedback.retryNotificationId, 505);
+});
+
+test('제작팀 전환 시 채널·프로젝트 그룹·페이지를 단독으로 선택한 경우에도 모두 지운다', () => {
+    for (const search of ['channelId=1', 'projectGroupId=2', 'page=3', 'channelId=1&projectGroupId=2&page=3']) {
+        const params = new URLSearchParams(search);
+        assert.equal(readProjectWorkspaceSwitchQuery(params).toString(), '');
+        assert.equal(params.toString(), search);
+    }
+});
+
+test('직접 전환과 이전 제작팀 이력 복귀 시 프로젝트의 공통 필터만 같은 순서로 유지한다', () => {
+    const params = new URLSearchParams({
+        view: 'archived', channelId: '1', keyword: '샘플 + 영상', page: '3',
+        status: 'EDITING', projectGroupId: '2', participation: 'MINE', create: 'true'
+    });
+    const expected = new URLSearchParams({
+        view: 'archived', keyword: '샘플 + 영상', status: 'EDITING', participation: 'MINE'
+    }).toString();
+    assert.equal(readProjectWorkspaceSwitchQuery(params).toString(), expected);
+    assert.deepEqual(getNotificationHistoryDestination('/projects', `?${params}`),
+        { pathname: '/projects', search: expected });
+    assert.deepEqual(getNotificationHistoryDestination('/projects/12', `?${params}`),
+        { pathname: '/projects', search: '' });
 });
 
 test('normalizes old team history without carrying over team-specific filters or detail IDs', () => {

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 import { useWorkspace } from '../../hooks/useWorkspace';
+import { readProjectWorkspaceSwitchQuery } from '../../navigation/notificationNavigationHistory';
 import { readAnalyticsWorkspaceSwitchQuery } from '../../routes/analyticsQuery';
 import { getWorkspaceSwitchDestination } from '../../routes/navigation';
 import type { WorkspaceRole } from '../../types/workspace';
@@ -143,7 +144,14 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination === '/analytics') {
+        if (destination === '/projects') {
+            const previous = new URLSearchParams(location.search);
+            const search = location.pathname === destination ? readProjectWorkspaceSwitchQuery(previous).toString() : '';
+            if (destination !== location.pathname || search !== previous.toString()) {
+                // 새 팀으로 이전 채널·그룹 ID를 조회하지 않도록 제작팀과 URL을 함께 반영합니다.
+                navigateAfterConfirmation(() => navigate({ pathname: destination, search }, { replace: true, flushSync: true }));
+            }
+        } else if (destination === '/analytics') {
             const previous = new URLSearchParams(location.search);
             const filters = readAnalyticsWorkspaceSwitchQuery(previous);
             if (destination !== location.pathname || filters.toString() !== previous.toString()) {

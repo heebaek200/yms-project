@@ -127,7 +127,7 @@ function ProjectsPage() {
     const [projects, setProjects] = useState<ProjectListItemResponse[]>([]);
     const [totalPages, setTotalPages] = useState(1);
     const [detail, setDetail] = useState<ProjectDetailResponse | null>(null);
-    const [channels, setChannels] = useState<WorkspaceChannelListItem[]>([]);
+    const [channelList, setChannelList] = useState<{ workspaceId: number; items: WorkspaceChannelListItem[] }>();
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<{ message: string; retryable?: boolean } | null>(null);
     const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -148,6 +148,9 @@ function ProjectsPage() {
     const activeWorkspaceIdRef = useRef<number | null>(null);
     const isAdmin = currentWorkspace?.myRole === 'OWNER' || currentWorkspace?.myRole === 'ADMIN';
     const context = useMemo(() => ({ userId: user?.userId ?? 0, userName: user?.name ?? '', workspaceRole: currentWorkspace?.myRole ?? 'MEMBER' as const }), [currentWorkspace?.myRole, user]);
+    // 새 제작팀의 응답을 기다리는 동안 이전 팀의 채널을 필터나 생성 폼에서 선택할 수 없게 합니다.
+    const channels = useMemo(() => channelList && channelList.workspaceId === currentWorkspace?.workspaceId
+        ? channelList.items : [], [channelList, currentWorkspace?.workspaceId]);
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
     const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}`;
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
@@ -166,7 +169,7 @@ function ProjectsPage() {
         const requestId = ++latestChannelRequestIdRef.current;
         const response = await getWorkspaceChannels(workspaceId, { workspaceRole: currentWorkspace.myRole }, { activeOnly: true });
         if (requestId !== latestChannelRequestIdRef.current || activeWorkspaceIdRef.current !== workspaceId) return;
-        setChannels(response.success ? response.data : []);
+        setChannelList({ workspaceId, items: response.success ? response.data : [] });
     }, [currentWorkspace]);
 
     /** query string을 AND 조건으로 전달해 프로젝트 목록을 조회합니다. */

@@ -80,6 +80,11 @@ export function isNotificationPushPending(): boolean {
     return notificationPushPending;
 }
 
+/** 제작팀 전환과 다른 팀의 이력 복귀 시 프로젝트 목록에 공통으로 적용할 조건만 남깁니다. */
+export function readProjectWorkspaceSwitchQuery(params: URLSearchParams): URLSearchParams {
+    return retainQuery(params, ['view', 'status', 'participation', 'keyword']);
+}
+
 /**
  * 교차 Workspace 이력 복원 시 기존 WorkspaceSwitcher와 같은 Route·Query 정리 정책을 적용합니다.
  * Project 등 상세 Route는 목록으로, 정산은 공통 필터만, Messenger·재무는 목록 기본값으로 돌립니다.
@@ -108,7 +113,7 @@ export function getNotificationHistoryDestination(
     if (destination === '/projects' && pathname === '/projects') {
         return {
             pathname: destination,
-            search: retainQuery(current, ['view', 'status', 'participation', 'keyword']).toString()
+            search: readProjectWorkspaceSwitchQuery(current).toString()
         };
     }
 
