@@ -18,6 +18,7 @@ import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { PROFESSIONAL_ROLE_LABELS } from '../professionalRoles';
 import type {
     ProjectMemberCandidate,
@@ -99,7 +100,9 @@ function ProjectMembersPage() {
         void refresh();
     }, [refresh]);
 
-    useEffect(() => {
+    const resetView = useCallback(() => {
+        latestCandidateRequestIdRef.current += 1;
+        latestHistoryRequestIdRef.current += 1;
         setData(null);
         setReadError(null);
         setLoading(true);
@@ -113,7 +116,13 @@ function ProjectMembersPage() {
         setHistoryMember(null);
         setHistories([]);
         setInactiveOpen(false);
-    }, [viewContextKey]);
+    }, []);
+
+    useEffect(resetView, [resetView, viewContextKey]);
+    useWorkspaceAdminLoss(() => {
+        // 프로젝트 소유자는 제작팀 역할이 바뀌어도 참여자를 관리할 수 있습니다.
+        if (!data?.activeMembers.some(member => member.isOwner && member.userId === user?.userId)) resetView();
+    });
 
     /** 현재 문맥의 참여 후보를 다시 읽고 필요하면 여전히 유효한 선택만 보존합니다. */
     async function loadCandidates(candidateId?: number, preserveSelection = false) {

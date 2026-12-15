@@ -22,7 +22,7 @@ function data(response) {
 
 test('an invited account keeps its own profile and membership when signing in again', async () => {
     const password = crypto.randomUUID();
-    const invitation = data(await createWorkspaceMemberInvitation(1, 'YMS Media Team', 8, ' invited@example.test ', '초대자', 'OWNER'));
+    const invitation = data(await createWorkspaceMemberInvitation(1, 'YMS Media Team', 8, ' invited@example.test ', '테스트 사용자', 24601));
     const first = data(await signup({ email: ' INVITED@EXAMPLE.TEST ', name: '가입 사용자', password }));
     const other = data(await signup({ email: 'other@example.test', name: '다른 사용자', password }));
     assert.notEqual(first.userId, other.userId);

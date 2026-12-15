@@ -2,13 +2,12 @@ import {
     createBrowserRouter,
     createRoutesFromElements,
     Navigate,
-    Outlet,
     Route
 } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import LoginPage from '../pages/LoginPage';
 import ProfileSetupPage from '../pages/ProfileSetupPage';
@@ -165,22 +164,6 @@ function WorkspaceRequiredRoute({
 }
 
 
-/** 다른 탭에서 관리 권한이 회수되면 이전 금액이 남은 모달과 진행 중인 조회를 함께 폐기합니다. */
-function ProjectAccessBoundary() {
-    const { currentWorkspace } = useWorkspace();
-    const isManager = currentWorkspace?.myRole === 'OWNER' || currentWorkspace?.myRole === 'ADMIN';
-    const wasManager = useRef(isManager);
-    const [revision, setRevision] = useState(0);
-
-    useLayoutEffect(() => {
-        // 승격 또는 관리자 간 역할 변경에서는 입력 중인 폼을 유지합니다.
-        if (wasManager.current && !isManager) setRevision(value => value + 1);
-        wasManager.current = isManager;
-    }, [isManager]);
-
-    return <Outlet key={revision} />;
-}
-
 // 미저장 폼의 브라우저 뒤로·앞으로 이동까지 차단할 수 있도록 Data Router를 사용합니다.
 const router = createBrowserRouter(
     createRoutesFromElements(
@@ -252,13 +235,11 @@ const router = createBrowserRouter(
                 />
 
                 {/* SCR-07·08 프로젝트 목록과 협업 화면 */}
-                <Route element={<ProjectAccessBoundary />}>
-                    <Route path="/projects" element={<ProjectsPage />} />
-                    <Route path="/projects/:projectId" element={<ProjectsPage />} />
-                    <Route path="/projects/:projectId/videos" element={<ProjectsPage />} />
-                    <Route path="/projects/:projectId/tasks" element={<ProjectTasksPage />} />
-                    <Route path="/projects/:projectId/members" element={<ProjectMembersPage />} />
-                </Route>
+                <Route path="/projects" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId/videos" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId/tasks" element={<ProjectTasksPage />} />
+                <Route path="/projects/:projectId/members" element={<ProjectMembersPage />} />
 
                 {/* SCR-09 메신저 */}
                 <Route

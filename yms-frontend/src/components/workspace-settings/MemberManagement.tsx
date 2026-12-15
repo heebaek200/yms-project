@@ -583,7 +583,7 @@ function MemberManagement({
                 currentWorkspace?.activeProjectCount ?? 0,
                 inviteEmail,
                 user.name,
-                actorRole
+                user.userId
             );
 
             if (!response.success) {
@@ -615,7 +615,7 @@ function MemberManagement({
 
     /** 사용자가 확인한 유효 대기 초대를 취소하고 목록 상태를 갱신합니다. */
     const handleCancelInvitation = async (invitation: WorkspaceSentInvitation) => {
-        if (isSubmitting) return;
+        if (isSubmitting || !user) return;
 
         try {
             setIsSubmitting(true);
@@ -623,7 +623,7 @@ function MemberManagement({
             const response = await cancelWorkspaceMemberInvitation(
                 workspaceId,
                 invitation.invitationId,
-                actorRole
+                user.userId
             );
 
             if (!response.success) {

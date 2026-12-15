@@ -182,7 +182,7 @@ export function findActiveWorkspaceMemberByUserId(
     return member ? toWorkspaceMember(workspaceId, member) : null;
 }
 
-/** 프로젝트 그룹 재무 정보와 채널 단가를 다루는 요청은 처리 직전에 관리 권한을 검사합니다. */
+/** 관리자 전용 요청을 처리하기 직전에 현재 제작팀 소속과 관리 권한을 검사합니다. */
 export function workspaceAdminError(workspaceId: number, userId: number): ApiFailureResponse | null {
     const actor = findActiveWorkspaceMemberByUserId(workspaceId, userId);
     if (actor?.workspaceRole === 'OWNER' || actor?.workspaceRole === 'ADMIN') return null;
@@ -199,12 +199,13 @@ export function readWorkspaceMembers(workspaceId: number): WorkspaceMember[] {
     return getMemberStore(workspaceId).map(member => toWorkspaceMember(workspaceId, member));
 }
 
-/** 다른 탭에서 확인된 제작팀 접근 상실을 해당 사용자 멤버십에 반영합니다. */
+/** 다른 탭에서 확인된 제작팀 접근 상실을 반영하고 재가입으로 기존 프로젝트 권한이 복구되지 않게 합니다. */
 export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number) {
     const member = getMemberStore(workspaceId).find(item => item.userId === userId && item.status === 'ACTIVE');
     if (!member) return;
     member.status = 'REMOVED';
     member.leftAt = new Date().toISOString();
+    deactivateProjectMemberships(workspaceId, member.workspaceMemberId);
 }
 
 /** 프로필 설정 변경을 해당 계정의 기존 제작팀 멤버 정보에 반영합니다. */

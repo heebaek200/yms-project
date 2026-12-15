@@ -2,10 +2,9 @@ import type {
     WorkspaceInvitationStatusFilter,
     WorkspaceSentInvitation
 } from '../../types/workspaceSettings';
-import type { WorkspaceRole } from '../../types/workspace';
-import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
+import type { ApiFailureResponse, ApiResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
-import { findActiveWorkspaceMemberByUserId, findMockWorkspaceMemberByEmail } from './members';
+import { findMockWorkspaceMemberByEmail, workspaceAdminError } from './members';
 import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 import {
     addMockWorkspaceInvitation,
@@ -19,7 +18,7 @@ export type WorkspaceInvitationListRequest = {
 };
 
 export type WorkspaceSentInvitationListResponse =
-    ApiSuccessResponse<WorkspaceSentInvitation[]>;
+    ApiResponse<WorkspaceSentInvitation[]>;
 export type WorkspaceSentInvitationResponse =
     ApiResponse<WorkspaceSentInvitation>;
 
@@ -48,9 +47,12 @@ export function isWorkspaceInvitationExpired(
  */
 export async function getWorkspaceSentInvitations(
     workspaceId: number,
-    request: WorkspaceInvitationListRequest = {}
+    request: WorkspaceInvitationListRequest,
+    actorUserId: number
 ): Promise<WorkspaceSentInvitationListResponse> {
     await new Promise(resolve => setTimeout(resolve, 220));
+    const denied = workspaceAdminError(workspaceId, actorUserId);
+    if (denied) return denied;
 
     const keyword = request.keyword?.trim().toLocaleLowerCase() ?? '';
     const status = request.status ?? 'PENDING';
@@ -87,16 +89,8 @@ export async function getWorkspaceSentInvitationPage(
     request: WorkspaceInvitationListRequest & { page?: number; size?: number },
     actorUserId: number
 ): Promise<ApiResponse<WorkspaceListPage<WorkspaceSentInvitation>>> {
-    const result = await getWorkspaceSentInvitations(workspaceId, request);
-    const actor = findActiveWorkspaceMemberByUserId(workspaceId, actorUserId);
-    if (!actor || actor.workspaceRole === 'MEMBER') {
-        return {
-            success: false,
-            errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
-            message: '현재 제작팀의 발송 초대를 조회할 권한이 없습니다.',
-            errors: null
-        };
-    }
+    const result = await getWorkspaceSentInvitations(workspaceId, request, actorUserId);
+    if (!result.success) return result;
     if (request.status !== undefined
         && !['ALL', 'PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(request.status)) {
         return { success: false, errorCode: 'INVALID_FILTER_OPTION', message: '초대 상태를 확인해 주세요.', errors: null };
@@ -130,18 +124,11 @@ export async function createWorkspaceMemberInvitation(
     activeProjectCount: number,
     emailValue: string,
     inviterName: string,
-    actorRole: WorkspaceRole
+    actorUserId: number
 ): Promise<WorkspaceSentInvitationResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
-
-    if (actorRole === 'MEMBER') {
-        return {
-            success: false,
-            errorCode: 'WORKSPACE_INVITATION_FORBIDDEN',
-            message: '멤버를 초대할 권한이 없습니다.',
-            errors: null
-        };
-    }
+    const denied = workspaceAdminError(workspaceId, actorUserId);
+    if (denied) return denied;
 
     const email = normalizeAccountEmail(emailValue);
     const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -211,18 +198,11 @@ export async function createWorkspaceMemberInvitation(
 export async function cancelWorkspaceMemberInvitation(
     workspaceId: number,
     invitationId: number,
-    actorRole: WorkspaceRole
+    actorUserId: number
 ): Promise<WorkspaceSentInvitationResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
-
-    if (actorRole === 'MEMBER') {
-        return {
-            success: false,
-            errorCode: 'WORKSPACE_INVITATION_FORBIDDEN',
-            message: '초대를 취소할 권한이 없습니다.',
-            errors: null
-        };
-    }
+    const denied = workspaceAdminError(workspaceId, actorUserId);
+    if (denied) return denied;
 
     const invitation = getMockWorkspaceInvitationStore().find(item => (
         item.workspaceId === workspaceId

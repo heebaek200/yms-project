@@ -131,7 +131,6 @@ test('rechecks workspace membership when delayed project reads and writes comple
     data(await members.addProjectMembers(1, 15, {
         workspaceMemberIds: [actor.workspaceMemberId], permissionLevel: 'EDIT'
     }, owner));
-    const before = snapshot(1, 15);
     const pending = Promise.all([
         projects.getWorkspaceProject(1, 15, actor),
         tasks.getProjectTask(1, 15, 151, actor),
@@ -139,8 +138,74 @@ test('rechecks workspace membership when delayed project reads and writes comple
         tasks.deleteProjectTask(1, 15, 151, { expectedVersion: 1 }, actor)
     ]);
     workspaces.invalidateMockWorkspaceMembership(1, actor.userId);
+    const revoked = snapshot(1, 15);
     (await pending).forEach(denied);
-    assert.deepEqual(snapshot(1, 15), before);
+    assert.deepEqual(snapshot(1, 15), revoked);
+});
+
+test('cross-tab workspace revocation ends VIEW and EDIT until explicit project re-entry', async () => {
+    const teamOwner = { userId: 24621, userName: '샘플 크리에이터', workspaceRole: 'OWNER' };
+    const actor = { ...owner, workspaceRole: 'MEMBER' };
+    const assigned = data(await tasks.getProjectTask(2, 32, 202, actor));
+    assert.equal(assigned.canEdit, true);
+    const projectMemberId = assigned.assigneeProjectMemberId;
+    workspaces.invalidateMockWorkspaceMembership(2, actor.userId);
+    workspaces.invalidateMockWorkspaceMembership(2, actor.userId);
+    const left = projectStore.readProjectMemberMeta(32, 202);
+    assert.ok(left.leftAt);
+    const exits = projectStore.readProjectMemberHistories(projectMemberId).filter(entry => entry.eventType === 'LEFT');
+    assert.equal(exits.length, 1);
+    assert.equal(exits[0].changeSource, 'WORKSPACE_MEMBERSHIP');
+    assert.equal(exits[0].changedAt, left.leftAt);
+
+    const rejoined = data(workspaces.activateMockWorkspaceMember(2, {
+        userId: actor.userId, name: actor.userName, email: 'test@test.com', roles: ['EDITOR'], profileSetupRequired: false
+    }));
+    assert.equal(rejoined.workspaceMemberId, 202);
+    const before = snapshot(2, 32);
+    const blocked = await Promise.all([
+        projects.getWorkspaceProject(2, 31, actor),
+        projects.getWorkspaceProject(2, 32, actor),
+        tasks.getProjectTask(2, 32, 202, actor),
+        tasks.getProjectTaskHistories(2, 32, 202, actor),
+        projects.updateWorkspaceProjectStatus(2, 32, 'CANCELLED', actor),
+        tasks.deleteProjectTask(2, 32, 202, { expectedVersion: assigned.version }, actor)
+    ]);
+    blocked.forEach(denied);
+    assert.deepEqual(snapshot(2, 32), before);
+    assert.equal(data(await projects.getWorkspaceProjects(2, {}, actor)).totalCount, 0);
+
+    data(await members.addProjectMembers(2, 32, {
+        workspaceMemberIds: [rejoined.workspaceMemberId], permissionLevel: 'EDIT'
+    }, teamOwner));
+    assert.deepEqual(data(await tasks.getProjectTask(2, 32, 202, actor)), assigned);
+    assert.equal(projectStore.readProjectMemberHistories(projectMemberId).at(-1).eventType, 'REJOINED');
+    denied(await projects.getWorkspaceProject(2, 31, actor));
+});
+
+test('a stale owner ID cannot restore ownership through membership reactivation or project re-entry', async () => {
+    const former = addMember(87004, '이전 소유자');
+    const { projectId } = data(await projects.createWorkspaceProject(1, {
+        title: '소유권 이전', channelId: 1, videoType: 'LONG', status: 'EDITING'
+    }, former));
+    const { activeMembers } = data(await members.addProjectMembers(1, projectId, {
+        workspaceMemberIds: [104], permissionLevel: 'EDIT'
+    }, former));
+    const targetId = activeMembers.find(item => item.userId === member.userId).projectMemberId;
+    const formerId = activeMembers.find(item => item.userId === former.userId).projectMemberId;
+
+    // 수신 탭에 이탈 전 소유자 ID가 남아 있어도 소유권 이전만이 관리 권한을 복구할 수 있습니다.
+    workspaces.invalidateMockWorkspaceMembership(1, former.userId);
+    assert.equal(addMember(former.userId, former.userName).workspaceMemberId, former.workspaceMemberId);
+    const reentry = { workspaceMemberIds: [former.workspaceMemberId], permissionLevel: 'EDIT' };
+    denied(await members.getProjectMemberHistories(1, projectId, formerId, former));
+    denied(await members.addProjectMembers(1, projectId, reentry, former));
+    denied(await members.addProjectMembers(1, projectId, reentry, owner));
+    data(await members.transferProjectOwnership(1, projectId, targetId, owner));
+    data(await members.addProjectMembers(1, projectId, reentry, member));
+    assert.equal(data(await members.getProjectMembers(1, projectId, former)).canManage, false);
+    data(await members.transferProjectOwnership(1, projectId, formerId, member));
+    assert.equal(data(await members.getProjectMembers(1, projectId, former)).canManage, true);
 });
 
 async function assignAndChangeAmount(projectId, actor, assigneeProjectMemberId, amount) {

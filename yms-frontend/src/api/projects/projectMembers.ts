@@ -13,6 +13,7 @@ import {
     readWorkspaceMembers
 } from '../workspaces/members';
 import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
+import { resolveProjectAccess } from './projectAccess';
 import {
     appendProjectMemberHistory,
     appendProjectOwnerHistory,
@@ -41,20 +42,9 @@ async function waitForMockResponse() {
     await new Promise(resolve => setTimeout(resolve, 220));
 }
 
-/** 프로젝트 조회 권한을 활성 참여 또는 Workspace 관리 권한으로 판정합니다. */
-function canViewProject(project: ProjectDetail, context: ProjectMemberRequestContext): boolean {
-    const actor = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    if (!actor) return false;
-    return actor.workspaceRole !== 'MEMBER'
-        || project.members.some(member => member.workspaceMemberId === actor.workspaceMemberId && member.active);
-}
-
 /** Project Member 변경 권한을 현재 Owner 또는 Workspace OWNER·ADMIN으로 제한합니다. */
 function canManageMembers(project: ProjectDetail, context: ProjectMemberRequestContext): boolean {
-    const actor = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    return actor !== null && (actor.workspaceRole !== 'MEMBER'
-        || project.ownerWorkspaceMemberId === actor.workspaceMemberId
-    );
+    return resolveProjectAccess(project, context.userId)?.canManageProject === true;
 }
 
 /** 현재 Owner가 같은 Project의 ACTIVE EDIT 참여자인 핵심 불변식을 확인합니다. */
@@ -123,7 +113,7 @@ export async function getProjectMembers(
 ): Promise<ApiResponse<ProjectMemberListData>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    if (!project || !canViewProject(project, context)) {
+    if (!project || !resolveProjectAccess(project, context.userId)) {
         return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '프로젝트를 찾거나 접근할 수 없습니다.', errors: null };
     }
     return { success: true, data: buildMemberList(project, context) };
@@ -142,6 +132,9 @@ export async function getProjectMemberCandidates(
     }
     if (project.archivedAt) {
         return { success: false, errorCode: 'INVALID_RESOURCE_STATE', message: '보관된 프로젝트에는 참여자를 추가할 수 없습니다.', errors: null };
+    }
+    if (!hasValidOwner(project)) {
+        return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
     }
 
     const activeIds = new Set(project.members.filter(member => member.active).map(member => member.workspaceMemberId));
@@ -176,6 +169,8 @@ export async function addProjectMembers(
         const ids = [...new Set(request.workspaceMemberIds)];
         if (!project || !canManageMembers(project, context)) return { success: false, errorCode: 'PROJECT_MEMBER_FORBIDDEN', message: '참여자를 관리할 권한이 없습니다.', errors: null };
         if (project.archivedAt) return { success: false, errorCode: 'INVALID_RESOURCE_STATE', message: '보관된 프로젝트에는 참여자를 추가할 수 없습니다.', errors: null };
+        // 타 탭의 소유권 이전이 반영되지 않은 상태에서 재참여만으로 종전 소유권이 되살아나면 안 됩니다.
+        if (!hasValidOwner(project)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
         if (ids.length === 0 || ids.length !== request.workspaceMemberIds.length) return { success: false, errorCode: 'INVALID_PROJECT_MEMBERS', message: '추가할 참여자를 중복 없이 한 명 이상 선택해 주세요.', errors: null };
 
         const workspaceMembers = readWorkspaceMembers(workspaceId);

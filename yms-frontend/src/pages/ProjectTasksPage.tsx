@@ -23,6 +23,7 @@ import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import { projectListDestination, readProjectListState } from '../navigation/projectListHistory';
 import { isConfirmedNavigation, navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
@@ -156,6 +157,7 @@ function ProjectTasksPage() {
     const [rejectionReasonError, setRejectionReasonError] = useState('');
     const [dueDateConfirmationOpen, setDueDateConfirmationOpen] = useState(false);
     const latestTaskRequestIdRef = useRef(0);
+    const mutationScope = useRef(0);
     const displayedAnchorRef = useRef<string | null>(null);
     const removedRow = useRef<{ page: number; index: number; items: ProjectTask[] } | null>(null);
     const listHeading = useRef<HTMLHeadingElement>(null);
@@ -210,6 +212,21 @@ function ProjectTasksPage() {
         setRejectionReason('');
         setRejectionReasonError('');
     }, []);
+
+    // 역할 변경으로 목록을 다시 읽더라도 같은 화면의 EDIT 저장 결과는 한 번만 처리합니다.
+    useLayoutEffect(() => {
+        return () => { mutationScope.current += 1; };
+    }, [projectScope, location.key, canManageTasks]);
+
+    useWorkspaceAdminLoss(() => {
+        if (canManageTasks) return;
+        latestTaskRequestIdRef.current += 1;
+        removedRow.current = null;
+        setTaskList(null);
+        setFeedback(null);
+        setLoading(true);
+        resetTaskDialog();
+    });
 
     // 브라우저 이력 이동이 확정되면 이전 목록의 작업을 조작할 수 없도록 새 화면을 그리기 전에 닫습니다.
     useLayoutEffect(() => {
@@ -306,7 +323,7 @@ function ProjectTasksPage() {
             setLoading(true);
             const [projectResponse, typeResponse] = await Promise.all([
                 getWorkspaceProject(currentWorkspace!.workspaceId, projectId, context!).catch(toApiFailureResponse),
-                getWorkspaceTaskTypes(currentWorkspace!.workspaceId, { activeOnly: false }).catch(toApiFailureResponse)
+                getWorkspaceTaskTypes(currentWorkspace!.workspaceId, context!.userId, { activeOnly: false }).catch(toApiFailureResponse)
             ]);
             if (cancelled) return;
             setProject(projectResponse.success ? projectResponse.data : null);
@@ -426,7 +443,7 @@ function ProjectTasksPage() {
     /** 확인을 마친 생성·수정 요청을 실행하고 저장된 카드로 직접 이동합니다. */
     async function persistForm() {
         if (!form || !currentWorkspace || !context || submitting) return;
-        const requestId = latestTaskRequestIdRef.current;
+        const scope = mutationScope.current;
         setSubmitting(true);
         const response = await (form.taskId === null
             ? createProjectTask(currentWorkspace.workspaceId, projectId, form, context)
@@ -434,7 +451,7 @@ function ProjectTasksPage() {
         ).catch(toApiFailureResponse);
         setSubmitting(false);
         // 강제 화면 전환이나 제작팀 변경 뒤에는 이전 응답으로 현재 URL과 폼을 덮어쓰지 않습니다.
-        if (requestId !== latestTaskRequestIdRef.current) return;
+        if (scope !== mutationScope.current) return;
         if (!response.success) {
             if (response.errorCode === 'TASK_VERSION_CONFLICT') {
                 resetTaskDialog();
@@ -482,12 +499,12 @@ function ProjectTasksPage() {
     /** 상태 전이 성공 후 마지막 활성 작업이면 Project 업로드 완료 전환을 선택적으로 제안합니다. */
     async function changeStatus(task: ProjectTask, status: TaskStatus, reason?: string) {
         if (!currentWorkspace || !context || submitting || listState) return;
-        const requestId = latestTaskRequestIdRef.current;
+        const scope = mutationScope.current;
         setSubmitting(true);
         const response = await changeProjectTaskStatus(currentWorkspace.workspaceId, projectId, task.taskId, { status, rejectionReason: reason, expectedVersion: task.version }, context).catch(toApiFailureResponse);
         setSubmitting(false);
         // 저장 중 페이지나 필터가 바뀌었다면 이전 조건으로 최신 목록을 덮어쓰지 않습니다.
-        if (requestId !== latestTaskRequestIdRef.current) return;
+        if (scope !== mutationScope.current) return;
         if (!response.success) {
             const rejectionError = response.errors?.find(error => error.field === 'rejectionReason');
             if (reason) setRejectionReasonError(rejectionError?.reason ?? response.message);
@@ -518,12 +535,12 @@ function ProjectTasksPage() {
     /** 마지막 작업 완료 안내에서 사용자가 선택한 경우에만 Project를 업로드 완료로 전환합니다. */
     async function completeProjectUpload() {
         if (!currentWorkspace || !context || !project || submitting || dialog?.kind !== 'upload') return;
-        const requestId = latestTaskRequestIdRef.current;
+        const scope = mutationScope.current;
         setSubmitting(true);
         const updated = await updateWorkspaceProjectStatus(currentWorkspace.workspaceId, projectId, 'UPLOADED', context)
             .catch(toApiFailureResponse);
         setSubmitting(false);
-        if (requestId !== latestTaskRequestIdRef.current) return;
+        if (scope !== mutationScope.current) return;
         setDialog(null);
         if (updated.success) {
             setProject(updated.data);
@@ -551,16 +568,16 @@ function ProjectTasksPage() {
     /** 삭제·복원 영향 모달에서 승인한 작업을 최신 version 검증과 함께 반영합니다. */
     async function confirmDeletion(task: ProjectTask) {
         if (!currentWorkspace || !context || submitting) return;
-        const requestId = latestTaskRequestIdRef.current;
+        const scope = mutationScope.current;
         const restoring = Boolean(task.deletedAt);
         const mutate = restoring ? restoreProjectTask : deleteProjectTask;
         setSubmitting(true);
         const response = await mutate(currentWorkspace.workspaceId, projectId, task.taskId,
             { expectedVersion: task.version }, context).catch(toApiFailureResponse);
-        if (requestId !== latestTaskRequestIdRef.current || !response.success) {
+        if (scope !== mutationScope.current || !response.success) {
             setSubmitting(false);
             setDialog(null);
-            if (requestId === latestTaskRequestIdRef.current && !response.success) {
+            if (scope === mutationScope.current && !response.success) {
                 setFeedback({ type: 'error', message: response.message });
                 await refreshTasks(page, true);
             }
