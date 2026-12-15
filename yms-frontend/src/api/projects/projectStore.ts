@@ -258,17 +258,33 @@ export function readProjectOwnerHistories(projectId: number, projectMemberId: nu
         .map(history => ({ ...history }));
 }
 
-export type MockOwnerTransfer = {
+type MockOwnerTransfer = {
+    kind: 'TRANSFERRED';
     projectId: number;
+    createdAt: string;
     ownerUserId: number;
     joinedAt: string;
     transfers: Pick<StoredProjectOwnerHistory, 'fromProjectMemberId' | 'toProjectMemberId' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
-    participation: Pick<StoredProjectMemberHistory, 'eventType' | 'fromPermission' | 'toPermission' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
+    participation: Pick<StoredProjectMemberHistory, 'eventType' | 'fromPermission' | 'toPermission' | 'changeSource' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
 };
 
-/** 이탈자가 소유했던 프로젝트의 이전 순서와 최종 소유자의 현재 참여 기간만 전파합니다. */
-export function readDepartureOwnerTransfers(workspaceId: number, userId: number): MockOwnerTransfer[] {
-    const changes: MockOwnerTransfer[] = [];
+type MockOwnedProjectDeletion = {
+    kind: 'DELETED';
+    projectId: number;
+    createdAt: string;
+    formerProjectMemberId: number;
+};
+
+export type MockDepartureProjectChange = MockOwnerTransfer | MockOwnedProjectDeletion;
+
+// 재무 응답에 소유자 정보를 섞지 않고 이탈 알림에 필요한 삭제 식별자만 별도로 보존합니다.
+const deletedOwnerships: { workspaceId: number; userId: number; change: MockOwnedProjectDeletion }[] = [];
+
+/** 이탈자 소유 프로젝트의 삭제와 이전 순서, 최종 소유자의 현재 참여 기간을 전파합니다. */
+export function readDepartureProjectChanges(workspaceId: number, userId: number): MockDepartureProjectChange[] {
+    const changes: MockDepartureProjectChange[] = deletedOwnerships
+        .filter(item => item.workspaceId === workspaceId && item.userId === userId)
+        .map(item => ({ ...item.change }));
     for (const project of projects) {
         if (project.workspaceId !== workspaceId) continue;
         const former = project.members.find(member => member.userId === userId);
@@ -284,12 +300,15 @@ export function readDepartureOwnerTransfers(workspaceId: number, userId: number)
         // 탭별 일련번호와 프로필을 제외하고 실제 처리자·시각·권한 변경만 전달합니다.
         const transfers = history.slice(start).map(({ fromProjectMemberId, toProjectMemberId, changedByWorkspaceMemberId, changedAt }) =>
             ({ fromProjectMemberId, toProjectMemberId, changedByWorkspaceMemberId, changedAt }));
+        // 별도 권한 변경 없이 처음부터 EDIT였던 참여자도 이전 시점의 권한을 확인할 수 있어야 합니다.
         const participation = readProjectMemberHistories(meta.projectMemberId)
-            .filter(item => item.changeSource === 'PROJECT_MEMBER_MANAGEMENT' && item.toActive
-                && Date.parse(item.changedAt) >= Date.parse(meta.joinedAt))
-            .map(({ eventType, fromPermission, toPermission, changedByWorkspaceMemberId, changedAt }) =>
-                ({ eventType, fromPermission, toPermission, changedByWorkspaceMemberId, changedAt }));
-        changes.push({ projectId: project.projectId, ownerUserId: owner.userId, joinedAt: meta.joinedAt, transfers, participation });
+            .filter(item => item.toActive && Date.parse(item.changedAt) >= Date.parse(meta.joinedAt))
+            .map(({ eventType, fromPermission, toPermission, changeSource, changedByWorkspaceMemberId, changedAt }) =>
+                ({ eventType, fromPermission, toPermission, changeSource, changedByWorkspaceMemberId, changedAt }));
+        changes.push({
+            kind: 'TRANSFERRED', projectId: project.projectId, createdAt: project.statusHistory[0]?.changedAt ?? project.updatedAt,
+            ownerUserId: owner.userId, joinedAt: meta.joinedAt, transfers, participation
+        });
     }
     return changes;
 }
@@ -300,22 +319,35 @@ function syncOwnerParticipation(change: MockOwnerTransfer, owner: WorkspaceMembe
     const meta = projectMemberMeta.get(projectMemberId);
     const existing = readProjectMemberHistories(projectMemberId);
     const pending: Omit<StoredProjectMemberHistory, 'historyId'>[] = [];
+    if (change.participation.at(-1)?.toPermission !== 'EDIT') return false;
     for (const item of change.participation) {
-        const actor = members.find(member => member.workspaceMemberId === item?.changedByWorkspaceMemberId);
-        if (!actor || !['JOINED', 'REJOINED', 'PERMISSION_CHANGED'].includes(item.eventType)
+        if (!item || !isTransferTime(item.changedAt)) return false;
+        const recorded = existing.some(entry => entry.changedAt === item.changedAt && entry.eventType === item.eventType
+            && entry.toActive && entry.toPermission === item.toPermission);
+        if (recorded) continue;
+        const actor = members.find(member => member.workspaceMemberId === item.changedByWorkspaceMemberId);
+        const system = item.changeSource === 'SYSTEM';
+        if ((!system && (item.changeSource !== 'PROJECT_MEMBER_MANAGEMENT' || !actor))
+            || !['JOINED', 'REJOINED', 'PERMISSION_CHANGED'].includes(item.eventType)
             || (item.fromPermission !== null && !['EDIT', 'VIEW'].includes(item.fromPermission))
-            || (item.toPermission !== 'EDIT' && item.toPermission !== 'VIEW') || !isTransferTime(item.changedAt)) return false;
-        if (existing.some(entry => entry.changedAt === item.changedAt && entry.eventType === item.eventType)) continue;
+            || (item.toPermission !== 'EDIT' && item.toPermission !== 'VIEW')) return false;
         pending.push({
             projectMemberId, eventType: item.eventType, fromPermission: item.fromPermission, toPermission: item.toPermission,
             fromActive: item.eventType === 'JOINED' ? null : item.eventType === 'PERMISSION_CHANGED',
-            toActive: true, changeSource: 'PROJECT_MEMBER_MANAGEMENT', changedByWorkspaceMemberId: actor.workspaceMemberId,
-            changedByName: actor.name, changedAt: item.changedAt
+            toActive: true, changeSource: item.changeSource, changedByWorkspaceMemberId: actor?.workspaceMemberId ?? null,
+            changedByName: actor?.name ?? 'SYSTEM', changedAt: item.changedAt
         });
     }
-    // 새 소유자의 참여 이력이 불완전하면 임의로 EDIT 권한을 부여하지 않습니다.
-    const latest = pending.at(-1) ?? existing.at(-1);
-    if (!latest?.toActive || latest.toPermission !== 'EDIT') return false;
+    // 이전 확정과 탈퇴 사이 수신 탭에서 변경한 권한도 보존하고 동기화 시점에 복구 이력을 남깁니다.
+    const latest = [...existing, ...pending].sort((a, b) => Date.parse(b.changedAt) - Date.parse(a.changedAt))[0];
+    if (!latest) return false;
+    if (!latest.toActive || latest.toPermission !== 'EDIT') {
+        pending.push({
+            projectMemberId, eventType: latest.toActive ? 'PERMISSION_CHANGED' : 'REJOINED',
+            fromPermission: latest.toPermission, toPermission: 'EDIT', fromActive: latest.toActive, toActive: true,
+            changeSource: 'SYSTEM', changedByWorkspaceMemberId: null, changedByName: 'SYSTEM', changedAt: new Date().toISOString()
+        });
+    }
     saveProjectMemberMeta({
         projectMemberId, projectId: change.projectId, workspaceMemberId: owner.workspaceMemberId,
         joinedAt: change.joinedAt, leftAt: null, incompleteTaskCount: meta?.incompleteTaskCount ?? 0
@@ -329,14 +361,24 @@ function isTransferTime(value: unknown): value is string {
     return typeof value === 'string' && Number.isFinite(Date.parse(value));
 }
 
-/** 이탈자가 여전히 소유자로 남은 프로젝트만 갱신하고 중간 소유자에게 참여 권한을 부여하지 않습니다. */
-export function syncDepartureOwnerTransfers(
-    workspaceId: number, formerId: number, members: WorkspaceMember[], changes: MockOwnerTransfer[]
+/** 이탈자가 여전히 소유자로 남은 프로젝트에만 확정된 삭제·이전을 반영합니다. */
+export function syncDepartureProjectChanges(
+    workspaceId: number, formerId: number, members: WorkspaceMember[], changes: MockDepartureProjectChange[]
 ) {
     for (const change of changes) {
-        if (!Array.isArray(change?.transfers) || !Array.isArray(change.participation) || !isTransferTime(change.joinedAt)) continue;
+        if (!isTransferTime(change?.createdAt)) continue;
         const project = readProject(workspaceId, change.projectId);
-        if (!project || project.ownerWorkspaceMemberId !== formerId) continue;
+        // 탭별로 새로 만든 프로젝트는 같은 숫자 ID를 발급받을 수 있습니다.
+        if (!project || project.ownerWorkspaceMemberId !== formerId
+            || (project.statusHistory[0]?.changedAt ?? project.updatedAt) !== change.createdAt) continue;
+        if (change.kind === 'DELETED') {
+            if (change.formerProjectMemberId === getProjectMemberId(project.projectId, formerId)) {
+                removeProject(project.projectId);
+            }
+            continue;
+        }
+        if (change.kind !== 'TRANSFERRED' || !Array.isArray(change.transfers)
+            || !Array.isArray(change.participation) || !isTransferTime(change.joinedAt)) continue;
         const owner = members.find(member => member.userId === change.ownerUserId && member.status === 'ACTIVE');
         if (!owner || owner.workspaceMemberId === formerId) continue;
 
@@ -493,6 +535,16 @@ export function removeProject(
 ) {
     const target = projects.find(project => project.projectId === projectId);
     if (target) {
+        // 이전한 뒤 삭제한 경우에도 아직 이전 전 상태인 다른 탭에서 소유 의무가 남지 않게 합니다.
+        for (const member of target.members) {
+            const formerProjectMemberId = getProjectMemberId(projectId, member.workspaceMemberId);
+            if (!member.isOwner && !projectOwnerHistories.some(item =>
+                item.projectId === projectId && item.fromProjectMemberId === formerProjectMemberId)) continue;
+            deletedOwnerships.push({
+                workspaceId: target.workspaceId, userId: member.userId,
+                change: { kind: 'DELETED', projectId, createdAt: target.statusHistory[0]?.changedAt ?? target.updatedAt, formerProjectMemberId }
+            });
+        }
         // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.
         deletedProjectFinance = [...deletedProjectFinance, {
             projectId: target.projectId,

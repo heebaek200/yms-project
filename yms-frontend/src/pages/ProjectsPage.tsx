@@ -30,7 +30,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { createProjectFormGuard } from '../navigation/projectFormGuard';
-import { projectListDestination, projectListGroupCorrection, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
+import { projectListDestination, projectListGroupCorrection, projectListPageCorrection, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
 import { navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, PrimaryProjectChangeReasonType, ProjectAccessRole, ProjectDetailResponse, ProjectListItemResponse, ProjectRevenueOption, ProjectVideoType, VideoContentProjectCandidate, VideoContentResponse, YouTubePublicationResponse, YouTubeRemovalReason } from '../types/project';
 import type { ProjectStatus } from '../types/projectGroup';
@@ -127,7 +127,12 @@ function ProjectsPage() {
     const navigate = useNavigate();
     const { user } = useAuth();
     const { currentWorkspace } = useWorkspace();
-    const [projectList, setProjectList] = useState<{ items: ProjectListItemResponse[]; totalPages: number; scrollTop?: number } | null>(null);
+    const [projectList, setProjectList] = useState<{
+        items: ProjectListItemResponse[];
+        totalPages: number;
+        scrollTop?: number;
+        correction?: { requestKey: string; search: string };
+    } | null>(null);
     const [detail, setDetail] = useState<ProjectDetailResponse | null>(null);
     const [channelList, setChannelList] = useState<{
         workspaceId: number;
@@ -160,6 +165,10 @@ function ProjectsPage() {
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
     const groupCorrection = currentWorkspace && projectId === null ? projectListGroupCorrection(params, groups) : null;
     const viewContextKey = `${context.userId}:${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}:${location.key}`;
+    // 다른 필터나 이전 역할의 페이지 수로 새 조회를 보정하지 않습니다.
+    const listRequestKey = `${viewContextKey}:${context.workspaceRole}`;
+    const listCorrection = groupCorrection ?? (projectList?.correction?.requestKey === listRequestKey
+        ? projectList.correction.search : null);
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
     const savingForm = modalOpen && submitting;
     const formGuard = useMemo(() => createProjectFormGuard({ dirty, saving: savingForm }), [dirty, savingForm]);
@@ -226,19 +235,18 @@ function ProjectsPage() {
         const response = await getWorkspaceProjects(currentWorkspace.workspaceId, { view: params.get('view') === 'archived' ? 'archived' : 'active', status: (params.get('status') as ProjectStatus | 'ALL') ?? 'ALL', channelId: Number(params.get('channelId')) || null, projectGroupId: Number(params.get('projectGroupId')) || null, participation: params.get('participation') === 'MINE' ? 'MINE' : 'ALL', keyword: params.get('keyword') ?? '', page: Number(params.get('page')) || 1 }, context).catch(toApiFailureResponse);
         if (requestId !== latestReadRequestIdRef.current || activeViewContextRef.current !== viewContextKey) return;
         if (response.success) {
-            const { items, page, totalPages } = response.data;
-            const scrollTop = projectListScrollTop(location.state, context.userId, currentWorkspace.workspaceId, params);
-            // 상세에서 삭제·보관해 마지막 페이지가 사라진 경우에만 이전 페이지로 복귀합니다.
-            if (scrollTop !== undefined && page > totalPages) {
-                const next = new URLSearchParams(params);
-                if (totalPages === 1) next.delete('page'); else next.set('page', String(totalPages));
-                setParams(next, { replace: true });
+            const { items, totalPages } = response.data;
+            const search = projectListPageCorrection(params, totalPages);
+            if (search !== null) {
+                // 새 페이지를 받을 때까지 로딩을 유지해 빈 목록과 이전 스크롤 위치를 표시하지 않습니다.
+                setProjectList({ items, totalPages, correction: { requestKey: listRequestKey, search } });
                 return;
             }
+            const scrollTop = projectListScrollTop(location.state, context.userId, currentWorkspace.workspaceId, params);
             setProjectList({ items, totalPages, scrollTop });
         } else setError({ message: response.message, retryable: isRetryableReadError(response.errorCode) });
         setLoading(false);
-    }, [context, currentWorkspace, groupCorrection, location.state, params, projectId, setParams, viewContextKey]);
+    }, [context, currentWorkspace, groupCorrection, listRequestKey, location.state, params, projectId, viewContextKey]);
 
     // 로딩 중에는 문서 높이가 짧으므로 요청한 목록 카드가 렌더링된 직후 한 번만 복원합니다.
     useLayoutEffect(() => {
@@ -272,9 +280,9 @@ function ProjectsPage() {
     useEffect(() => { allowNavigation.current = false; }, [location.pathname]);
     useEffect(() => {
         // 생성 폼을 떠나지 않는 필터 정리입니다. 저장 중에 URL을 교체하면 원래 요청의 결과가 무시됩니다.
-        if (groupCorrection === null || savingForm || allowNavigation.current) return;
-        navigateAfterConfirmation(() => setParams(groupCorrection, { replace: true, state: location.state }));
-    }, [groupCorrection, location.state, savingForm, setParams]);
+        if (listCorrection === null || savingForm || allowNavigation.current) return;
+        navigateAfterConfirmation(() => setParams(listCorrection, { replace: true, state: location.state }));
+    }, [listCorrection, location.state, savingForm, setParams]);
     useLayoutEffect(() => {
         if (!formGuard) return;
         const unregister = registerUnsavedChangesGuard(formGuard.confirmDeparture);

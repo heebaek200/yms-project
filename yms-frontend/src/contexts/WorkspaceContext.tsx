@@ -190,7 +190,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 invalidation.workspaceId
             );
             // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
-            invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId, invalidation.ownerTransfers);
+            invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId, invalidation.projectChanges);
             workspacesRef.current = workspacesRef.current.filter(
                 workspace => workspace.workspaceId !== invalidation.workspaceId
             );
