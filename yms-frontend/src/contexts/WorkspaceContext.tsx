@@ -10,6 +10,7 @@ import {
 import { getWorkspaces } from '../api/workspaces/workspaces';
 import {
     invalidateMockWorkspaceMembership,
+    subscribeMockWorkspaceMembershipChanges,
     subscribeMockWorkspaceRoleChanges
 } from '../api/workspaces/members';
 import { useAuth } from './AuthContext';
@@ -172,6 +173,13 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             return;
         }
 
+        const removeWorkspaceAccess = (workspaceId: number) => {
+            removeInvalidWorkspaceSelection(user.userId, workspaceId);
+            workspacesRef.current = workspacesRef.current.filter(workspace => workspace.workspaceId !== workspaceId);
+            setWorkspaces(workspaces => workspaces.filter(workspace => workspace.workspaceId !== workspaceId));
+            setCurrentWorkspaceId(currentId => currentId === workspaceId ? null : currentId);
+        };
+        const unsubscribe = subscribeMockWorkspaceMembershipChanges(user.userId, removeWorkspaceAccess);
         const handleWorkspaceInvalidation = (event: StorageEvent) => {
             if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) {
                 return;
@@ -185,26 +193,15 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 return;
             }
 
-            removeInvalidWorkspaceSelection(
-                user.userId,
-                invalidation.workspaceId
-            );
             // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
             invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId, invalidation.projectChanges);
-            workspacesRef.current = workspacesRef.current.filter(
-                workspace => workspace.workspaceId !== invalidation.workspaceId
-            );
-            setWorkspaces(workspaces => workspaces.filter(
-                workspace => workspace.workspaceId !== invalidation.workspaceId
-            ));
-            setCurrentWorkspaceId(currentId => (
-                currentId === invalidation.workspaceId ? null : currentId
-            ));
+            removeWorkspaceAccess(invalidation.workspaceId);
         };
 
         window.addEventListener('storage', handleWorkspaceInvalidation);
 
         return () => {
+            unsubscribe();
             window.removeEventListener('storage', handleWorkspaceInvalidation);
         };
     }, [user]);

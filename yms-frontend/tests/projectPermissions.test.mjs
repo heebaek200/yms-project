@@ -209,7 +209,7 @@ test('a stale owner ID cannot restore ownership through membership reactivation 
 });
 
 async function openWorkspaceTabs(t) {
-    // 탭별로 독립된 Mock 저장소에서 실제 탈퇴 이벤트만 전달합니다.
+    // 탭별로 독립된 Mock 저장소를 열고 탈퇴 시 실제 발행된 이벤트를 전달합니다.
     const openTab = async () => {
         const server = await createServer({
             configFile: false, optimizeDeps: { noDiscovery: true },
@@ -258,6 +258,149 @@ async function openWorkspaceTabs(t) {
     };
     return { source, target, leaveAndRejoin };
 }
+
+/** 송신 탭이 발행한 변경을 수신 탭에 중복 전달하고, 수신 처리 중 재발행되는지 검사합니다. */
+function membershipSignals(t, receiver, userId) {
+    const target = new EventTarget();
+    const signals = [];
+    target.localStorage = {
+        setItem: (key, newValue) => signals.push({ key, newValue }),
+        removeItem: key => signals.push({ key, newValue: null })
+    };
+    const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: target });
+    const removed = [];
+    const unsubscribe = receiver.workspaces.subscribeMockWorkspaceMembershipChanges(userId, id => removed.push(id));
+    t.after(() => {
+        unsubscribe();
+        if (previous) Object.defineProperty(globalThis, 'window', previous);
+        else Reflect.deleteProperty(globalThis, 'window');
+    });
+    const deliverTwice = () => {
+        const pending = signals.splice(0);
+        assert.ok(pending.some(event => event.newValue));
+        for (const signal of [...pending, ...pending]) {
+            target.dispatchEvent(Object.assign(new Event('storage'), signal));
+        }
+        assert.deepEqual(signals, []);
+    };
+    return { signals, removed, deliverTwice };
+}
+
+test('다른 탭에서 제외한 멤버는 다시 추가하거나 소유자로 지정할 수 없고 다른 멤버에게 이전 후 탈퇴할 수 있다', async t => {
+    const { source: receiver, target: sender, leaveAndRejoin } = await openWorkspaceTabs(t);
+    const request = { workspaceMemberIds: [103], permissionLevel: 'EDIT' };
+    const projectMemberId = projectStore.getProjectMemberId(15, 103);
+    const initial = data(await receiver.members.getProjectMemberCandidates(1, 11, owner));
+    assert.ok(initial.some(item => item.workspaceMemberId === 103));
+    data(await receiver.members.addProjectMembers(1, 15, request, owner));
+    const { removed, deliverTwice } = membershipSignals(t, receiver, owner.userId);
+    data(await sender.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN'));
+    deliverTwice();
+    assert.deepEqual(removed, []);
+    assert.equal(receiver.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId), null);
+    const [candidates, add, transfer, history] = await Promise.all([
+        receiver.members.getProjectMemberCandidates(1, 11, owner),
+        receiver.members.addProjectMembers(1, 11, request, owner),
+        receiver.members.transferProjectOwnership(1, 15, projectMemberId, owner),
+        receiver.members.getProjectMemberHistories(1, 15, projectMemberId, owner)
+    ]);
+    assert.ok(!data(candidates).some(item => item.workspaceMemberId === 103));
+    assert.equal(add.errorCode, 'PROJECT_MEMBER_STATE_CHANGED');
+    assert.equal(transfer.errorCode, 'PROJECT_MEMBER_STATE_CHANGED');
+    assert.deepEqual(data(history).filter(item => item.eventType === 'LEFT').map(item => item.changeSource), ['WORKSPACE_MEMBERSHIP']);
+
+    data(await receiver.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
+    for (const id of [11, 15]) {
+        data(await receiver.members.transferProjectOwnership(1, id, projectStore.getProjectMemberId(id, 104), owner));
+    }
+    await leaveAndRejoin();
+    assert.equal(sender.workspaces.findActiveWorkspaceMemberByUserId(1, member.userId).ownedProjectCount, 3);
+});
+
+test('다른 탭에서 먼저 소유권을 이전한 경우 이전 소유자가 탈퇴하기 전에도 새 소유자의 제외를 차단한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const projectMemberId = projectStore.getProjectMemberId(15, 103);
+    data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    const { signals, removed, deliverTwice } = membershipSignals(t, target, owner.userId);
+    data(await source.members.transferProjectOwnership(1, 15, projectMemberId, owner));
+    deliverTwice();
+    const result = await target.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    assert.equal(result.errorCode, 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED');
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId).ownedProjectCount, 1);
+    const history = data(await target.members.getProjectMemberHistories(1, 15, projectMemberId, owner));
+    assert.equal(history.filter(item => item.eventType === 'OWNER_ASSIGNED').length, 1);
+    assert.deepEqual(removed, []);
+    assert.deepEqual(signals, []);
+});
+
+test('두 탭에서 제외와 이전을 동시에 요청하면 먼저 잠금을 획득한 제외만 적용된다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const projectMemberId = projectStore.getProjectMemberId(15, 103);
+    data(await target.members.addProjectMembers(1, 15, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    const { deliverTwice } = membershipSignals(t, target, owner.userId);
+    window.navigator = globalThis.navigator;
+    // 제외의 응답 지연이 더 길어도 나중에 시작한 이전이 앞서면 안 됩니다.
+    const removal = source.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    const transfer = target.members.transferProjectOwnership(1, 15, projectMemberId, owner);
+    data(await removal);
+    deliverTwice();
+    assert.equal((await transfer).errorCode, 'PROJECT_MEMBER_STATE_CHANGED');
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId), null);
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).ownedProjectCount, 2);
+});
+
+test('소유권 이전을 이미 수신한 탭도 이전 소유자가 탈퇴할 때 같은 프로젝트의 논리 삭제를 반영한다', async t => {
+    const { source, target, leaveAndRejoin } = await openWorkspaceTabs(t);
+    const { deliverTwice } = membershipSignals(t, target, owner.userId);
+    data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
+    for (const id of [11, 15]) {
+        data(await source.members.transferProjectOwnership(1, id, projectStore.getProjectMemberId(id, 104), owner));
+    }
+    deliverTwice();
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, member.userId).ownedProjectCount, 3);
+    data(await source.projects.deleteWorkspaceProject(1, 15, owner));
+    await leaveAndRejoin();
+    denied(await target.projects.getWorkspaceProject(1, 15, admin));
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, member.userId).ownedProjectCount, 2);
+});
+
+test('동기화 신호 발행에 실패하면 소유권 이전과 멤버 제외 모두 참여 상태와 이력을 보존한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const projectMemberId = projectStore.getProjectMemberId(15, 103);
+    data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    const { signals } = membershipSignals(t, target, admin.userId);
+    const readMembership = async () => (await Promise.all([
+        source.members.getProjectMembers(1, 15, owner),
+        source.members.getProjectMemberHistories(1, 15, projectMemberId, owner)
+    ])).map(data);
+    const before = await readMembership();
+    t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    const transfer = await source.members.transferProjectOwnership(1, 15, projectMemberId, owner);
+    assert.equal(transfer.errorCode, 'INTERNAL_SERVER_ERROR');
+    const removal = await source.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN');
+    assert.equal(removal.errorCode, 'INTERNAL_SERVER_ERROR');
+    assert.deepEqual(signals, []);
+    assert.equal(source.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId).workspaceMemberId, 103);
+    assert.deepEqual(await readMembership(), before);
+});
+
+test('제외된 본인에게 한 번만 알리고 재가입 후 뒤늦게 도착한 이전 제외 신호는 무시한다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, removed, deliverTwice } = membershipSignals(t, target, admin.userId);
+    const former = data(await source.workspaces.removeWorkspaceMember(1, 103, owner.userId, 'ADMIN'));
+    const delayed = [...signals];
+    deliverTwice();
+    assert.deepEqual(removed, [1]);
+    const rejoined = data(target.workspaces.activateMockWorkspaceMember(1, {
+        userId: admin.userId, name: admin.userName, email: 'admin@yms.test', roles: ['VIDEOGRAPHER'], profileSetupRequired: false
+    }));
+    assert.equal(rejoined.joinedAt, former.joinedAt);
+    signals.push(...delayed);
+    deliverTwice();
+    assert.deepEqual(removed, [1]);
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, admin.userId).workspaceMemberId, 103);
+});
 
 async function checkTransferredProjects(target, projectIds) {
     // 새 소유자가 원래 소유하던 14번 프로젝트도 집계에 남습니다.

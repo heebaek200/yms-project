@@ -532,6 +532,7 @@ function MemberManagement({
                     return;
                 }
                 if (response.errorCode === 'LAST_OWNER_REQUIRED'
+                    || response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED'
                     || response.errorCode === 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED') {
                     const impactResponse = await getWorkspaceMemberDepartureImpact(
                         workspaceId,
