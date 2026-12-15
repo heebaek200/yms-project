@@ -1,7 +1,7 @@
 /* SCR-04는 공통 AppLayout 안에서 넓은 목록과 모바일 카드를 같은 순서로 제공합니다. */
 .workspace-settings-page {
     display: grid;
-    gap: 22px;
+    gap: var(--card-gap);
     width: 100%;
 }
 
@@ -10,8 +10,6 @@
 .settings-resource h2,
 .settings-resource p,
 .settings-card h3,
-.settings-modal h2,
-.settings-modal p,
 .settings-members-preview h2,
 .settings-members-preview p {
     margin: 0;
@@ -19,7 +17,6 @@
 
 .workspace-settings-header h1 {
     margin: 3px 0 7px;
-    font-size: clamp(26px, 4vw, 34px);
 }
 
 .workspace-settings-header > p:last-child {
@@ -32,48 +29,13 @@
 }
 
 .workspace-settings-header__eyebrow {
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-note);
     font-weight: 800;
     letter-spacing: 0.08em;
 }
 
 /* 탭은 화면 폭과 관계없이 같은 위치와 순서를 유지합니다. */
-.workspace-settings-tabs {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    padding: 5px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: rgb(255 255 255 / 0.52);
-}
-
-.workspace-settings-tab {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-width: 0;
-    min-height: 42px;
-    padding: 8px 12px;
-    border: 0;
-    border-radius: var(--radius-md);
-    background: transparent;
-    color: var(--color-text-muted);
-    font-weight: 700;
-    text-decoration: none;
-}
-
-.workspace-settings-tab:hover {
-    background: var(--color-surface-hover);
-    color: var(--color-text);
-}
-
-.workspace-settings-tab--active {
-    background: var(--color-surface-active);
-    color: var(--color-primary);
-}
 
 .workspace-settings-content {
     min-width: 0;
@@ -81,28 +43,19 @@
 
 .settings-member-management {
     display: grid;
-    gap: 20px;
-}
-
-.settings-resource {
-    padding: 24px;
-    border: 1px solid var(--color-border);
-    border-radius: 16px;
-    background: var(--color-background);
-    box-shadow: 0 10px 28px rgb(0 0 0 / 0.05);
+    gap: var(--card-gap);
 }
 
 .settings-resource__header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 20px;
+    gap: var(--card-gap);
     margin-bottom: 20px;
 }
 
 .settings-resource__header h2 {
     margin-bottom: 5px;
-    font-size: 21px;
 }
 
 .settings-resource__header p,
@@ -116,11 +69,11 @@
 .settings-resource__header .settings-member-self-exit-guide {
     margin-top: 7px;
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .settings-member-self-exit-guide a {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     font-weight: 700;
     text-underline-offset: 2px;
 }
@@ -131,10 +84,10 @@
 }
 
 .settings-button {
-    min-height: 38px;
+    min-height: var(--control-height);
     padding: 8px 13px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-background);
     color: var(--color-text);
     font-weight: 700;
@@ -180,7 +133,7 @@
 .settings-state {
     padding: 34px 20px;
     border: 1px dashed var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     color: var(--color-text-muted);
     text-align: center;
 }
@@ -203,7 +156,7 @@
 .settings-card-list {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    gap: var(--card-gap);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -216,12 +169,8 @@
 .settings-card {
     display: flex;
     flex-direction: column;
-    gap: 16px;
+    gap: var(--card-gap);
     min-width: 0;
-    padding: 18px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
-    background: var(--color-background);
 }
 
 .settings-card--inactive {
@@ -233,12 +182,11 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--card-gap);
 }
 
 .settings-card__heading h3 {
     overflow-wrap: anywhere;
-    font-size: 17px;
 }
 
 .settings-card__badges {
@@ -253,8 +201,8 @@
     align-items: center;
     min-height: 24px;
     padding: 3px 8px;
-    border-radius: 999px;
-    font-size: 11px;
+    border-radius: var(--radius-ui);
+    font-size: var(--font-size-note);
     font-weight: 800;
 }
 
@@ -322,7 +270,7 @@
 
 .settings-card__details dt {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .settings-card__details dd {
@@ -346,7 +294,7 @@
 
 /* 채널과 작업 종류의 세 가지 관리 액션은 한 줄에서 구분되도록 글자만 작게 표시합니다. */
 .settings-card__actions .settings-button {
-    font-size: 12px;
+    font-size: var(--font-size-base);
     white-space: nowrap;
     word-break: keep-all;
 }
@@ -364,42 +312,18 @@
 .settings-card__error {
     margin: -4px 0 0;
     color: #be123c;
-    font-size: 12px;
+    font-size: var(--font-size-note);
     line-height: 1.5;
 }
 
 /* 네 가지 조건은 넓은 화면에서 한 줄, 작은 화면에서 같은 순서로 접힙니다. */
-.settings-filters {
-    display: grid;
-    grid-template-columns: minmax(190px, 1.4fr) repeat(3, minmax(130px, 1fr));
-    gap: 10px;
-    margin-bottom: 18px;
-}
 
-.settings-filters--invitation {
-    grid-template-columns: minmax(220px, 2fr) minmax(150px, 1fr);
-    max-width: 620px;
-}
-
-.settings-filter {
-    display: grid;
-    gap: 6px;
-}
-
-.settings-filter > span {
-    color: var(--color-text-muted);
-    font-size: 12px;
-    font-weight: 700;
-}
-
-.settings-filter input,
-.settings-filter select,
 .settings-field select {
     width: 100%;
-    min-height: 40px;
+    min-height: var(--control-height);
     padding: 8px 10px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-background);
     color: var(--color-text);
 }
@@ -417,11 +341,7 @@
     display: grid;
     grid-template-columns: minmax(220px, 1.4fr) minmax(180px, 1fr) 150px minmax(180px, 200px);
     align-items: center;
-    gap: 16px;
-    padding: 15px 16px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
-    background: var(--color-background);
+    gap: var(--card-gap);
 }
 
 /* 탈퇴·제외 멤버는 관리 대상이 아닌 이력임을 카드 전체의 중립 색상으로 구분합니다. */
@@ -454,10 +374,10 @@
 .settings-owner-confirmation__warning {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
-    gap: 14px;
+    gap: var(--card-gap);
     padding: 16px;
     border: 1px solid #c4b5fd;
-    border-radius: 12px;
+    border-radius: var(--radius-ui);
     background: #f5f3ff;
 }
 
@@ -502,7 +422,7 @@
 .settings-invitation-card__expires,
 .settings-form__subject span {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     overflow-wrap: anywhere;
 }
 
@@ -514,10 +434,10 @@
 
 .settings-member-card__roles span {
     padding: 4px 7px;
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
     background: var(--color-surface);
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-weight: 700;
 }
 
@@ -530,9 +450,9 @@
 
 .settings-member-card__actions .settings-button,
 .settings-invitation-card .settings-button {
-    min-height: 34px;
+    min-height: var(--control-height);
     padding: 6px 9px;
-    font-size: 12px;
+    font-size: var(--font-size-base);
     white-space: nowrap;
 }
 
@@ -540,16 +460,13 @@
     display: grid;
     grid-template-columns: minmax(190px, 1fr) auto minmax(150px, auto) auto;
     align-items: center;
-    gap: 14px;
-    padding: 14px 16px;
-    border: 1px solid var(--color-border);
-    border-radius: 12px;
+    gap: var(--card-gap);
 }
 
 .settings-form__subject {
     margin: 0;
     padding: 12px 14px;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-surface);
 }
 
@@ -557,7 +474,7 @@
     display: grid;
     gap: 8px;
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     line-height: 1.6;
 }
 
@@ -572,7 +489,7 @@
 .settings-members-preview {
     padding: 56px 24px;
     border: 1px dashed var(--color-border);
-    border-radius: 16px;
+    border-radius: var(--radius-ui);
     text-align: center;
 }
 
@@ -590,68 +507,9 @@
     color: var(--color-text-muted);
 }
 
-/* 모달은 Sticky Header보다 위에서 현재 폼에 집중할 수 있게 표시합니다. */
-.settings-modal-backdrop {
-    position: fixed;
-    z-index: 1000;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    background: rgb(15 23 42 / 0.48);
-    backdrop-filter: blur(3px);
-}
-
-.settings-modal {
-    width: min(620px, 100%);
-    max-height: calc(100vh - 40px);
-    overflow-y: auto;
-    padding: 22px;
-    border: 1px solid var(--color-border);
-    border-radius: 16px;
-    background: var(--color-background);
-    box-shadow: 0 24px 70px rgb(0 0 0 / 0.22);
-}
-
-.settings-modal__header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 20px;
-}
-
-.settings-modal__header h2 {
-    margin-bottom: 5px;
-    font-size: 22px;
-}
-
-.settings-modal__header p {
-    color: var(--color-text-muted);
-    font-size: 13px;
-    line-height: 1.5;
-}
-
-.settings-modal__close {
-    position: relative;
-    flex-shrink: 0;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 1px solid var(--color-border);
-    border-radius: 50%;
-    background: var(--color-background);
-    color: var(--color-text-muted);
-}
-
-.settings-modal__close:hover {
-    background: var(--color-surface-hover);
-    color: var(--color-text);
-}
-
 .settings-form {
     display: grid;
-    gap: 16px;
+    gap: var(--field-gap);
 }
 
 .settings-field {
@@ -660,13 +518,13 @@
 }
 
 .settings-field label {
-    font-size: 14px;
+    font-size: var(--font-size-base);
     font-weight: 750;
 }
 
 .settings-field label span {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-label);
     font-weight: 400;
 }
 
@@ -687,16 +545,16 @@
 }
 
 .settings-field__error {
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-note);
 }
 
 .settings-field__meta {
     display: flex;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--field-gap);
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .settings-field__meta span {
@@ -705,10 +563,10 @@
 
 .settings-form__notice {
     padding: 11px 13px;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-surface);
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     line-height: 1.5;
 }
 
@@ -724,10 +582,6 @@
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .settings-filters {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
     .settings-member-card {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -739,17 +593,7 @@
 
 @media (max-width: 680px) {
     .workspace-settings-page {
-        gap: 18px;
-    }
-
-    .workspace-settings-tab {
-        gap: 5px;
-        padding-inline: 7px;
-        font-size: 13px;
-    }
-
-    .settings-resource {
-        padding: 18px;
+        gap: var(--card-gap);
     }
 
     .settings-resource__header {
@@ -762,8 +606,6 @@
         grid-template-columns: minmax(0, 1fr);
     }
 
-    .settings-filters,
-    .settings-filters--invitation,
     .settings-member-card,
     .settings-invitation-card {
         grid-template-columns: minmax(0, 1fr);
@@ -773,41 +615,27 @@
         justify-self: start;
     }
 
-    .settings-modal-backdrop {
-        align-items: end;
-        padding: 0;
-    }
-
-    .settings-modal {
-        width: 100%;
-        max-height: calc(100vh - 24px);
-        padding: 20px 16px;
-        border-radius: 18px 18px 0 0;
-    }
-
     .settings-form__actions .settings-button {
         flex: 1;
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .workspace-settings-tab,
-    .settings-button,
-    .settings-modal__close {
+    .settings-button {
         transition: none;
     }
 }
 .settings-rate-guide {
     padding: 14px 16px;
     border: 1px solid #e1e2e7;
-    border-radius: 12px;
-    background: rgba(248, 249, 251, .64);
+    border-radius: var(--radius-ui);
+    background: var(--color-surface);
 }
 
 .settings-rate-guide p { margin: 0; color: #777985; }
 .settings-rate-guide strong { display: block; margin: 6px 0; }
 /* 단가 오류 문구의 유무와 관계없이 두 입력 그룹을 위쪽에 맞춥니다. */
-.settings-form__columns { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: 12px; }
+.settings-form__columns { display: grid; grid-template-columns: 1fr 1fr; align-items: start; gap: var(--field-gap); }
 .settings-amount-input { display: flex; align-items: center; gap: 8px; }
 .settings-amount-input input { min-width: 0; }
 

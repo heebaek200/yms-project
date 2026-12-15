@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router';
 
 import { useWorkspace } from '../../hooks/useWorkspace';
+import { readProjectWorkspaceSwitchQuery } from '../../navigation/notificationNavigationHistory';
 import { readAnalyticsWorkspaceSwitchQuery } from '../../routes/analyticsQuery';
 import { getWorkspaceSwitchDestination } from '../../routes/navigation';
 import type { WorkspaceRole } from '../../types/workspace';
@@ -53,13 +54,13 @@ function WorkspaceSwitcher() {
         });
     }, []);
 
-    // Popover 바깥을 클릭하거나 Escape를 누르면 전환 목록을 닫습니다.
+    // 메뉴 밖으로 이동한 포커스는 유지하고 Escape로 닫을 때만 전환 버튼으로 복귀합니다.
     useEffect(() => {
         if (!isOpen) {
             return;
         }
 
-        const handlePointerDown = (event: PointerEvent) => {
+        const dismissOutside = (event: Event) => {
             if (
                 event.target instanceof Node
                 && !containerRef.current?.contains(event.target)
@@ -75,11 +76,13 @@ function WorkspaceSwitcher() {
             }
         };
 
-        document.addEventListener('pointerdown', handlePointerDown);
+        document.addEventListener('pointerdown', dismissOutside);
+        document.addEventListener('focusin', dismissOutside);
         document.addEventListener('keydown', handleKeyDown);
 
         return () => {
-            document.removeEventListener('pointerdown', handlePointerDown);
+            document.removeEventListener('pointerdown', dismissOutside);
+            document.removeEventListener('focusin', dismissOutside);
             document.removeEventListener('keydown', handleKeyDown);
         };
     }, [closeAndFocusTrigger, isOpen]);
@@ -141,7 +144,14 @@ function WorkspaceSwitcher() {
         closeAndFocusTrigger();
         setAnnouncement(`${nextWorkspace.name} 제작팀으로 전환했습니다.`);
 
-        if (destination === '/analytics') {
+        if (destination === '/projects') {
+            const previous = new URLSearchParams(location.search);
+            const search = location.pathname === destination ? readProjectWorkspaceSwitchQuery(previous).toString() : '';
+            if (destination !== location.pathname || search !== previous.toString()) {
+                // 새 팀으로 이전 채널·그룹 ID를 조회하지 않도록 제작팀과 URL을 함께 반영합니다.
+                navigateAfterConfirmation(() => navigate({ pathname: destination, search }, { replace: true, flushSync: true }));
+            }
+        } else if (destination === '/analytics') {
             const previous = new URLSearchParams(location.search);
             const filters = readAnalyticsWorkspaceSwitchQuery(previous);
             if (destination !== location.pathname || filters.toString() !== previous.toString()) {

@@ -14,34 +14,38 @@
         <p><span class="badge">예시</span> ProjectGroup 모드 · Channel 필터 적용</p>
     </header>
 
-    <div class="toolbar" aria-label="분석 필터">
-        <select aria-label="분석 단위">
-            <option selected>분석 단위: ProjectGroup</option>
-            <option>분석 단위: Project</option>
-        </select>
-        <input type="date" value="2026-09-01" aria-label="시작일">
-        <input type="date" value="2026-10-31" aria-label="종료일">
-        <select aria-label="채널">
-            <option>Channel: 전체</option>
-            <option selected>Channel: 테크 리뷰</option>
-        </select>
-        <select aria-label="프로젝트 그룹">
-            <option selected>ProjectGroup: 전체</option>
-            <option>신제품 카메라 협찬</option>
-        </select>
-        <select aria-label="프로젝트">
-            <option selected>Project: 전체</option>
-            <option>카메라 롱폼 리뷰</option>
-        </select>
-        <select aria-label="프로젝트 상태">
-            <option selected>프로젝트 상태: 전체</option>
-            <option>준비 중</option>
-            <option>편집 중</option>
-            <option>검수 중</option>
-            <option>업로드 완료</option>
-            <option>취소</option>
-        </select>
-        <button type="button" class="small-button">필터 초기화</button>
+    <div class="toolbar filter-row" role="group" aria-label="분석 필터">
+        <div class="filter-fields">
+            <label class="filter-field">
+                <span>분석 단위</span>
+                <select><option>프로젝트</option><option selected>프로젝트 그룹</option></select>
+            </label>
+            <label class="filter-field">
+                <span>재무 시작일</span>
+                <input type="date" value="2026-09-01">
+            </label>
+            <label class="filter-field">
+                <span>재무 종료일</span>
+                <input type="date" value="2026-10-31">
+            </label>
+            <label class="filter-field">
+                <span>담당 채널</span>
+                <select><option>전체</option><option selected>테크 리뷰</option></select>
+            </label>
+            <label class="filter-field">
+                <span>프로젝트 그룹</span>
+                <select><option>전체</option><option>신제품 카메라 협찬</option></select>
+            </label>
+            <label class="filter-field">
+                <span>프로젝트</span>
+                <select><option>전체</option><option>카메라 롱폼 리뷰</option></select>
+            </label>
+            <label class="filter-field">
+                <span>프로젝트 상태</span>
+                <select><option>전체</option><option>준비 중</option><option>편집 중</option><option>검수 중</option><option>업로드 완료</option><option>취소</option></select>
+            </label>
+        </div>
+        <button class="small-button filter-reset" type="button" aria-label="분석 필터 초기화">초기화</button>
     </div>
 
     <p class="help-text" style="margin-top:16px;">집계 범위 · Channel ‘테크 리뷰’에 일치하는 그룹 소속 Project(미소속 Project 제외). 그룹 직접 금액은 합계와 수익 유형 구성에서 제외하고 아래에 별도 표시합니다.</p>

@@ -3,9 +3,10 @@ import type {
     WorkspaceSentInvitation
 } from '../../types/workspaceSettings';
 import type { WorkspaceRole } from '../../types/workspace';
-import type { ApiResponse, ApiSuccessResponse } from '../types';
+import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
-import { findMockWorkspaceMemberByEmail } from './members';
+import { findActiveWorkspaceMemberByUserId, findMockWorkspaceMemberByEmail } from './members';
+import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 import {
     addMockWorkspaceInvitation,
     getMockWorkspaceInvitationStore,
@@ -21,6 +22,17 @@ export type WorkspaceSentInvitationListResponse =
     ApiSuccessResponse<WorkspaceSentInvitation[]>;
 export type WorkspaceSentInvitationResponse =
     ApiResponse<WorkspaceSentInvitation>;
+
+/** 필드 오류가 없는 중복 응답도 이메일 입력과 연결하고 권한·서비스 오류는 폼에 남깁니다. */
+export function getInvitationEmailError(response: ApiFailureResponse): string | undefined {
+    const reason = response.errors?.find(error => error.field === 'email')?.reason;
+    if (reason) return reason;
+
+    // 기존 Mock과 REST 명세가 같은 중복 사유에 서로 다른 코드를 사용합니다.
+    const duplicate = ['WORKSPACE_MEMBER_ALREADY_ACTIVE', 'WORKSPACE_INVITATION_ALREADY_PENDING',
+        'ALREADY_WORKSPACE_MEMBER', 'PENDING_INVITATION_EXISTS'].includes(response.errorCode);
+    return duplicate ? response.message : undefined;
+}
 
 /** PENDING 초대의 현재 만료 여부를 서버와 같은 시점 기준으로 판정합니다. */
 export function isWorkspaceInvitationExpired(
@@ -63,9 +75,33 @@ export async function getWorkspaceSentInvitations(
 
             return invitation.status === status;
         })
-        .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt));
+        .sort((left, right) => Date.parse(right.sentAt) - Date.parse(left.sentAt)
+            || right.invitationId - left.invitationId);
 
     return { success: true, data: invitations.map(toWorkspaceSentInvitation) };
+}
+
+/** 활성 관리자 권한과 검색 조건을 확인하고 발송한 초대의 해당 페이지만 반환합니다. */
+export async function getWorkspaceSentInvitationPage(
+    workspaceId: number,
+    request: WorkspaceInvitationListRequest & { page?: number; size?: number },
+    actorUserId: number
+): Promise<ApiResponse<WorkspaceListPage<WorkspaceSentInvitation>>> {
+    const result = await getWorkspaceSentInvitations(workspaceId, request);
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, actorUserId);
+    if (!actor || actor.workspaceRole === 'MEMBER') {
+        return {
+            success: false,
+            errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+            message: '현재 제작팀의 발송 초대를 조회할 권한이 없습니다.',
+            errors: null
+        };
+    }
+    if (request.status !== undefined
+        && !['ALL', 'PENDING', 'ACCEPTED', 'REJECTED', 'CANCELLED', 'EXPIRED'].includes(request.status)) {
+        return { success: false, errorCode: 'INVALID_FILTER_OPTION', message: '초대 상태를 확인해 주세요.', errors: null };
+    }
+    return workspaceListPage(result.data, request);
 }
 
 /** 공용 내부 초대 레코드에서 관리 화면에 필요한 발송 초대 필드만 반환합니다. */

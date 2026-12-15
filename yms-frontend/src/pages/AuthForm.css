@@ -1,0 +1,134 @@
+/* 인증과 프로필 설정의 입력, 오류 표시, 제출 동작을 공유합니다. */
+:is(.login-page, .setup-page) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    min-height: 100vh;
+    padding: var(--page-padding);
+
+    background: var(--color-background);
+}
+
+:is(.login-panel, .setup-panel) {
+    width: 100%;
+    max-width: 420px;
+}
+
+:is(.login-header, .setup-header) {
+    margin-bottom: var(--card-gap);
+    text-align: center;
+}
+
+:is(.login-header, .setup-header) h1 {
+    margin: 0 0 6px;
+    font-weight: 700;
+}
+
+:is(.login-header, .setup-header) p {
+    margin: 0;
+
+    color: var(--color-text-muted);
+    font-size: var(--font-size-base);
+    line-height: 1.4;
+}
+
+:is(.login-form, .setup-form) {
+    display: flex;
+    flex-direction: column;
+    gap: var(--field-gap);
+}
+
+.form-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.form-field label {
+    font-size: var(--font-size-label);
+    font-weight: 600;
+}
+
+.form-field > input {
+    width: 100%;
+    height: var(--control-height);
+    padding: 0 12px;
+}
+
+.form-error {
+    margin: 0;
+
+    color: #d32f2f;
+    font-size: var(--font-size-note);
+    font-weight: 600;
+}
+
+.form-field--error {
+    border-radius: var(--radius-ui);
+}
+
+.form-field--error input {
+    border-color: #d32f2f;
+}
+
+.form-field--flash-a {
+    animation: error-glow-a 1.5s ease-out;
+}
+
+.form-field--flash-b {
+    animation: error-glow-b 1.5s ease-out;
+}
+
+@keyframes error-glow-a {
+    0% {
+        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
+    }
+
+    20% {
+        box-shadow: 0 0 16px rgba(211, 47, 47, 0.6);
+    }
+
+    100% {
+        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
+    }
+}
+
+@keyframes error-glow-b {
+    0% {
+        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
+    }
+
+    20% {
+        box-shadow: 0 0 16px rgba(211, 47, 47, 0.6);
+    }
+
+    100% {
+        box-shadow: 0 0 0 rgba(211, 47, 47, 0);
+    }
+}
+
+:is(.login-button, .setup-button) {
+    height: var(--control-height);
+    margin-top: 2px;
+
+    border: 0;
+    border-radius: var(--radius-ui);
+
+    background: var(--color-primary);
+    color: #ffffff;
+
+    font-weight: 600;
+}
+
+:is(.login-button, .setup-button):disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .form-field--flash-a,
+    .form-field--flash-b {
+        animation: none;
+    }
+}

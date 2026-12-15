@@ -4,6 +4,7 @@ import ChatConversation from '../../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../../chat/chatContext';
 import type { ChatSession } from '../../chat/chatSession';
 import { shouldFocusNotificationTarget } from '../../navigation/notificationNavigationHistory';
+import { projectListDestination } from '../../navigation/projectListHistory';
 import type { ProjectStatus } from '../../types/projectGroup';
 import { PROJECT_STATUS_LABELS } from '../../projectStatuses';
 import ProjectAreaTabs from '../project-groups/ProjectAreaTabs';
@@ -17,12 +18,11 @@ type ProjectDetailHeaderProps = {
     channelName: string;
     ownerName: string;
     status: ProjectStatus;
-    listSearch?: string;
     children: ReactNode;
 };
 
 /** 모든 Project 하위 탭에서 목록 복귀·기본 정보·상태·탭을 같은 위치에 표시합니다. */
-function ProjectDetailHeader({ projectId, title, channelName, ownerName, status, listSearch, children }: ProjectDetailHeaderProps) {
+function ProjectDetailHeader({ projectId, title, channelName, ownerName, status, children }: ProjectDetailHeaderProps) {
     const location = useLocation();
     const session = useChatSession();
     const [openRoom, setOpenRoom] = useState<{ session: ChatSession; projectId: number } | null>(null);
@@ -31,13 +31,14 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
     const isOpen = Boolean(session && openRoom?.session === session && openRoom.projectId === projectId);
     const closeChat = () => {
         setOpenRoom(null);
-        trigger.current?.focus();
+        // 모바일에서 숨겨졌던 탭이 복원된 뒤 버튼으로 돌아갑니다.
+        window.requestAnimationFrame(() => trigger.current?.focus());
     };
     const closeDeniedChat = () => {
         const focused = document.activeElement;
-        // The composer may already have unmounted while confirming access.
+        // 접근 권한 확인 중 대화 입력창이 먼저 사라질 수 있습니다.
         if (focused === document.body || focused === trigger.current || document.getElementById(`project-chat-${projectId}`)?.contains(focused)) {
-            heading.current?.focus();
+            window.requestAnimationFrame(() => heading.current?.focus());
         }
         setOpenRoom(null);
     };
@@ -59,12 +60,12 @@ function ProjectDetailHeader({ projectId, title, channelName, ownerName, status,
     return <>
         <ProjectAreaTabs />
         <div className="project-detail-shell__back">
-            <ResourceNavigationLink to={`/projects${listSearch ? `?${listSearch}` : ''}`} label="프로젝트 목록" variant="back" />
+            <ResourceNavigationLink {...projectListDestination(location.state)} label="프로젝트 목록" variant="back" />
         </div>
         <header className="project-detail-shell__header">
             <div>
                 <p className="project-detail-shell__eyebrow">PROJECT</p>
-                <h1 ref={heading} tabIndex={-1}>{title}</h1>
+                <h1 data-modal-detail ref={heading} tabIndex={-1}>{title}</h1>
                 <p>{channelName} · 소유자 {ownerName}</p>
             </div>
             <div className="project-detail-shell__actions">

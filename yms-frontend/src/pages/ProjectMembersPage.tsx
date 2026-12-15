@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useParams } from 'react-router';
+import { useParams } from 'react-router';
 
+import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
+import type { ApiFailureResponse } from '../api/types';
 import {
     addProjectMembers,
     getProjectMemberCandidates,
@@ -12,7 +14,7 @@ import {
     type ProjectMemberRequestContext
 } from '../api/projects/projectMembers';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
-import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
@@ -46,11 +48,11 @@ function formatDate(value: string | null): string {
 function ProjectMembersPage() {
     const { projectId: rawProjectId } = useParams();
     const projectId = Number(rawProjectId);
-    const location = useLocation();
     const { user } = useAuth();
     const { currentWorkspace } = useWorkspace();
     const [data, setData] = useState<ProjectMemberListData | null>(null);
     const [loading, setLoading] = useState(true);
+    const [readError, setReadError] = useState<ApiFailureResponse | null>(null);
     const [submitting, setSubmitting] = useState(false);
     const [feedback, setFeedback] = useState<Feedback | null>(null);
     const [addOpen, setAddOpen] = useState(false);
@@ -59,6 +61,8 @@ function ProjectMembersPage() {
     const [permission, setPermission] = useState<ProjectMemberPermission>('EDIT');
     const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
     const [transfer, setTransfer] = useState<TransferState | null>(null);
+    const transferContinueRef = useRef<HTMLButtonElement>(null);
+    const transferEmailRef = useRef<HTMLInputElement>(null);
     const [historyMember, setHistoryMember] = useState<ProjectMemberItem | null>(null);
     const [histories, setHistories] = useState<ProjectMemberHistoryItem[]>([]);
     const [inactiveOpen, setInactiveOpen] = useState(false);
@@ -83,14 +87,10 @@ function ProjectMembersPage() {
         const requestId = ++latestMemberRequestIdRef.current;
         const requestContextKey = activeViewContextRef.current;
         if (showLoading) setLoading(true);
-        const response = await getProjectMembers(currentWorkspace.workspaceId, projectId, context);
+        const response = await getProjectMembers(currentWorkspace.workspaceId, projectId, context).catch(toApiFailureResponse);
         if (requestId !== latestMemberRequestIdRef.current || activeViewContextRef.current !== requestContextKey) return false;
-        if (response.success) {
-            setData(response.data);
-        } else {
-            setData(null);
-            setFeedback({ type: 'error', message: response.message });
-        }
+        setData(response.success ? response.data : null);
+        setReadError(response.success ? null : response);
         if (showLoading) setLoading(false);
         return response.success;
     }, [currentWorkspace, context, projectId]);
@@ -101,6 +101,7 @@ function ProjectMembersPage() {
 
     useEffect(() => {
         setData(null);
+        setReadError(null);
         setLoading(true);
         setSubmitting(false);
         setFeedback(null);
@@ -219,6 +220,21 @@ function ProjectMembersPage() {
         setFeedback({ type: 'success', message: response.message ?? '프로젝트 참여를 종료했습니다.' });
     }
 
+    /** 이전 대상을 유지한 채 확인 단계를 이동하고 바뀐 단계의 조작으로 포커스를 옮깁니다. */
+    function showTransferStep(step: TransferState['step']) {
+        setFeedback(null);
+        setTransfer(current => current ? { ...current, step, email: '' } : null);
+        const target = step === 1 ? transferContinueRef : transferEmailRef;
+        window.requestAnimationFrame(() => target.current?.focus());
+    }
+
+    /** 닫기·Escape도 이메일 단계에서는 이전 영향 확인으로 돌아갑니다. */
+    function closeTransfer() {
+        if (submitting) return;
+        if (transfer?.step === 2) showTransferStep(1);
+        else setTransfer(null);
+    }
+
     /** 대상 이메일을 다시 입력한 2단계 확인 후에만 Project 소유권을 이전합니다. */
     async function transferOwnership() {
         if (!currentWorkspace || !context || !transfer || transfer.email !== transfer.member.email) return;
@@ -245,6 +261,7 @@ function ProjectMembersPage() {
         if (!currentWorkspace || !context) return;
         const requestId = ++latestHistoryRequestIdRef.current;
         const requestContextKey = activeViewContextRef.current;
+        setFeedback(null);
         setHistoryMember(member);
         setHistories([]);
         const response = await getProjectMemberHistories(currentWorkspace.workspaceId, projectId, member.projectMemberId, context);
@@ -253,15 +270,21 @@ function ProjectMembersPage() {
         else setFeedback({ type: 'error', message: response.message });
     }
 
+    if (!Number.isInteger(projectId)) return <section className="project-area-page"><FeedbackMessage type="error" message="올바르지 않은 프로젝트 주소입니다." /></section>;
     if (loading) return <section className="project-area-page"><p className="project-state">참여자 정보를 불러오는 중...</p></section>;
-    if (!data) return <section className="project-area-page">{feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}</section>;
+    if (!data) return <section className="project-area-page">
+        <FeedbackMessage type="error" message={readError?.message ?? '참여자 정보를 확인할 수 없습니다.'}
+            onRetry={readError && isRetryableReadError(readError.errorCode) ? () => void refresh() : undefined} />
+    </section>;
 
-    const back = (location.state as { listSearch?: string } | null)?.listSearch;
     const eligibleOwnerCount = data.activeMembers.filter(member => !member.isOwner && member.permission === 'EDIT').length;
+    const modalError = feedback?.type === 'error' && (addOpen || confirmAction || transfer || historyMember)
+        ? <FeedbackMessage type="error" message={feedback.message} />
+        : null;
     return (
         <section className="project-area-page project-members-page">
-            <ProjectDetailHeader projectId={projectId} title={data.projectTitle} channelName={data.channelName} ownerName={data.ownerName} status={data.status} listSearch={back}>
-            {feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}
+            <ProjectDetailHeader projectId={projectId} title={data.projectTitle} channelName={data.channelName} ownerName={data.ownerName} status={data.status}>
+            {feedback && !modalError && <FeedbackMessage type={feedback.type} message={feedback.message} />}
             {data.archived && <FeedbackMessage type="info" message="보관된 프로젝트입니다. 소유권 이전을 제외한 참여자 변경은 보관 해제 후 가능합니다." />}
             <div className="project-members-toolbar"><div><h2>프로젝트 참여자</h2><p>참여 권한과 소유권, 참여 이력을 관리합니다.</p></div>{data.canManage && <button className="project-button project-button--primary" disabled={data.archived} title={data.archived ? '보관을 해제한 뒤 참여자를 추가할 수 있습니다.' : undefined} onClick={() => void openAdd()}>참여자 추가</button>}</div>
             {data.canManage && eligibleOwnerCount === 0 && <p className="project-members-guide">소유권을 이전하려면 먼저 편집 권한 참여자를 추가하거나 기존 참여자를 편집 권한으로 변경해 주세요.</p>}
@@ -275,9 +298,9 @@ function ProjectMembersPage() {
                         archived={data.archived}
                         submitting={submitting}
                         onPromote={() => void changePermission(member, 'EDIT')}
-                        onDowngrade={() => setConfirmAction({ kind: 'DOWNGRADE', member })}
-                        onRemove={() => setConfirmAction({ kind: 'REMOVE', member })}
-                        onTransfer={() => setTransfer({ member, step: 1, email: '' })}
+                        onDowngrade={() => { setFeedback(null); setConfirmAction({ kind: 'DOWNGRADE', member }); }}
+                        onRemove={() => { setFeedback(null); setConfirmAction({ kind: 'REMOVE', member }); }}
+                        onTransfer={() => { setFeedback(null); setTransfer({ member, step: 1, email: '' }); }}
                         onHistory={() => void openHistory(member)}
                     />
                 ))}
@@ -294,25 +317,53 @@ function ProjectMembersPage() {
                 </section>
             )}
 
-            {addOpen && <ProjectGroupModal titleId="project-member-add-title" title="프로젝트 참여자 추가" description="제작팀 멤버를 선택하고 모두에게 적용할 프로젝트 권한을 정합니다." onRequestClose={() => !submitting && setAddOpen(false)}>
+            {addOpen && <ModalDialog closeDisabled={submitting} titleId="project-member-add-title" title="프로젝트 참여자 추가" description="제작팀 멤버를 선택하고 모두에게 적용할 프로젝트 권한을 정합니다." onRequestClose={() => !submitting && setAddOpen(false)}>
+                {modalError}
                 <div className="project-member-modal">
-                    <fieldset className="project-member-permission"><legend>공통 권한</legend><label><input type="radio" name="new-member-permission" checked={permission === 'EDIT'} onChange={() => setPermission('EDIT')} /> 편집</label><label><input type="radio" name="new-member-permission" checked={permission === 'VIEW'} onChange={() => setPermission('VIEW')} /> 보기</label></fieldset>
-                    <div className="project-member-candidates">{candidates.length === 0 ? <p>추가할 수 있는 제작팀 멤버가 없습니다.</p> : candidates.map(candidate => <label key={candidate.workspaceMemberId}><input type="checkbox" checked={selectedIds.includes(candidate.workspaceMemberId)} onChange={() => setSelectedIds(current => current.includes(candidate.workspaceMemberId) ? current.filter(id => id !== candidate.workspaceMemberId) : [...current, candidate.workspaceMemberId])} /><span><strong>{candidate.name}</strong><small>{candidate.email} · {candidate.professionalRoles.map(role => PROFESSIONAL_ROLE_LABELS[role]).join(', ')}</small>{candidate.rejoining && <em>기존 참여 기록 재사용{permission === 'EDIT' && candidate.incompleteTaskCount > 0 ? ` · 미완료 작업 ${candidate.incompleteTaskCount}건 자격 회복` : ''}</em>}</span></label>)}</div>
+                    <fieldset className="project-member-permission"><legend>공통 권한 (필수)</legend><label><input required type="radio" name="new-member-permission" checked={permission === 'EDIT'} onChange={() => setPermission('EDIT')} /> 편집</label><label><input required type="radio" name="new-member-permission" checked={permission === 'VIEW'} onChange={() => setPermission('VIEW')} /> 보기</label></fieldset>
+                    <strong id="project-member-candidate-title">추가할 멤버 (1명 이상 필수)</strong>
+                    <div className="project-member-candidates" role="group" aria-labelledby="project-member-candidate-title">{candidates.length === 0 ? <p>추가할 수 있는 제작팀 멤버가 없습니다.</p> : candidates.map(candidate => <label key={candidate.workspaceMemberId}><input type="checkbox" checked={selectedIds.includes(candidate.workspaceMemberId)} onChange={() => setSelectedIds(current => current.includes(candidate.workspaceMemberId) ? current.filter(id => id !== candidate.workspaceMemberId) : [...current, candidate.workspaceMemberId])} /><span><strong>{candidate.name}</strong><small>{candidate.email} · {candidate.professionalRoles.map(role => PROFESSIONAL_ROLE_LABELS[role]).join(', ')}</small>{candidate.rejoining && <em>기존 참여 기록 재사용{permission === 'EDIT' && candidate.incompleteTaskCount > 0 ? ` · 미완료 작업 ${candidate.incompleteTaskCount}건 자격 회복` : ''}</em>}</span></label>)}</div>
                     <div className="project-member-modal__actions"><button className="project-button" disabled={submitting} onClick={() => setAddOpen(false)}>취소</button><button className="project-button project-button--primary" disabled={submitting || selectedIds.length === 0} onClick={() => void submitAdd()}>{submitting ? '추가 중...' : `${selectedIds.length}명 추가`}</button></div>
                 </div>
-            </ProjectGroupModal>}
+            </ModalDialog>}
 
-            {confirmAction && <ProjectGroupModal titleId="project-member-confirm-title" title={confirmAction.kind === 'DOWNGRADE' ? '보기 권한으로 변경' : '프로젝트 참여 종료'} description="담당 작업과 프로젝트 접근에 미치는 영향을 확인해 주세요." onRequestClose={() => !submitting && setConfirmAction(null)}>
+            {confirmAction && <ModalDialog closeDisabled={submitting} titleId="project-member-confirm-title" title={confirmAction.kind === 'DOWNGRADE' ? '보기 권한으로 변경' : '프로젝트 참여 종료'} description="담당 작업과 프로젝트 접근에 미치는 영향을 확인해 주세요." onRequestClose={() => !submitting && setConfirmAction(null)}>
+                {modalError}
                 <div className="project-member-modal"><div className="project-member-impact"><strong>{confirmAction.member.name}</strong><p>{confirmAction.kind === 'DOWNGRADE' ? '프로젝트 내용을 더 이상 수정할 수 없습니다.' : '프로젝트 접근이 종료되지만 과거 작업과 참여 이력은 보존됩니다.'}</p>{confirmAction.kind === 'REMOVE' && confirmAction.member.userId === user?.userId && <div className="project-member-impact__warning"><p>해당 프로젝트의 채팅 참여가 종료됩니다.</p><p>제작팀 소유자·관리자 권한은 유지됩니다.</p></div>}{confirmAction.member.incompleteTaskCount > 0 && <p className="project-member-impact__warning">미완료 작업 {confirmAction.member.incompleteTaskCount}건에 담당자 재지정 필요 표시가 생깁니다.</p>}</div><div className="project-member-modal__actions"><button className="project-button" disabled={submitting} onClick={() => setConfirmAction(null)}>취소</button><button className="project-button project-button--danger" disabled={submitting} onClick={() => void (confirmAction.kind === 'DOWNGRADE' ? changePermission(confirmAction.member, 'VIEW') : remove(confirmAction.member))}>확인하고 변경</button></div></div>
-            </ProjectGroupModal>}
+            </ModalDialog>}
 
-            {transfer && <ProjectGroupModal titleId="project-owner-transfer-title" title="프로젝트 소유권 이전" description={currentWorkspace?.myRole === 'MEMBER' ? '이전 후 다시 변경하려면 새 소유자 또는 제작팀 관리자의 협조가 필요합니다.' : '이전 후에도 제작팀 관리 권한으로 소유권을 다시 변경할 수 있습니다.'} onRequestClose={() => !submitting && setTransfer(null)}>
-                <div className="project-member-modal project-owner-transfer"><strong>{transfer.member.name} 님에게 소유권을 이전합니다.</strong>{transfer.step === 1 ? <><ul><li>새 소유자는 참여자와 프로젝트 설정을 관리할 수 있습니다.</li><li>현재 소유자는 편집 참여자로 남습니다.</li><li>보관된 프로젝트라면 보관 상태가 그대로 유지됩니다.</li></ul><div className="project-member-modal__actions"><button className="project-button" onClick={() => setTransfer(null)}>취소</button><button className="project-button project-button--danger" onClick={() => setTransfer(current => current ? { ...current, step: 2 } : null)}>계속</button></div></> : <><label><span>확인을 위해 아래 대상 이메일을 입력해 주세요.</span><strong className="project-owner-transfer__email">{transfer.member.email}</strong><input data-autofocus aria-label="대상 이메일 확인" value={transfer.email} onChange={event => setTransfer(current => current ? { ...current, email: event.target.value } : null)} /></label><div className="project-member-modal__actions"><button className="project-button" disabled={submitting} onClick={() => setTransfer(current => current ? { ...current, step: 1, email: '' } : null)}>이전</button><button className="project-button project-button--danger" disabled={submitting || transfer.email !== transfer.member.email} onClick={() => void transferOwnership()}>{submitting ? '이전 중...' : '소유권 이전'}</button></div></>}</div>
-            </ProjectGroupModal>}
+            {transfer && <ModalDialog closeDisabled={submitting} titleId="project-owner-transfer-title" title="프로젝트 소유권 이전" description={currentWorkspace?.myRole === 'MEMBER' ? '이전 후 다시 변경하려면 새 소유자 또는 제작팀 관리자의 협조가 필요합니다.' : '이전 후에도 제작팀 관리 권한으로 소유권을 다시 변경할 수 있습니다.'} onRequestClose={closeTransfer}>
+                {modalError}
+                <div className="project-member-modal project-owner-transfer">
+                    <strong>{transfer.member.name} 님에게 소유권을 이전합니다.</strong>
+                    {transfer.step === 1 ? <>
+                        <ul>
+                            <li>새 소유자는 참여자와 프로젝트 설정을 관리할 수 있습니다.</li>
+                            <li>현재 소유자는 편집 참여자로 남습니다.</li>
+                            <li>보관된 프로젝트라면 보관 상태가 그대로 유지됩니다.</li>
+                        </ul>
+                        <div className="project-member-modal__actions">
+                            <button className="project-button" onClick={closeTransfer}>취소</button>
+                            <button ref={transferContinueRef} className="project-button project-button--danger" onClick={() => showTransferStep(2)}>계속</button>
+                        </div>
+                    </> : <>
+                        <label>
+                            <span>대상 이메일 확인 (필수)</span>
+                            <strong className="project-owner-transfer__email">{transfer.member.email}</strong>
+                            <input ref={transferEmailRef} required aria-label="대상 이메일 확인" value={transfer.email}
+                                onChange={event => setTransfer(current => current ? { ...current, email: event.target.value } : null)} />
+                        </label>
+                        <div className="project-member-modal__actions">
+                            <button className="project-button" disabled={submitting} onClick={closeTransfer}>돌아가기</button>
+                            <button className="project-button project-button--danger" disabled={submitting || transfer.email !== transfer.member.email} onClick={() => void transferOwnership()}>{submitting ? '이전 중...' : '소유권 이전'}</button>
+                        </div>
+                    </>}
+                </div>
+            </ModalDialog>}
 
-            {historyMember && <ProjectGroupModal titleId="project-member-history-title" title={`${historyMember.name} 님의 참여 이력`} description="최초 기준선 이후의 권한, 참여 상태와 소유권 변경 기록입니다." onRequestClose={() => setHistoryMember(null)}>
-                <ol className="project-member-history">{histories.length === 0 ? <li>표시할 변경 이력이 없습니다.</li> : histories.map(history => <li key={history.historyId}><strong>{history.label}</strong><span>{history.fromPermission && history.toPermission && history.fromPermission !== history.toPermission ? `${history.fromPermission} → ${history.toPermission} · ` : ''}{history.changeSource === 'WORKSPACE_MEMBERSHIP' ? '제작팀 멤버십 · ' : ''}{formatDate(history.changedAt)} · {history.changedByName}</span></li>)}</ol>
-            </ProjectGroupModal>}
+            {historyMember && <ModalDialog titleId="project-member-history-title" title={`${historyMember.name} 님의 참여 이력`} description="최초 기준선 이후의 권한, 참여 상태와 소유권 변경 기록입니다." onRequestClose={() => setHistoryMember(null)}>
+                {modalError ?? <ol className="project-member-history">{histories.length === 0 ? <li>표시할 변경 이력이 없습니다.</li> : histories.map(history => <li key={history.historyId}><strong>{history.label}</strong><span>{history.fromPermission && history.toPermission && history.fromPermission !== history.toPermission ? `${history.fromPermission} → ${history.toPermission} · ` : ''}{history.changeSource === 'WORKSPACE_MEMBERSHIP' ? '제작팀 멤버십 · ' : ''}{formatDate(history.changedAt)} · {history.changedByName}</span></li>)}</ol>}
+            </ModalDialog>}
             </ProjectDetailHeader>
         </section>
     );

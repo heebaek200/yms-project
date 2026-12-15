@@ -15,6 +15,7 @@ import {
     getWorkspaceMembers,
     leaveWorkspace
 } from '../api/workspaces/members';
+import Brand from '../components/common/Brand';
 import FeedbackMessage, {
     type FeedbackMessageType
 } from '../components/common/FeedbackMessage';
@@ -25,6 +26,7 @@ import WorkspaceDepartureBlocker, {
 import WorkspaceDepartureModal from '../components/workspace/WorkspaceDepartureModal';
 import WorkspaceCreateForm from '../components/workspace/WorkspaceCreateForm';
 import WorkspaceInvitationList from '../components/workspace/WorkspaceInvitationList';
+import ModalDialog from '../components/common/ModalDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import type {
@@ -92,6 +94,7 @@ function WorkspaceOnboardingPage() {
     const [createFieldErrors, setCreateFieldErrors] =
         useState<CreateFieldErrors>(EMPTY_CREATE_FIELD_ERRORS);
     const [isCreating, setIsCreating] = useState(false);
+    const [createError, setCreateError] = useState('');
     const [feedback, setFeedback] = useState<PageFeedback | null>(null);
     const [departureWorkspace, setDepartureWorkspace] =
         useState<WorkspaceSummary | null>(null);
@@ -160,6 +163,7 @@ function WorkspaceOnboardingPage() {
         }
 
         const frame = window.requestAnimationFrame(() => {
+            if (document.querySelector('[aria-modal="true"]')) return;
             const target = document.getElementById(
                 `workspace-invitation-${invitationTargetId}`
             );
@@ -317,11 +321,12 @@ function WorkspaceOnboardingPage() {
                 user.userId,
                 departureWorkspace.workspaceId
             );
+            // 목록이 다시 그려진 후 모달을 닫아 다음 제작팀의 첫 동작을 찾을 수 있게 합니다.
+            await refreshWorkspaces();
             setDepartureWorkspace(null);
             setDepartureImpact(null);
             setDepartureActorUserId(null);
             setLeaveConfirmation('');
-            await refreshWorkspaces();
             setFeedback({
                 type: 'success',
                 message: response.message ?? '제작팀에서 나왔습니다.'
@@ -334,9 +339,26 @@ function WorkspaceOnboardingPage() {
         }
     };
 
+    /** 취소 시 메뉴로, 탈퇴 시 기존 순서의 다음 제작팀 또는 목록 제목으로 복귀합니다. */
+    const departureIndex = workspaces.findIndex(item => item.workspaceId === departureWorkspace?.workspaceId);
+    const nextWorkspace = departureIndex < 0 ? undefined : workspaces[departureIndex + 1];
+    const departureFocus = () => (
+        document.querySelector<HTMLElement>(`#workspace-card-${departureWorkspace?.workspaceId} summary`)
+        ?? document.querySelector<HTMLElement>(`#workspace-card-${nextWorkspace?.workspaceId} summary`)
+        ?? document.getElementById('workspace-list-title')
+    );
+
+    /** 입력 내용은 다시 열 때까지 유지하고 이전 제출의 오류는 닫을 때 제거합니다. */
+    const closeCreateModal = () => {
+        if (isCreating) return;
+        setIsCreateFormOpen(false);
+        setCreateFieldErrors(EMPTY_CREATE_FIELD_ERRORS);
+        setCreateError('');
+    };
+
     /**
      * 새 Workspace 생성 요청을 검증하고 성공 결과를 Context 목록과 현재 선택값에 반영합니다.
-     * 서버 필드 오류는 이름과 설명 입력에 각각 연결하고 일반 오류는 상단 피드백으로 표시합니다.
+     * 서버 필드 오류는 이름과 설명 입력에 각각 연결하고 일반 오류도 모달에 표시합니다.
      * 생성된 사용자는 OWNER이며 생성 직후 해당 Workspace의 Dashboard로 이동합니다.
      */
     const handleWorkspaceCreate = async (
@@ -356,6 +378,7 @@ function WorkspaceOnboardingPage() {
         try {
             setIsCreating(true);
             setFeedback(null);
+            setCreateError('');
             setCreateFieldErrors(EMPTY_CREATE_FIELD_ERRORS);
 
             const response = await createWorkspace(request, user);
@@ -374,20 +397,27 @@ function WorkspaceOnboardingPage() {
 
                 setCreateFieldErrors(nextErrors);
                 if (!nextErrors.name && !nextErrors.description) {
-                    setFeedback({ type: 'error', message: response.message });
+                    setCreateError(response.message);
+                } else {
+                    const field = nextErrors.name ? 'workspace-name' : 'workspace-description';
+                    window.requestAnimationFrame(() => document.getElementById(field)?.focus());
                 }
                 return;
             }
 
             await refreshWorkspaces();
-            selectWorkspace(response.data.workspaceId);
+            if (!selectWorkspace(response.data.workspaceId)) {
+                // 생성 결과는 이미 저장됐으므로 조회 실패를 생성 실패로 안내해 중복 제출을 유도하지 않습니다.
+                setIsCreateFormOpen(false);
+                setWorkspaceName('');
+                setWorkspaceDescription('');
+                setFeedback({ type: 'warning', message: '제작팀이 생성됐습니다. 목록을 다시 불러온 뒤 입장해 주세요.' });
+                return;
+            }
             navigate('/dashboard');
         } catch (error) {
             console.error(error);
-            setFeedback({
-                type: 'error',
-                message: '제작팀을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.'
-            });
+            setCreateError('제작팀을 만들지 못했습니다. 잠시 후 다시 시도해 주세요.');
         } finally {
             setIsCreating(false);
         }
@@ -499,10 +529,10 @@ function WorkspaceOnboardingPage() {
         <main className="workspace-onboarding-page">
             <section className="workspace-onboarding-panel">
                 <header className="workspace-onboarding-header">
-                    <img src="/icons/yms-icon-128x128.png" alt="YMS" />
+                    <Brand />
                     <div>
                         <p className="workspace-onboarding-header__eyebrow">
-                            Workspace 온보딩
+                            제작팀 선택
                         </p>
                         <h1>함께 작업할 제작팀을 선택하세요</h1>
                         <p>
@@ -524,39 +554,22 @@ function WorkspaceOnboardingPage() {
                 >
                     <div className="workspace-onboarding-section__header">
                         <div>
-                            <h2 id="workspace-list-title">내 제작팀</h2>
+                            <h2 id="workspace-list-title" data-modal-list tabIndex={-1}>내 제작팀</h2>
                             <p>현재 참여 중인 제작팀 목록입니다.</p>
                         </div>
                         <button
                             type="button"
                             className="workspace-primary-button"
-                            aria-expanded={isCreateFormOpen}
+                            id="workspace-create-trigger"
+                            aria-haspopup="dialog"
                             onClick={() => {
-                                setIsCreateFormOpen(current => !current);
-                                setCreateFieldErrors(EMPTY_CREATE_FIELD_ERRORS);
+                                setIsCreateFormOpen(true);
                                 setFeedback(null);
                             }}
                         >
-                            {isCreateFormOpen ? '생성 닫기' : '+ 새 제작팀'}
+                            + 새 제작팀
                         </button>
                     </div>
-
-                    {isCreateFormOpen && (
-                        <WorkspaceCreateForm
-                            name={workspaceName}
-                            description={workspaceDescription}
-                            nameError={createFieldErrors.name}
-                            descriptionError={createFieldErrors.description}
-                            isSubmitting={isCreating}
-                            onNameChange={setWorkspaceName}
-                            onDescriptionChange={setWorkspaceDescription}
-                            onCancel={() => {
-                                setIsCreateFormOpen(false);
-                                setCreateFieldErrors(EMPTY_CREATE_FIELD_ERRORS);
-                            }}
-                            onSubmit={handleWorkspaceCreate}
-                        />
-                    )}
 
                     {isWorkspaceLoading ? (
                         <p className="workspace-state-message">
@@ -648,10 +661,35 @@ function WorkspaceOnboardingPage() {
                 </section>
             </section>
 
+            {isCreateFormOpen && (
+                <ModalDialog
+                    titleId="workspace-create-title"
+                    focusFallback={() => document.getElementById('workspace-create-trigger')}
+                    title="새 제작팀 만들기"
+                    description="생성한 사용자는 제작팀 소유자가 됩니다."
+                    closeDisabled={isCreating}
+                    onRequestClose={closeCreateModal}
+                >
+                    <WorkspaceCreateForm
+                        name={workspaceName}
+                        description={workspaceDescription}
+                        nameError={createFieldErrors.name}
+                        descriptionError={createFieldErrors.description}
+                        errorMessage={createError}
+                        isSubmitting={isCreating}
+                        onNameChange={setWorkspaceName}
+                        onDescriptionChange={setWorkspaceDescription}
+                        onCancel={closeCreateModal}
+                        onSubmit={handleWorkspaceCreate}
+                    />
+                </ModalDialog>
+            )}
+
             {departureWorkspace && departureImpact
                 && (departureImpact.isLastActiveOwner
                     || departureImpact.ownedProjects.length > 0) && (
                 <WorkspaceDepartureBlocker
+                    focusFallback={departureFocus}
                     workspaceName={departureWorkspace.name}
                     targetName={user?.name ?? '현재 사용자'}
                     impact={departureImpact}
@@ -670,6 +708,8 @@ function WorkspaceOnboardingPage() {
                 && departureImpact.ownedProjects.length === 0
             )) && (
                 <WorkspaceDepartureModal
+                    closeDisabled={isLeaving}
+                    focusFallback={departureFocus}
                     titleId="workspace-leave-title"
                     title={`${departureWorkspace.name}에서 나갈까요?`}
                     description="제작팀 접근과 현재 프로젝트 참여가 종료되며 과거 작업 이력은 유지됩니다."
@@ -690,9 +730,11 @@ function WorkspaceOnboardingPage() {
                                     <p>미완료 담당 작업 {departureImpact.incompleteAssignedTaskCount}개가 재지정 필요 상태가 됩니다.</p>
                                 </div>
                                 <label className="workspace-departure-modal__field">
-                                    확인을 위해 <strong>{departureWorkspace.name}</strong>을 입력해 주세요.
+                                    확인을 위해 <strong>{departureWorkspace.name}</strong>을 입력해 주세요. (필수)
                                     <input
                                         data-autofocus
+                                        required
+                                        disabled={isLeaving}
                                         value={leaveConfirmation}
                                         autoComplete="off"
                                         onChange={event => {

@@ -8,10 +8,10 @@ import {
     type FinancialEntryKind
 } from '../api/finance/financialEntries';
 import FeedbackMessage from '../components/common/FeedbackMessage';
-import FilterResetButton from '../components/common/FilterResetButton';
+import FilterCard from '../components/common/FilterCard';
 import FinancialForm from '../components/finance/FinancialForm';
 import { EMPTY_FINANCIAL_FORM, type FinancialFormValues } from '../components/finance/financialFormFields';
-import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import ModalDialog from '../components/common/ModalDialog';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { isConfirmedNavigation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
@@ -65,10 +65,15 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
     const [feedback, setFeedback] = useState<Feedback | null>(null);
     const [saving, setSaving] = useState(false);
     const formRef = useRef<HTMLFormElement>(null);
+    const pageHeading = useRef<HTMLHeadingElement>(null);
+    const listRows = useRef<HTMLUListElement>(null);
+    const editedRow = useRef<{ query: typeof query; entryId: number; page: number; index: number } | null>(null);
     const lock = useRef(false);
     const dirty = !!editor && JSON.stringify(editor.draft) !== JSON.stringify(editor.initial);
     const draft = editor?.draft;
     const targetLookupPending = targetsLoading || Boolean(targetError);
+    const targetDescription = targetsLoading ? 'finance-target-loading'
+        : targetError ? 'finance-target-retry' : errors.target ? 'finance-target-error' : undefined;
     const draftTargets = targets.filter(target => target.scopeType === draft?.scopeType && !target.deleted);
     const selectedTarget = draftTargets.find(target => target.id === draft?.targetId);
 
@@ -124,6 +129,20 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         });
         return () => { cancelled = true; };
     }, [workspaceId, userId, kind, query, reload]);
+
+    // 재조회로 교체된 수정 버튼을 항목 ID로 찾고 조회 중 사용자가 선택한 필터와 포커스는 보존합니다.
+    useEffect(() => {
+        const target = editedRow.current;
+        if (!target || loading) return;
+        editedRow.current = null;
+        if (query !== target.query || (document.activeElement !== document.body && document.activeElement !== pageHeading.current)) return;
+
+        const index = results?.items.findIndex(item => item.entryId === target.entryId) ?? -1;
+        // 귀속이나 유형 변경으로 현재 필터에서 빠지면 같은 페이지의 다음 행으로 이동합니다.
+        const next = index >= 0 ? index : results?.page === target.page ? target.index : -1;
+        const button = listRows.current?.children[next]?.querySelector<HTMLButtonElement>('button:not(:disabled)');
+        (button ?? pageHeading.current)?.focus();
+    }, [loading, query, results]);
 
     /** 조회 상태를 주소에 남기고 새 필터의 결과를 첫 페이지부터 표시합니다. */
     function nextParams(next: Record<string, string>, keepPage = false) {
@@ -186,7 +205,7 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         const nextTarget = draft.scopeType === 'WORKSPACE' ? workspaceName : selectedTarget?.name;
         if (!nextTarget) {
             setErrors({ target: '현재 제작팀의 귀속 대상을 선택해 주세요.' });
-            formRef.current?.querySelector<HTMLElement>('[name="finance-target"]')?.focus();
+            window.requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[name="finance-target"]')?.focus());
             return;
         }
         const scopeChanged = entry && (entry.scopeType !== draft.scopeType || financeTargetId(entry) !== draft.targetId);
@@ -214,6 +233,12 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                 if (!Object.keys(fields).length) setModalError(response.message);
                 window.requestAnimationFrame(() => formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
                 return;
+            }
+            if (entry && results) {
+                editedRow.current = {
+                    query, entryId: entry.entryId, page: results.page,
+                    index: results.items.findIndex(item => item.entryId === entry.entryId)
+                };
             }
             setEditor(null);
             setFeedback({ type: 'success', message: response.message ?? '항목을 저장했습니다.' });
@@ -255,7 +280,7 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         <section className="finance-page">
             <header className="finance-page__header">
                 <div>
-                    <h1>비용·수익</h1>
+                    <h1 ref={pageHeading} tabIndex={-1}>비용·수익</h1>
                     <p><strong>{workspaceName}</strong>의 실제 비용과 수익을 관리합니다.</p>
                     {kind === 'REVENUE' && <p>조회수 기반 예상 수익은 콘텐츠 탭에서 확인할 수 있습니다.</p>}
                 </div>
@@ -271,7 +296,10 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                 ))}
             </nav>
 
-            <div className="finance-filters" aria-label={`${label} 필터`}>
+            <FilterCard label={`${label} 필터`} onReset={() => {
+                setFeedback(null);
+                setParams(tab === 'revenues' ? { tab } : {});
+            }}>
                 <label className="project-group-field"><span>기간 시작</span><input type="date" value={query.startDate ?? ''} onChange={event => setFilters({ startDate: event.target.value })} /></label>
                 <label className="project-group-field"><span>기간 종료</span><input type="date" value={query.endDate ?? ''} onChange={event => setFilters({ endDate: event.target.value })} /></label>
                 <label className="project-group-field"><span>{label} 유형</span><select value={query.entryType ?? ''} onChange={event => setFilters({ [typeParam]: event.target.value })}>
@@ -292,15 +320,14 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                     <option value="VOIDED">무효</option>
                     <option value="ALL">전체</option>
                 </select></label>
-                <FilterResetButton onClick={() => { setFeedback(null); setParams(tab === 'revenues' ? { tab } : {}); }} />
-            </div>
+            </FilterCard>
 
             {feedback && <FeedbackMessage {...feedback} />}
             {targetError && !editor && <div className="finance-page__retry"><FeedbackMessage type="error" message={targetError} /><button className="project-group-button" type="button" onClick={retryTargets}>귀속 대상 다시 불러오기</button></div>}
             {loading && <p role="status">{label} 목록을 불러오는 중입니다.</p>}
             {listError && <div className="finance-page__retry"><FeedbackMessage type="error" message={listError} /><button className="project-group-button" type="button" onClick={() => setReload(value => value + 1)}>다시 불러오기</button></div>}
             {results && (results.items.length ? (
-                <ul className="finance-list">
+                <ul ref={listRows} className="finance-list">
                     {results.items.map(entry => (
                         <li key={entry.entryId} className="finance-entry" data-voided={entry.status === 'VOIDED'}>
                             <div>
@@ -326,33 +353,42 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                 <button className="project-group-button" type="button" disabled={page === pageCount} onClick={() => setFilters({ page: String(page + 1) }, true)}>다음</button>
             </nav>}
             {editor && draft && (
-                <ProjectGroupModal titleId="finance-editor-title" title={`${label} ${editor.entry ? '수정' : '등록'}`} description={workspaceName} onRequestClose={closeEditor}>
+                <ModalDialog titleId="finance-editor-title" title={`${label} ${editor.entry ? '수정' : '등록'}`}
+                    description={workspaceName} closeDisabled={saving} onRequestClose={closeEditor}>
                     <FinancialForm formRef={formRef} kind={editor.kind} values={draft} errors={errors} isSubmitting={saving} modalError={modalError}
                         isSubmitDisabled={draft.scopeType !== 'WORKSPACE' && targetLookupPending}
                         onChange={(field, value) => changeDraft({ [field]: value })} onCancel={closeEditor} onSubmit={save}>
                         <div className="project-group-form__dates">
-                            <label className="project-group-field"><span>귀속 단위</span><select value={draft.scopeType} disabled={saving} onChange={event => changeDraft({ scopeType: event.target.value as FinanceScope, targetId: null })}>
-                                {SCOPES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
-                            </select></label>
+                            <label className="project-group-field">
+                                <span>귀속 단위 <em>필수</em></span>
+                                <select required value={draft.scopeType} disabled={saving}
+                                    onChange={event => changeDraft({ scopeType: event.target.value as FinanceScope, targetId: null })}>
+                                    {SCOPES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+                                </select>
+                            </label>
                             {draft.scopeType !== 'WORKSPACE' && (
-                                <label className="project-group-field"><span>귀속 대상</span>
-                                    <select name="finance-target" value={selectedTarget?.id ?? ''} disabled={saving || targetLookupPending} aria-invalid={Boolean(errors.target)} onChange={event => changeDraft({ targetId: Number(event.target.value) || null })}>
+                                <label className="project-group-field">
+                                    <span>귀속 대상 <em>필수</em></span>
+                                    <select required name="finance-target" value={selectedTarget?.id ?? ''}
+                                        disabled={saving || targetLookupPending} aria-invalid={Boolean(errors.target)}
+                                        aria-describedby={targetDescription}
+                                        onChange={event => changeDraft({ targetId: Number(event.target.value) || null })}>
                                         <option value="">선택</option>
                                         {draftTargets.map(target => <option key={target.id} value={target.id}>{target.name}</option>)}
                                     </select>
-                                    {targetsLoading && <small role="status">귀속 대상을 불러오는 중입니다.</small>}
-                                    {errors.target && <small role="alert">{errors.target}</small>}
+                                    {targetsLoading && <small id="finance-target-loading" role="status">귀속 대상을 불러오는 중입니다.</small>}
+                                    {errors.target && <small id="finance-target-error" role="alert">{errors.target}</small>}
                                 </label>
                             )}
                         </div>
                         {draft.scopeType !== 'WORKSPACE' && targetError && (
-                            <div className="finance-page__retry">
+                            <div className="finance-page__retry" id="finance-target-retry">
                                 <FeedbackMessage type="error" message={targetError} />
                                 <button className="project-group-button" type="button" onClick={retryTargets}>다시 불러오기</button>
                             </div>
                         )}
                     </FinancialForm>
-                </ProjectGroupModal>
+                </ModalDialog>
             )}
         </section>
     );

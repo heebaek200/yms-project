@@ -10,6 +10,7 @@ export type FeedbackMessageType =
 type FeedbackMessageProps = {
     type?: FeedbackMessageType;
     message: string;
+    onRetry?: () => void;
 };
 
 const FEEDBACK_ICON: Record<FeedbackMessageType, string> = {
@@ -27,7 +28,8 @@ const FEEDBACK_ICON: Record<FeedbackMessageType, string> = {
  */
 function FeedbackMessage({
     type = 'info',
-    message
+    message,
+    onRetry
 }: FeedbackMessageProps) {
 
     return (
@@ -45,6 +47,11 @@ function FeedbackMessage({
             <span className="feedback-message__text">
                 {message}
             </span>
+            {onRetry && (
+                <button type="button" className="feedback-message__retry" onClick={onRetry}>
+                    다시 시도
+                </button>
+            )}
         </div>
     );
 }

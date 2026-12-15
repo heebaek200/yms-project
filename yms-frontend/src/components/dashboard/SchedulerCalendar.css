@@ -8,7 +8,7 @@
     width: 100%;
 
     color: var(--color-text);
-    font-size: 14px;
+    font-size: var(--font-size-base);
 }
 
 /* FullCalendar 내부 View에 종속되지 않는 공통 로딩 상태를 Calendar 전체에 표시합니다. */
@@ -25,17 +25,13 @@
     padding: 24px;
 
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     font-weight: 500;
     text-align: center;
 
-    background: rgb(255 255 255 / 0.82);
-    border-radius: var(--radius-sm);
-
-    -webkit-backdrop-filter: blur(2px);
-    backdrop-filter: blur(2px);
+    background: var(--color-background);
+    border-radius: var(--radius-ui);
 }
-
 
 /* =========================
    Toolbar
@@ -62,7 +58,6 @@
     align-items: center;
 }
 
-
 /* =========================
    Toolbar Button
    ========================= */
@@ -72,11 +67,11 @@
 
     background-color: var(--color-surface);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     color: var(--color-text);
 
-    font-size: 13px;
+    font-size: var(--font-size-base);
     font-weight: 600;
 
     box-shadow: none;
@@ -101,7 +96,6 @@
     background-color: var(--color-primary-hover);
 }
 
-
 .scheduler-calendar .scheduler-calendar__button:disabled {
     background-color: var(--color-surface);
     border-color: var(--color-border);
@@ -111,29 +105,10 @@
     opacity: 0.6;
 }
 
-/* 그룹 안에서는 가운데 버튼의 radius 제거 */
-
-.scheduler-calendar__button-group
-.scheduler-calendar__button {
-    margin-left: -1px;
-
-    border-radius: 0;
+/* 연결 버튼에도 각 모서리를 유지합니다. */
+.scheduler-calendar__button-group .scheduler-calendar__button + .scheduler-calendar__button {
+    margin-left: 2px;
 }
-
-.scheduler-calendar__button-group
-.scheduler-calendar__button:first-child {
-    margin-left: 0;
-
-    border-top-left-radius: var(--radius-sm);
-    border-bottom-left-radius: var(--radius-sm);
-}
-
-.scheduler-calendar__button-group
-.scheduler-calendar__button:last-child {
-    border-top-right-radius: var(--radius-sm);
-    border-bottom-right-radius: var(--radius-sm);
-}
-
 
 /* =========================
    Calendar Header
@@ -155,7 +130,6 @@
     font-weight: 600;
 }
 
-
 /* =========================
    Day Cell
    ========================= */
@@ -172,7 +146,6 @@
 ) {
     background-color: var(--color-surface-hover);
 }
-
 
 /* 오늘 */
 
@@ -191,7 +164,6 @@
 .scheduler-calendar .scheduler-calendar__day-cell--other {
     background-color: var(--color-surface);
 }
-
 
 /* 날짜 숫자 */
 
@@ -212,7 +184,6 @@
 
     opacity: 0.55;
 }
-
 
 /* =========================
    Event
@@ -237,19 +208,8 @@
 }
 
 .scheduler-calendar__row-event {
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
-
-.scheduler-calendar__row-event--continued-before {
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-}
-
-.scheduler-calendar__row-event--continued-after {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-}
-
 
 /* eventContent 내부 */
 
@@ -268,7 +228,7 @@
 .scheduler-calendar__event-task {
     flex-shrink: 0;
 
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-weight: 700;
 }
 
@@ -279,13 +239,12 @@
 
     color: #ffffff;
 
-    font-size: 12px;
+    font-size: var(--font-size-note);
     font-weight: 500;
 
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-
 
 /* =========================
    Week / TimeGrid
@@ -296,7 +255,7 @@
 
     color: var(--color-text-muted);
 
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .scheduler-calendar .scheduler-calendar__slot-header-inner {
@@ -321,7 +280,6 @@
     background-color: #fffafa;
 }
 
-
 /* All-day */
 
 .scheduler-calendar .scheduler-calendar__all-day-header {
@@ -333,10 +291,9 @@
 .scheduler-calendar .scheduler-calendar__all-day-header-inner {
     padding: 6px;
 
-    font-size: 12px;
+    font-size: var(--font-size-note);
     font-weight: 600;
 }
-
 
 /* =========================
    List View
@@ -344,7 +301,7 @@
 
 .scheduler-calendar .scheduler-calendar__list-view {
     border-color: var(--color-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 .scheduler-calendar .scheduler-calendar__list-day-header {
@@ -369,7 +326,6 @@
     background-color: var(--color-primary-hover);
 }
 
-
 /* =========================
    Mobile
    ========================= */
@@ -382,26 +338,22 @@
         gap: 8px;
     }
 
-    .scheduler-calendar .scheduler-calendar__toolbar-title {
-        font-size: 18px;
-    }
-
     .scheduler-calendar .scheduler-calendar__button {
         padding: 6px 8px;
 
-        font-size: 12px;
+        font-size: var(--font-size-base);
     }
 
     .scheduler-calendar .scheduler-calendar__day-header-inner {
         padding: 6px 2px;
 
-        font-size: 11px;
+        font-size: var(--font-size-note);
     }
 
     .scheduler-calendar .scheduler-calendar__day-number {
         padding: 5px;
 
-        font-size: 12px;
+        font-size: var(--font-size-note);
     }
 
     .scheduler-calendar__event-content {
@@ -411,10 +363,10 @@
     }
 
     .scheduler-calendar__event-task {
-        font-size: 10px;
+        font-size: var(--font-size-note);
     }
 
     .scheduler-calendar__event-title {
-        font-size: 11px;
+        font-size: var(--font-size-note);
     }
 }

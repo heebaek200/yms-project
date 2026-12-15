@@ -4,23 +4,17 @@
     justify-content: center;
 
     min-height: 100vh;
-    padding: 20px;
+    padding: var(--page-padding);
 
-    background: var(--color-surface);
+    background: var(--color-background);
 }
 
 .not-found-panel {
     width: 100%;
     max-width: 620px;
-    padding: 48px 40px;
 
     text-align: center;
-
-    background: var(--color-background);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
 }
-
 
 /* =========================
    깨진 영상 플레이어
@@ -33,7 +27,7 @@
     overflow: hidden;
 
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
 
     background: var(--color-surface);
 
@@ -47,12 +41,7 @@
 
     height: 120px;
 
-    background:
-        linear-gradient(
-            135deg,
-            #fafafa 0%,
-            #f1f1f1 100%
-        );
+    background: var(--color-surface-hover);
 }
 
 .not-found-glitch {
@@ -65,7 +54,7 @@
     width: 64px;
     height: 64px;
 
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .not-found-play {
@@ -87,9 +76,8 @@
         translate(-50%, -50%)
         rotate(-18deg);
 
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
-
 
 /* 영상 플레이어 하단 컨트롤 느낌 */
 
@@ -111,7 +99,7 @@
     width: 5px;
     height: 5px;
 
-    border-radius: 50%;
+    border-radius: var(--radius-ui);
 
     background: var(--color-text-muted);
     opacity: 0.4;
@@ -120,9 +108,8 @@
 .not-found-player__bar span:first-child {
     width: 52px;
 
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
 }
-
 
 /* =========================
    404
@@ -146,13 +133,12 @@
 .not-found-code__glitch {
     position: relative;
 
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 
     animation:
         code-glitch 700ms ease-out,
         code-flicker 2.6s 1.2s infinite;
 }
-
 
 /* =========================
    텍스트
@@ -160,8 +146,6 @@
 
 .not-found-panel h1 {
     margin: 0 0 10px;
-
-    font-size: 24px;
     font-weight: 700;
 }
 
@@ -172,10 +156,9 @@
 
     color: var(--color-text-muted);
 
-    font-size: 14px;
+    font-size: var(--font-size-base);
     line-height: 1.6;
 }
-
 
 /* =========================
    버튼
@@ -183,11 +166,11 @@
 
 .not-found-button {
     min-width: 180px;
-    height: 42px;
+    height: var(--control-height);
     padding: 0 20px;
 
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     background: var(--color-primary);
     color: #ffffff;
@@ -208,7 +191,6 @@
 .not-found-button:active {
     transform: translateY(0);
 }
-
 
 /* =========================
    Glitch Animation
@@ -245,7 +227,6 @@
     }
 }
 
-
 @keyframes code-glitch {
 
     0% {
@@ -273,7 +254,6 @@
     }
 }
 
-
 @keyframes code-flicker {
 
     0%,
@@ -299,7 +279,6 @@
     }
 }
 
-
 /* =========================
    Mobile
    ========================= */
@@ -307,11 +286,7 @@
 @media (max-width: 480px) {
 
     .not-found-page {
-        padding: 10px;
-    }
-
-    .not-found-panel {
-        padding: 36px 20px;
+        padding: var(--page-padding);
     }
 
     .not-found-player {
@@ -324,9 +299,5 @@
 
     .not-found-code {
         font-size: 60px;
-    }
-
-    .not-found-panel h1 {
-        font-size: 21px;
     }
 }

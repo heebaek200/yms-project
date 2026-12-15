@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router';
+import FeedbackMessage from '../components/common/FeedbackMessage';
 import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
 import WorkspaceAccessState from '../components/routing/WorkspaceAccessState';
 import DashboardSummary from '../components/dashboard/Summary';
@@ -76,10 +77,13 @@ function DashboardContent() {
 
     const [role, setRole] = useState<ScheduleRoleFilter>('ALL');
 
+    const [mineOnly, setMineOnly] = useState(false);
+
     const [channelId, setChannelId] = useState<number | null>(null);
 
     const [channels, setChannels] = useState<ChannelSummary[]>([]);
 
+    const [channelRetry, setChannelRetry] = useState(0);
     const [channelErrorMessage, setChannelErrorMessage] = useState<string | null>(null);
 
     const [keyword, setKeyword] = useState('');
@@ -110,16 +114,19 @@ function DashboardContent() {
 
     }, [keyword]);
 
-    /**
-     * Workspace가 변경되면 해당 Workspace의 Channel 목록을 다시 조회합니다.
-     * 이전 Workspace의 필터가 새 Workspace에 섞이지 않도록 모든 필터도 초기화합니다.
-     */
+    // 제작팀을 전환할 때만 필터를 비우고 채널 재시도 중에는 선택한 조건을 유지합니다.
     useEffect(() => {
-        if (!currentWorkspace) {
-            setChannelId(null);
-            setChannels([]);
-            return;
-        }
+        setStatus('ALL');
+        setRole('ALL');
+        setMineOnly(false);
+        setChannelId(null);
+        setChannels([]);
+        setKeyword('');
+        setDebouncedKeyword('');
+    }, [currentWorkspace]);
+
+    useEffect(() => {
+        if (!currentWorkspace) return;
 
         let isCurrentRequest = true;
 
@@ -150,28 +157,18 @@ function DashboardContent() {
             }
         };
 
-        setStatus('ALL');
-        setRole('ALL');
-        setChannelId(null);
-        setChannels([]);
-        setKeyword('');
-        setDebouncedKeyword('');
         loadChannels();
 
         return () => {
             isCurrentRequest = false;
         };
-    }, [currentWorkspace]);
+    }, [currentWorkspace, channelRetry]);
 
-    /**
-     * 스케줄러의 모든 조회 조건을 최초 상태로 되돌립니다.
-     * 프로젝트 상태, 담당 역할과 Channel은 전체 조회로 변경하고
-     * 프로젝트 / 작업 검색어는 빈 문자열로 초기화합니다.
-     * 현재 Workspace의 Channel 목록 자체는 유지합니다.
-     */
+    /** 캘린더의 조회 기간과 보기를 유지하고 일정 필터 카드의 조건만 초기화합니다. */
     const handleFilterReset = () => {
         setStatus('ALL');
         setRole('ALL');
+        setMineOnly(false);
         setChannelId(null);
         setKeyword('');
         setDebouncedKeyword('');
@@ -258,20 +255,24 @@ function DashboardContent() {
                     <SchedulerFilter
                         status={status}
                         role={role}
+                        mineOnly={mineOnly}
                         channelId={channelId}
                         channels={channels}
                         keyword={keyword}
                         onStatusChange={setStatus}
                         onRoleChange={setRole}
+                        onMineOnlyChange={setMineOnly}
                         onChannelChange={setChannelId}
                         onKeywordChange={setKeyword}
                         onReset={handleFilterReset}
                     />
 
                     {channelErrorMessage && (
-                        <p className="dashboard-filter-error">
-                            {channelErrorMessage}
-                        </p>
+                        <FeedbackMessage
+                            type="error"
+                            message={channelErrorMessage}
+                            onRetry={() => setChannelRetry(value => value + 1)}
+                        />
                     )}
                 </div>
             </section>
@@ -299,6 +300,7 @@ function DashboardContent() {
                         onAccessDenied={handleAccessDenied}
                         status={status}
                         role={role}
+                        mineOnly={mineOnly}
                         channelId={channelId}
                         keyword={debouncedKeyword}
                     >

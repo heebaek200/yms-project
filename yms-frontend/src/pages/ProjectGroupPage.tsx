@@ -34,10 +34,10 @@ import FeedbackMessage, {
     type FeedbackMessageType
 } from '../components/common/FeedbackMessage';
 import CompositionSafeSearchInput from '../components/common/CompositionSafeSearchInput';
-import FilterResetButton from '../components/common/FilterResetButton';
+import FilterCard from '../components/common/FilterCard';
 import ResourceNavigationLink from '../components/common/ResourceNavigationLink';
 import ProjectAreaTabs from '../components/project-groups/ProjectAreaTabs';
-import ProjectGroupModal from '../components/project-groups/ProjectGroupModal';
+import ModalDialog from '../components/common/ModalDialog';
 import FinancialForm from '../components/finance/FinancialForm';
 import { EMPTY_FINANCIAL_FORM, type FinancialFormValues } from '../components/finance/financialFormFields';
 import { useAuth } from '../contexts/AuthContext';
@@ -1109,7 +1109,8 @@ function ProjectGroupPage() {
             )}
 
             {isGroupModalOpen && (
-                <ProjectGroupModal
+                <ModalDialog
+                    closeDisabled={isSubmitting}
                     titleId="project-group-form-title"
                     title={detail ? '프로젝트 그룹 수정' : '새 프로젝트 그룹'}
                     description="관련 프로젝트의 실제 비용과 외부 수익을 함께 분석할 수 있습니다."
@@ -1128,11 +1129,12 @@ function ProjectGroupPage() {
                         onCancel={closeModal}
                         onSubmit={handleGroupSubmit}
                     />
-                </ProjectGroupModal>
+                </ModalDialog>
             )}
 
             {isConnectModalOpen && detail && (
-                <ProjectGroupModal
+                <ModalDialog
+                    closeDisabled={isSubmitting}
                     titleId="project-group-connect-title"
                     title="프로젝트 연결"
                     description={`${detail.name} 그룹에 아직 그룹이 없는 프로젝트를 연결합니다.`}
@@ -1148,11 +1150,12 @@ function ProjectGroupPage() {
                         onCancel={closeModal}
                         onSubmit={handleConnectProjects}
                     />
-                </ProjectGroupModal>
+                </ModalDialog>
             )}
 
             {financialModalKind && detail && (
-                <ProjectGroupModal
+                <ModalDialog
+                    closeDisabled={isSubmitting}
                     titleId="project-group-financial-title"
                     title={`${financialModalKind === 'REVENUE' ? '수익' : '비용'} ${editingEntry ? '수정' : '등록'}`}
                     description={`${detail.name} 프로젝트 그룹에 직접 귀속됩니다.`}
@@ -1169,7 +1172,7 @@ function ProjectGroupPage() {
                         onCancel={closeModal}
                         onSubmit={handleFinancialSubmit}
                     />
-                </ProjectGroupModal>
+                </ModalDialog>
             )}
         </section>
     );
@@ -1228,7 +1231,7 @@ function ProjectGroupListView({
 
             {feedback && <FeedbackMessage type={feedback.type} message={feedback.message} />}
 
-            <div className="project-group-filters" aria-label="프로젝트 그룹 필터">
+            <FilterCard label="프로젝트 그룹 필터" onReset={onResetFilters} resetDisabled={!canResetFilters}>
                 <label>
                     <span>이름 또는 설명</span>
                     <CompositionSafeSearchInput
@@ -1259,13 +1262,7 @@ function ProjectGroupListView({
                     <span>검색 종료일</span>
                     <input type="date" value={endDateFilter} onChange={event => onEndDateChange(event.target.value)} />
                 </label>
-                <div className="project-filter-actions">
-                    <FilterResetButton
-                        disabled={!canResetFilters}
-                        onClick={onResetFilters}
-                    />
-                </div>
-            </div>
+            </FilterCard>
 
             {isLoading ? (
                 <p className="project-group-state" role="status">프로젝트 그룹을 불러오는 중...</p>
@@ -1380,7 +1377,7 @@ function ProjectGroupDetailView({
                         <span className={`project-group-status project-group-status--${status.className}`}>{status.label}</span>
                         <span>{formatDate(detail.startDate)} ~ {formatDate(detail.endDate)}</span>
                     </div>
-                    <h1>{detail.name}</h1>
+                    <h1 data-modal-detail tabIndex={-1}>{detail.name}</h1>
                     <p>{detail.description ?? '설명이 없습니다.'}</p>
                 </div>
                 <div className="project-group-detail-header__actions">
@@ -1539,9 +1536,9 @@ function GroupForm({
         <form ref={formRef} className="project-group-form" onSubmit={onSubmit} noValidate>
             {modalError && <FeedbackMessage type="error" message={modalError} />}
             <label className="project-group-field">
-                <span>프로젝트 그룹 이름</span>
-                <input data-autofocus value={values.name} maxLength={150} disabled={isSubmitting} aria-invalid={Boolean(errors.name)} onChange={event => onChange('name', event.target.value)} />
-                {errors.name && <small role="alert">{errors.name}</small>}
+                <span>프로젝트 그룹 이름 <em>필수</em></span>
+                <input data-autofocus required value={values.name} maxLength={150} disabled={isSubmitting} aria-invalid={Boolean(errors.name)} aria-describedby={errors.name ? 'group-name-error' : undefined} onChange={event => onChange('name', event.target.value)} />
+                {errors.name && <small id="group-name-error" role="alert">{errors.name}</small>}
             </label>
             <label className="project-group-field">
                 <span>설명 <em>선택</em></span>
@@ -1549,12 +1546,16 @@ function GroupForm({
             </label>
             <div className="project-group-form__dates">
                 <label className="project-group-field"><span>시작일 <em>선택</em></span><input type="date" value={values.startDate} disabled={isSubmitting} onChange={event => onChange('startDate', event.target.value)} /></label>
-                <label className="project-group-field"><span>종료일 <em>선택</em></span><input type="date" value={values.endDate} disabled={isSubmitting} aria-invalid={Boolean(errors.endDate)} onChange={event => onChange('endDate', event.target.value)} />{errors.endDate && <small role="alert">{errors.endDate}</small>}</label>
+                <label className="project-group-field">
+                    <span>종료일 <em>선택</em></span>
+                    <input type="date" value={values.endDate} disabled={isSubmitting} aria-invalid={Boolean(errors.endDate)} aria-describedby={errors.endDate ? 'group-end-date-error' : undefined} onChange={event => onChange('endDate', event.target.value)} />
+                    {errors.endDate && <small id="group-end-date-error" role="alert">{errors.endDate}</small>}
+                </label>
             </div>
             {isEditing ? (
                 <label className="project-group-field">
-                    <span>상태</span>
-                    <select value={values.status} disabled={isSubmitting} onChange={event => onChange('status', event.target.value as ProjectGroupStatus)}>
+                    <span>상태 <em>필수</em></span>
+                    <select required value={values.status} disabled={isSubmitting} onChange={event => onChange('status', event.target.value as ProjectGroupStatus)}>
                         {Object.entries(STATUS_META).map(([value, meta]) => <option key={value} value={value}>{meta.label}</option>)}
                     </select>
                     {(values.status === 'COMPLETED' || values.status === 'CANCELLED') && <small className="project-group-field__hint">새 프로젝트 연결은 제한되지만 비용·수익 기록은 계속할 수 있습니다.</small>}
@@ -1605,7 +1606,7 @@ function ProjectConnectForm({
         <form className="project-group-form" onSubmit={onSubmit}>
             {modalError && <FeedbackMessage type="error" message={modalError} />}
             <fieldset className="project-group-project-picker">
-                <legend>연결할 프로젝트</legend>
+                <legend>연결할 프로젝트 <span>1개 이상 필수</span></legend>
                 {isProjectsLoading ? <p role="status">연결 가능한 프로젝트를 불러오는 중...</p> : projects.length === 0 ? <p>현재 연결할 수 있는 프로젝트가 없습니다.</p> : projects.map((project, index) => (
                     <label key={project.projectId}>
                         <input data-autofocus={index === 0 || undefined} type="checkbox" checked={selectedIds.includes(project.projectId)} disabled={isSubmitting} onChange={event => onSelectedIdsChange(event.target.checked ? [...selectedIds, project.projectId] : selectedIds.filter(id => id !== project.projectId))} />

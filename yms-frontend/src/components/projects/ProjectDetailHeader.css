@@ -7,22 +7,21 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: var(--card-gap);
 }
 
 .project-detail-shell__header h1 {
     margin: 2px 0 6px;
-    font-size: clamp(1.8rem, 4vw, 2.5rem);
 }
 
 .project-detail-shell__header p {
     margin: 0;
-    color: #747681;
+    color: var(--color-text-muted);
 }
 
 .project-detail-shell__eyebrow {
-    color: #737681 !important;
-    font-size: 0.75rem;
+    color: var(--color-text-muted) !important;
+    font-size: var(--font-size-note);
     font-weight: 750;
     letter-spacing: 0.05em;
 }

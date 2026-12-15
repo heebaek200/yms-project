@@ -1,4 +1,5 @@
 import type { AuthUser, UserRole } from '../../types/auth';
+import { PROFESSIONAL_ROLE_OPTIONS } from '../../professionalRoles';
 import type { WorkspaceRole } from '../../types/workspace';
 import type {
     WorkspaceDepartureImpact,
@@ -13,6 +14,7 @@ import {
     readWorkspaceDepartureProjectImpact
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
+import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 
 type StoredWorkspaceMember = Omit<WorkspaceMember, 'ownedProjectCount'>;
 
@@ -21,6 +23,12 @@ export type WorkspaceMemberListRequest = {
     status?: WorkspaceMemberStatus | 'ALL';
     professionalRole?: UserRole | 'ALL';
     workspaceRole?: WorkspaceRole | 'ALL';
+};
+
+export type WorkspaceMemberPageRequest = WorkspaceMemberListRequest & {
+    workspaceMemberId?: number;
+    page?: number;
+    size?: number;
 };
 
 export type WorkspaceMemberListResponse =
@@ -198,22 +206,15 @@ export function updateMockWorkspaceMemberProfiles(user: AuthUser) {
     }
 }
 
-/**
- * 이름·이메일과 상태, 전문 역할, 제작팀 권한 조건을 AND로 적용해 멤버를 조회합니다.
- * 기본 상태는 ACTIVE이며 다중 전문 역할은 선택 역할을 하나라도 포함하면 일치합니다.
- */
-export async function getWorkspaceMembers(
-    workspaceId: number,
-    request: WorkspaceMemberListRequest = {}
-): Promise<WorkspaceMemberListResponse> {
-    await new Promise(resolve => setTimeout(resolve, 220));
-
+/** 단일 멤버 복원도 같은 제작팀의 이름·이메일, 상태, 전문 역할 및 권한 필터를 거칩니다. */
+function filterMembers(workspaceId: number, request: WorkspaceMemberPageRequest) {
     const keyword = request.keyword?.trim().toLocaleLowerCase() ?? '';
     const status = request.status ?? 'ACTIVE';
     const professionalRole = request.professionalRole ?? 'ALL';
     const workspaceRole = request.workspaceRole ?? 'ALL';
 
-    const members = getMemberStore(workspaceId).filter(member => {
+    return getMemberStore(workspaceId).filter(member => {
+        if (request.workspaceMemberId !== undefined && request.workspaceMemberId !== member.workspaceMemberId) return false;
         const matchesKeyword = !keyword
             || member.name.toLocaleLowerCase().includes(keyword)
             || member.email.toLocaleLowerCase().includes(keyword);
@@ -228,10 +229,59 @@ export async function getWorkspaceMembers(
             && matchesProfessionalRole
             && matchesWorkspaceRole;
     });
+}
+
+/** 온보딩에서 제작팀별 본인 멤버십을 확인하는 기존 배열 응답을 유지합니다. */
+export async function getWorkspaceMembers(
+    workspaceId: number,
+    request: WorkspaceMemberListRequest = {}
+): Promise<WorkspaceMemberListResponse> {
+    await new Promise(resolve => setTimeout(resolve, 220));
 
     return {
         success: true,
-        data: members.map(member => toWorkspaceMember(workspaceId, member))
+        data: filterMembers(workspaceId, request).map(member => toWorkspaceMember(workspaceId, member))
+    };
+}
+
+/** 제작팀 관리자에게 멤버 검색 결과를 ID 순으로 반환하고 선택한 정산 작업자의 개별 조회를 지원합니다. */
+export async function getWorkspaceMemberPage(
+    workspaceId: number,
+    request: WorkspaceMemberPageRequest,
+    actorUserId: number
+): Promise<ApiResponse<WorkspaceListPage<WorkspaceMember>>> {
+    await new Promise(resolve => setTimeout(resolve, 220));
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, actorUserId);
+    if (!actor || actor.workspaceRole === 'MEMBER') {
+        return {
+            success: false,
+            errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+            message: '현재 제작팀의 멤버 목록을 조회할 권한이 없습니다.',
+            errors: null
+        };
+    }
+
+    const { status, workspaceRole, professionalRole, workspaceMemberId } = request;
+    if (workspaceMemberId !== undefined && (!Number.isSafeInteger(workspaceMemberId) || workspaceMemberId < 1)) {
+        return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '멤버 번호를 확인해 주세요.', errors: null };
+    }
+    if ((status !== undefined && !['ACTIVE', 'LEFT', 'REMOVED', 'ALL'].includes(status))
+        || (workspaceRole !== undefined && !['OWNER', 'ADMIN', 'MEMBER', 'ALL'].includes(workspaceRole))
+        || (professionalRole !== undefined && professionalRole !== 'ALL'
+            && !PROFESSIONAL_ROLE_OPTIONS.some(role => role.value === professionalRole))) {
+        return { success: false, errorCode: 'INVALID_FILTER_OPTION', message: '멤버 검색 조건을 확인해 주세요.', errors: null };
+    }
+
+    const members = filterMembers(workspaceId, request)
+        .sort((left, right) => left.workspaceMemberId - right.workspaceMemberId);
+    const response = workspaceListPage(members, request);
+    if (!response.success) return response;
+    return {
+        success: true,
+        data: {
+            ...response.data,
+            items: response.data.items.map(member => toWorkspaceMember(workspaceId, member))
+        }
     };
 }
 
@@ -359,16 +409,28 @@ export function subscribeMockWorkspaceRoleChanges(
     };
 }
 
-/** 성공한 권한 변경만 화면에 알리고 다른 탭에는 Mock 초기화 후 남지 않는 일회성 신호를 보냅니다. */
+/** 다른 탭의 변경으로 화면에서 확인한 권한이 만료된 경우에만 사용하는 Mock 내부 결과입니다. */
+const roleChanged = {
+    success: false,
+    errorCode: 'WORKSPACE_MEMBER_ROLE_CHANGED',
+    message: '요청을 적용하지 않았습니다. 목록에서 최신 권한을 확인한 뒤 다시 시도해 주세요.',
+    errors: null
+} as const;
+
+/**
+ * 성공한 권한 변경만 화면과 다른 탭에 알립니다.
+ * @param reviewedRole 모달에서 확인한 권한. REST 요청에 포함하지 않는 Mock의 동시성 검사 값입니다.
+ */
 export async function updateWorkspaceMemberRole(
     workspaceId: number,
     workspaceMemberId: number,
     workspaceRole: WorkspaceRole,
-    actorUserId: number
+    actorUserId: number,
+    reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
 
-    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local');
+    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local', reviewedRole);
 }
 
 /** OWNER만 멤버 권한을 바꾸며 마지막 ACTIVE OWNER의 강등을 차단합니다. */
@@ -377,7 +439,8 @@ function applyWorkspaceMemberRole(
     workspaceMemberId: number,
     workspaceRole: WorkspaceRole,
     actorUserId: number,
-    source: 'local' | 'remote'
+    source: 'local' | 'remote',
+    reviewedRole?: WorkspaceRole
 ): WorkspaceMemberResponse {
     const members = getMemberStore(workspaceId);
     const actor = members.find(member => member.userId === actorUserId);
@@ -402,6 +465,9 @@ function applyWorkspaceMemberRole(
             errors: null
         };
     }
+
+    // 확인을 마친 뒤 다른 탭에서 OWNER가 됐다면 일반 권한 변경으로 강등하지 않습니다.
+    if (reviewedRole !== undefined && target.workspaceRole !== reviewedRole) return roleChanged;
 
     const activeOwnerCount = members.filter(member => (
         member.status === 'ACTIVE' && member.workspaceRole === 'OWNER'
@@ -451,11 +517,13 @@ function applyWorkspaceMemberRole(
 /**
  * OWNER는 자신을 제외한 멤버를, ADMIN은 일반 MEMBER만 제작팀에서 제외합니다.
  * 제외는 이력을 보존하도록 REMOVED 상태와 처리 시각만 갱신합니다.
+ * @param reviewedRole 제외 모달에서 확인한 권한. Mock의 변경 큐 안에서만 대조합니다.
  */
 export async function removeWorkspaceMember(
     workspaceId: number,
     workspaceMemberId: number,
-    actorUserId: number
+    actorUserId: number,
+    reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
     await new Promise(resolve => setTimeout(resolve, 300));
     return withWorkspaceMutation(workspaceId, () => {
@@ -467,6 +535,7 @@ export async function removeWorkspaceMember(
         if (!actor || actor.status !== 'ACTIVE' || actor.workspaceRole === 'MEMBER') return { success: false, errorCode: 'WORKSPACE_MEMBER_REMOVE_FORBIDDEN', message: '멤버를 제외할 권한이 없습니다.', errors: null };
         if (!target || target.status !== 'ACTIVE') return { success: false, errorCode: 'WORKSPACE_MEMBER_NOT_ACTIVE', message: '활동 중인 멤버를 찾을 수 없습니다.', errors: null };
         if (target.userId === actorUserId) return { success: false, errorCode: 'SELF_REMOVE_NOT_ALLOWED', message: '자기 자신은 제작팀에서 제외할 수 없습니다.', errors: null };
+        if (reviewedRole !== undefined && target.workspaceRole !== reviewedRole) return roleChanged;
         if (actor.workspaceRole === 'ADMIN' && target.workspaceRole !== 'MEMBER') return { success: false, errorCode: 'ADMIN_TARGET_FORBIDDEN', message: '관리자는 일반 멤버만 제외할 수 있습니다.', errors: null };
         if (countOwnedProjects(workspaceId, target.workspaceMemberId) > 0) return { success: false, errorCode: 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED', message: '소유 중인 프로젝트의 소유자를 먼저 변경해 주세요.', errors: null };
 

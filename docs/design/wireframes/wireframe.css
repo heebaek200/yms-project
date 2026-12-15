@@ -31,6 +31,19 @@ button {
     margin: 0 auto;
 }
 
+/* 공백이 없는 제목·금액·오류도 카드와 모달 안에서 끝까지 읽을 수 있습니다. */
+.wireframe-header,
+.section-title,
+.card,
+.modal-box,
+.list-item,
+.help-text,
+.error-text,
+.message,
+.name-preview {
+    overflow-wrap: anywhere;
+}
+
 .wireframe-header {
     margin-bottom: 24px;
     padding-bottom: 16px;
@@ -125,21 +138,84 @@ button {
     padding: 12px 16px;
 }
 
-.topbar .grow {
-    flex: 1;
+/* 제작팀과 사용자 영역은 첫 행에 고정하고 두 번째 메뉴 행 안에서만 가로로 탐색합니다. */
+.workspace-header .topbar {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+    white-space: nowrap;
+    margin-bottom: 8px;
 }
 
-.toolbar {
+.workspace-switcher,
+.profile-menu {
+    min-width: 0;
+    max-width: 100%;
+    align-self: stretch;
+    justify-self: start;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.profile-menu {
+    justify-self: end;
+}
+
+.name-preview {
+    max-width: min(360px, 90vw);
+}
+
+.workspace-menu,
+.workspace-menu > div {
     display: flex;
-    flex-wrap: wrap;
+    gap: 12px;
+    white-space: nowrap;
+}
+
+.workspace-menu {
+    overflow-x: auto;
+    margin-bottom: 16px;
+}
+
+.workspace-menu > div {
+    border: 1px solid #999;
+    padding: 8px;
+}
+
+/* 필드만 줄바꿈하고 마지막 행의 높이에 맞춘 초기화 버튼 열을 확보합니다. */
+.filter-row {
+    --field-height: 38px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
     gap: 8px;
     margin-bottom: 16px;
     padding: 12px;
 }
 
-.toolbar input,
-.toolbar select {
-    min-width: 140px;
+.filter-fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px;
+    min-width: 0;
+}
+
+.filter-field {
+    display: grid;
+    grid-template-rows: auto var(--field-height);
+    gap: 4px;
+    flex: 1 1 150px;
+    min-width: 0;
+}
+
+.filter-field input[type="checkbox"] {
+    place-self: center start;
+}
+
+.filter-row .filter-reset {
+    min-height: var(--field-height);
+    padding-block: 6px;
 }
 
 .stack {
@@ -210,8 +286,9 @@ button {
 .form-group input,
 .form-group select,
 .form-group textarea,
-.toolbar input,
-.toolbar select {
+.filter-field input:not([type="checkbox"]),
+.filter-field select {
+    min-width: 0;
     width: 100%;
     padding: 10px;
     border: 1px solid #999;
@@ -221,6 +298,11 @@ button {
 .form-group textarea {
     min-height: 88px;
     resize: vertical;
+}
+
+.filter-field input:not([type="checkbox"]),
+.filter-field select {
+    padding: 6px;
 }
 
 .checkbox-row {
@@ -327,6 +409,11 @@ button {
     overflow-x: auto;
 }
 
+/* 스케줄러의 첫 진입 상태를 화면 폭에 따라 구분합니다. */
+.agenda-preview {
+    display: none;
+}
+
 .calendar-grid {
     display: grid;
     grid-template-columns: repeat(7, minmax(80px, 1fr));
@@ -386,6 +473,22 @@ button {
     border-radius: 50%;
 }
 
+/* 프로젝트 상세의 채팅 링크와 복귀 링크로 두 배치를 비교합니다. */
+.project-workspace:has(> .project-chat:target) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 320px;
+    gap: 16px;
+    align-items: start;
+}
+
+.project-tab-content {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.project-chat:not(:target) {
+    display: none;
+}
+
 .chat-room-list {
     border-right: 1px solid #999;
     padding: 12px;
@@ -428,6 +531,22 @@ button {
     margin: 0 auto;
 }
 
+/* 닫기와 확인 동작은 모달 본문과 분리해 같은 순서로 배치합니다. */
+.modal-box .modal-header,
+.modal-box .modal-actions {
+    flex-direction: row;
+    align-items: center;
+}
+
+.modal-header > button {
+    flex-shrink: 0;
+}
+
+.modal-actions {
+    justify-content: flex-end;
+    flex-wrap: wrap;
+}
+
 .index-list {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -465,7 +584,7 @@ button {
     .grid-3,
     .grid-4,
     .index-list {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     /* SCR-05 요약은 모바일에서도 한눈에 비교할 수 있도록 2열을 유지합니다. */
@@ -478,25 +597,47 @@ button {
         padding: 16px;
     }
 
-    .topbar,
     .row {
         align-items: stretch;
         flex-direction: column;
     }
 
-    .toolbar {
+    .workspace-header .topbar {
+        gap: 6px;
+        padding: 6px;
+    }
+
+    .workspace-header .small-button {
+        min-height: 44px;
+        padding-inline: 4px;
+    }
+
+    /* 필터의 DOM 순서를 유지하고 초기화는 별도 행 전체를 사용합니다. */
+    .filter-row {
+        --field-height: 44px;
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .filter-fields {
         display: grid;
-        grid-template-columns: 1fr;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
-    .calendar-grid {
-        grid-template-columns: 1fr;
-        min-width: 0;
+    /* 채팅을 여는 동안 작업 탭과 대화 본문이 세로로 겹치지 않게 합니다. */
+    .project-workspace:has(> .project-chat:target) {
+        grid-template-columns: minmax(0, 1fr);
     }
 
-    .calendar-cell {
-        min-height: auto;
-        border-right: 0;
+    .project-workspace:has(> .project-chat:target) > .project-tab-content {
+        display: none;
+    }
+
+    .month-preview {
+        display: none;
+    }
+
+    .agenda-preview {
+        display: block;
     }
 
     .chat-layout {
@@ -510,8 +651,14 @@ button {
 }
 
 @media (max-width: 420px) {
-    /* 매우 좁은 화면에서는 수치가 겹치지 않도록 요약 카드를 1열로 전환합니다. */
+    /* 좁은 화면에서 요약 수치가 잘리지 않도록 한 열로 전환합니다. */
     .dashboard-summary {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+@media (max-width: 382px) {
+    .filter-fields {
+        grid-template-columns: minmax(0, 1fr);
     }
 }

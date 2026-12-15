@@ -1,40 +1,8 @@
 /* SCR-06과 SCR-07은 같은 프로젝트 영역 탭 위치를 공유하고 본문 기능은 분리합니다. */
 .project-area-page {
     display: grid;
-    gap: 22px;
+    gap: var(--card-gap);
     width: 100%;
-}
-
-.project-area-tabs {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 6px;
-    padding: 5px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: rgb(255 255 255 / 0.5);
-}
-
-.project-area-tab {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    min-height: 42px;
-    padding: 8px 12px;
-    border-radius: var(--radius-md);
-    color: var(--color-text-muted);
-    font-weight: 750;
-}
-
-.project-area-tab:hover {
-    background: var(--color-surface-hover);
-    color: var(--color-text);
-}
-
-.project-area-tab--active {
-    background: var(--color-surface-active);
-    color: var(--color-primary);
 }
 
 .project-group-header,
@@ -43,7 +11,7 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 20px;
+    gap: var(--card-gap);
 }
 
 .project-group-header h1,
@@ -60,7 +28,6 @@
 .project-group-header h1,
 .project-group-detail-header h1 {
     margin: 3px 0 7px;
-    font-size: clamp(27px, 4vw, 36px);
 }
 
 .project-group-header > div > p:last-child,
@@ -71,15 +38,10 @@
 }
 
 .project-group-eyebrow {
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-note);
     font-weight: 850;
     letter-spacing: 0.08em;
-}
-
-/* 필터는 넓은 화면에서 한 줄로 비교하고 모바일에서도 같은 순서로 접힙니다. */
-.project-group-filters {
-    grid-template-columns: minmax(220px, 1.6fr) minmax(130px, 0.8fr) repeat(2, minmax(150px, 1fr));
 }
 
 .project-group-field textarea {
@@ -89,10 +51,10 @@
 .project-group-state {
     display: grid;
     justify-items: center;
-    gap: 12px;
+    gap: var(--card-gap);
     padding: 48px 20px;
     border: 1px dashed var(--color-border);
-    border-radius: 16px;
+    border-radius: var(--radius-ui);
     color: var(--color-text-muted);
     text-align: center;
 }
@@ -119,7 +81,7 @@
 
 .project-group-list {
     display: grid;
-    gap: 12px;
+    gap: var(--card-gap);
     margin: 0;
     padding: 0;
     list-style: none;
@@ -130,12 +92,7 @@
     display: grid;
     grid-template-columns: minmax(220px, 1.25fr) minmax(540px, 2fr) auto;
     align-items: center;
-    gap: 20px;
-    padding: 18px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: var(--color-background);
-    box-shadow: 0 7px 22px rgb(0 0 0 / 0.035);
+    gap: var(--card-gap);
 }
 
 .project-group-card__identity {
@@ -150,18 +107,17 @@
 
 .project-group-card h2 {
     overflow-wrap: anywhere;
-    font-size: 17px;
 }
 
 .project-group-card h2 a:hover {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .project-group-card__identity > p {
     margin-top: 7px;
     overflow: hidden;
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     line-height: 1.45;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -190,7 +146,7 @@
 .project-group-card__facts {
     display: grid;
     grid-template-columns: minmax(150px, 1.4fr) repeat(4, minmax(90px, 1fr));
-    gap: 14px;
+    gap: var(--card-gap);
     margin: 0;
 }
 
@@ -201,7 +157,7 @@
 
 .project-group-card__facts dt {
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-note);
 }
 
 .project-group-card__facts dd {
@@ -231,14 +187,7 @@
 }
 
 .project-group-detail-footer a:hover {
-    color: var(--color-primary);
-}
-
-.project-group-detail-header {
-    padding: 24px;
-    border: 1px solid var(--color-border);
-    border-radius: 16px;
-    background: var(--color-background);
+    color: var(--color-accent-text);
 }
 
 .project-group-detail-header__status {
@@ -250,28 +199,24 @@
 
 .project-group-detail-header__status > span:last-child {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .project-group-metrics {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 12px;
+    gap: var(--card-gap);
 }
 
 .project-group-metrics article {
     display: grid;
     min-width: 0;
     gap: 8px;
-    padding: 18px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: linear-gradient(145deg, rgb(255 255 255 / 0.82), rgb(248 249 250 / 0.65));
 }
 
 .project-group-metrics span {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .project-group-metrics strong {
@@ -282,16 +227,8 @@
     overflow-wrap: anywhere;
 }
 
-.project-group-section {
-    padding: 22px;
-    border: 1px solid var(--color-border);
-    border-radius: 16px;
-    background: var(--color-background);
-}
-
 .project-group-section__header h2 {
     margin-bottom: 5px;
-    font-size: 20px;
 }
 
 .project-group-section__header p {
@@ -301,10 +238,10 @@
 .project-group-notice {
     margin-top: 14px !important;
     padding: 10px 12px;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-surface);
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     line-height: 1.5;
 }
 
@@ -312,7 +249,7 @@
     margin-top: 18px !important;
     padding: 22px;
     border: 1px dashed var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     color: var(--color-text-muted);
     text-align: center;
 }
@@ -330,10 +267,10 @@
 .project-group-financial-list li {
     display: grid;
     align-items: center;
-    gap: 14px;
+    gap: var(--card-gap);
     padding: 13px 14px;
     border: 1px solid var(--color-border);
-    border-radius: 11px;
+    border-radius: var(--radius-ui);
 }
 
 .project-group-project-list li {
@@ -351,17 +288,17 @@
 .project-group-financial-list li > div:first-child span {
     overflow-wrap: anywhere;
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .project-group-project-list a:hover {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .project-group-finance-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 14px;
+    gap: var(--card-gap);
 }
 
 .project-group-financial-list li {
@@ -385,7 +322,7 @@
     border: 0;
     background: transparent;
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-base);
     font-weight: 750;
 }
 
@@ -394,14 +331,14 @@
 }
 
 .project-group-financial-list__actions button:not(:disabled):hover {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .project-group-voided-label {
     padding: 3px 7px;
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
     background: #e4e4e7;
-    font-size: 11px;
+    font-size: var(--font-size-label);
     font-weight: 800;
     text-decoration: none;
 }
@@ -410,78 +347,20 @@
     display: flex;
     justify-content: flex-end;
     flex-wrap: wrap;
-    gap: 18px;
+    gap: var(--card-gap);
 }
 
 /* 생성·수정 폼은 프로젝트 그룹과 직접 재무 입력에서 같은 필드 순서를 유지합니다. */
-.project-group-modal-backdrop {
-    position: fixed;
-    z-index: 1000;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    padding: 20px;
-    background: rgb(15 23 42 / 0.48);
-    backdrop-filter: blur(3px);
-}
-
-.project-group-modal {
-    width: min(650px, 100%);
-    max-height: calc(100vh - 40px);
-    overflow-y: auto;
-    padding: 22px;
-    border: 1px solid var(--color-border);
-    border-radius: 16px;
-    background: var(--color-background);
-    box-shadow: 0 24px 70px rgb(0 0 0 / 0.22);
-}
-
-.project-group-modal__header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 16px;
-    margin-bottom: 20px;
-}
-
-.project-group-modal__header h2,
-.project-group-modal__header p {
-    margin: 0;
-}
-
-.project-group-modal__header h2 {
-    margin-bottom: 5px;
-    font-size: 22px;
-}
-
-.project-group-modal__header p {
-    color: var(--color-text-muted);
-    font-size: 13px;
-    line-height: 1.5;
-}
-
-.project-group-modal__close {
-    position: relative;
-    flex-shrink: 0;
-    width: 36px;
-    height: 36px;
-    padding: 0;
-    border: 1px solid var(--color-border);
-    border-radius: 50%;
-    background: var(--color-background);
-    color: var(--color-text-muted);
-}
-
 .project-group-form {
     display: grid;
-    gap: 16px;
+    gap: var(--field-gap);
 }
 
 .project-group-form__dates {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: start;
-    gap: 12px;
+    gap: var(--field-gap);
 }
 
 .project-group-project-picker {
@@ -490,18 +369,18 @@
     margin: 0;
     padding: 14px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
 }
 
 .project-group-project-picker legend {
     padding: 0 5px;
-    font-size: 13px;
+    font-size: var(--font-size-label);
     font-weight: 750;
 }
 
 .project-group-project-picker legend span {
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-label);
     font-weight: 500;
 }
 
@@ -510,7 +389,7 @@
     align-items: center;
     gap: 10px;
     padding: 9px;
-    border-radius: 8px;
+    border-radius: var(--radius-ui);
 }
 
 .project-group-project-picker label:hover {
@@ -526,16 +405,16 @@
 .project-group-project-picker p {
     margin: 0;
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .project-group-form__notice {
     margin: 0;
     padding: 11px 13px;
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
     background: var(--color-surface);
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
     line-height: 1.5;
 }
 
@@ -562,9 +441,6 @@
 }
 
 @media (max-width: 780px) {
-    .project-group-filters {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
 
     .project-group-metrics,
     .project-group-finance-grid {
@@ -578,12 +454,7 @@
 
 @media (max-width: 560px) {
     .project-area-page {
-        gap: 18px;
-    }
-
-    .project-area-tab {
-        padding-inline: 7px;
-        font-size: 13px;
+        gap: var(--card-gap);
     }
 
     .project-group-header,
@@ -593,7 +464,6 @@
         flex-direction: column;
     }
 
-    .project-group-filters,
     .project-group-metrics,
     .project-group-finance-grid,
     .project-group-form__dates {
@@ -629,26 +499,7 @@
         justify-self: start;
     }
 
-    .project-group-modal-backdrop {
-        align-items: end;
-        padding: 0;
-    }
-
-    .project-group-modal {
-        width: 100%;
-        max-height: calc(100vh - 24px);
-        padding: 20px 16px;
-        border-radius: 18px 18px 0 0;
-    }
-
     .project-group-form__actions .project-group-button {
         flex: 1;
-    }
-}
-
-@media (prefers-reduced-motion: reduce) {
-    .project-area-tab,
-    .project-group-modal__close {
-        transition: none;
     }
 }

@@ -23,9 +23,9 @@
 
     font-size: 42px;
 
-    background: linear-gradient(145deg, #fff4f4, #f8f9fa);
+    background: var(--color-surface);
     border: 1px solid rgb(229 72 77 / 18%);
-    border-radius: 28px;
+    border-radius: var(--radius-ui);
     box-shadow: 0 18px 42px rgb(24 24 27 / 9%);
     transform: rotate(-3deg);
 }
@@ -33,16 +33,14 @@
 .feature-state__eyebrow {
     margin: 0 0 10px;
 
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-note);
     font-weight: 800;
     letter-spacing: 0.12em;
 }
 
 .feature-state h1 {
     margin: 0;
-
-    font-size: clamp(24px, 4vw, 34px);
     line-height: 1.35;
     word-break: keep-all;
 }
@@ -72,11 +70,11 @@
 
 .feature-state__button {
     min-width: 148px;
-    min-height: 44px;
+    min-height: var(--control-height);
     padding: 0 18px;
 
     border: 1px solid var(--color-primary);
-    border-radius: var(--radius-md);
+    border-radius: var(--radius-ui);
 
     font-weight: 700;
 
@@ -105,7 +103,7 @@
 }
 
 .feature-state__button--secondary {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
     background: var(--color-background);
 }
 

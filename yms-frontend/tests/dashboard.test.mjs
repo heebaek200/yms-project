@@ -333,8 +333,63 @@ async function dashboardTab(t) {
         '/src/api/workspaces/members.ts',
         '/src/api/workspaces/workspaces.ts'
     ].map(path => server.ssrLoadModule(path)));
-    return { operations, summary, schedule, members, workspaces };
+    return { server, operations, summary, schedule, members, workspaces };
 }
+
+test('rejects invalid schedule ranges and filter values before returning mock results', async t => {
+    const { schedule } = await dashboardTab(t);
+    const range = { startDate: '2026-10-01', endDate: '2026-10-31' };
+    const cases = [
+        [{ startDate: undefined }, 'INVALID_DATE_RANGE'],
+        [{ startDate: '2026-02-30' }, 'INVALID_DATE_RANGE'],
+        [{ endDate: '2026-09-30' }, 'INVALID_DATE_RANGE'],
+        [{ role: 'MINE' }, 'INVALID_INPUT_VALUE'],
+        [{ mineOnly: 'false' }, 'INVALID_INPUT_VALUE'],
+        [{ status: 'INVALID' }, 'INVALID_INPUT_VALUE'],
+        [{ channelId: 0 }, 'INVALID_INPUT_VALUE'],
+        [{ keyword: '가'.repeat(51) }, 'INVALID_INPUT_VALUE']
+    ];
+    await Promise.all(cases.map(async ([filters, expected]) => {
+        const result = await schedule.getDashboardSchedule(workspaceId, { ...range, ...filters }, ownerContext);
+        assert.equal(result.success, false);
+        assert.equal(result.errorCode, expected);
+    }));
+});
+
+test('combines mineOnly and professional roles for both calendar and Seoul deadlines', async t => {
+    const { server, schedule } = await dashboardTab(t);
+    const tasks = await server.ssrLoadModule('/src/api/projects/projectTaskStore.ts');
+    t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-21T16:00:00Z') });
+
+    // 같은 프로젝트에서 나와 다른 편집자의 마감일을 맞추고 시작일만 있는 작업도 포함합니다.
+    tasks.replaceStoredProjectTask({
+        ...tasks.readStoredProjectTask(workspaceId, 11, 103),
+        status: 'WAITING', completedAt: null, endDate: '2026-10-22'
+    });
+    tasks.replaceStoredProjectTask({
+        ...tasks.readStoredProjectTask(workspaceId, 11, 104),
+        status: 'WAITING', completedAt: null, startDate: '2026-10-22', endDate: null
+    });
+
+    const cases = [
+        [{}, [101, 102, 103, 104], [102, 103]],
+        [{ role: 'THUMBNAILER' }, [101, 102], [102]],
+        [{ mineOnly: true }, [103, 104], [103]],
+        [{ role: 'EDITOR', mineOnly: true }, [103, 104], [103]],
+        [{ role: 'THUMBNAILER', mineOnly: true }, [], []],
+        [{ role: 'ALL', mineOnly: false }, [101, 102, 103, 104], [102, 103]]
+    ];
+    await Promise.all(cases.map(async ([filters, calendarIds, deadlineIds]) => {
+        const result = data(await schedule.getDashboardSchedule(workspaceId, {
+            startDate: '2026-10-01', endDate: '2026-10-31',
+            status: 'REVIEW', channelId: 1, keyword: '카메라', ...filters
+        }, ownerContext));
+        const message = JSON.stringify(filters);
+        assert.deepEqual(result.calendarEvents.map(item => item.taskId), calendarIds, message);
+        assert.deepEqual(result.todayDeadlines.map(item => item.taskId), deadlineIds, message);
+        assert.ok(result.todayDeadlines.every(item => !('workerAmount' in item) && !('startDate' in item)));
+    }));
+});
 
 /** 송신 탭에는 storage 이벤트를 돌려주지 않고 수신 탭에만 저장·삭제 신호를 전달합니다. */
 function roleSignals(t) {

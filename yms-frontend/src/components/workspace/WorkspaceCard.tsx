@@ -27,7 +27,7 @@ function WorkspaceCard({
     onLeave
 }: WorkspaceCardProps) {
     return (
-        <article className={`workspace-card ${isCurrent
+        <article id={`workspace-card-${workspace.workspaceId}`} className={`workspace-card ${isCurrent
             ? 'workspace-card--current'
             : ''
         }`}>
@@ -47,8 +47,10 @@ function WorkspaceCard({
                                 aria-label={`${workspace.name} 제작팀 나가기`}
                                 onClick={event => {
                                     // 실행 전에 네이티브 메뉴를 닫아 모달 복원 포커스를 안정적으로 유지합니다.
-                                    event.currentTarget.closest('details')
-                                        ?.removeAttribute('open');
+                                    const menu = event.currentTarget.closest('details');
+                                    menu?.removeAttribute('open');
+                                    // 닫힌 메뉴 안의 나가기 버튼 대신 보이는 메뉴 버튼을 복귀 대상으로 둡니다.
+                                    menu?.querySelector('summary')?.focus();
                                     onLeave(workspace);
                                 }}
                             >

@@ -7,7 +7,7 @@ import {
 import type { ApiResponse } from '../api/types';
 import AnalyticsResults from '../components/analytics/AnalyticsResults';
 import FeedbackMessage from '../components/common/FeedbackMessage';
-import FilterResetButton from '../components/common/FilterResetButton';
+import FilterCard from '../components/common/FilterCard';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { PROJECT_STATUS_LABELS } from '../projectStatuses';
@@ -92,7 +92,7 @@ function AnalyticsFilters({ query, targets, targetsLoading, update, reset }: {
     reset: () => void;
 }) {
     return (
-        <div className="project-filters analytics-filters" role="group" aria-label="분석 필터">
+        <FilterCard label="분석 필터" onReset={reset}>
             <label>
                 <span>분석 단위</span>
                 <select value={query.scopeType} onChange={event => update({
@@ -127,8 +127,7 @@ function AnalyticsFilters({ query, targets, targetsLoading, update, reset }: {
                     {Object.entries(PROJECT_STATUS_LABELS).map(([status, label]) => <option key={status} value={status}>{label}</option>)}
                 </select>
             </label>
-            <FilterResetButton onClick={reset} />
-        </div>
+        </FilterCard>
     );
 }
 

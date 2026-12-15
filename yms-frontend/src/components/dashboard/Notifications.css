@@ -18,16 +18,16 @@
 
     background: var(--color-surface);
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-notification-feed__feedback--error {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--card-gap);
 
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .dashboard-notification-feed__feedback--error p {
@@ -38,13 +38,13 @@
     flex: 0 0 auto;
     padding: 5px 8px;
 
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-base);
     font-weight: 700;
 
     background: var(--color-background);
     border: 1px solid currentcolor;
-    border-radius: 4px;
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-notification-feed__summary {
@@ -54,5 +54,5 @@
 }
 
 .dashboard-notification-feed__summary strong {
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }

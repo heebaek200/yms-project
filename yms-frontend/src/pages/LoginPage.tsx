@@ -1,23 +1,21 @@
+import Brand from '../components/common/Brand';
 import { useState } from 'react';
+import './AuthForm.css';
 import './LoginPage.css';
 import LoginForm from '../components/auth/LoginForm';
 import SignupForm from '../components/auth/SignupForm';
 
 type AuthTab = 'login' | 'signup';
 
-function LoginPage() {    
+/** 로그인과 가입 폼의 선택 탭을 관리합니다. */
+function LoginPage() {
     const [activeTab, setActiveTab] = useState<AuthTab>('login');
 
     return (
         <main className="login-page">
             <section className="login-panel">
                 <header className="login-header">
-                    <img
-                        src="/icons/yms-icon-128x128.png"
-                        alt="YMS"
-                    />
-
-                    <h1>YMS</h1>
+                    <h1><Brand /></h1>
                     <p>영상 제작 프로젝트를 한곳에서 관리하세요.</p>
                 </header>
 

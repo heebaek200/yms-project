@@ -1,10 +1,9 @@
 .dashboard-page {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 24px;
+    gap: var(--card-gap);
     width: 100%;
 }
-
 
 /* 페이지 상단 */
 
@@ -14,14 +13,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 24px;
+    gap: var(--card-gap);
 }
 
 .dashboard-title {
     margin: 0;
 
     color: var(--color-text);
-    font-size: 28px;
     font-weight: 700;
 }
 
@@ -29,13 +27,12 @@
     margin: 6px 0 0;
 
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
 }
 
 .dashboard-description strong {
     color: var(--color-text);
 }
-
 
 /* 새 프로젝트 */
 
@@ -54,7 +51,7 @@
     align-items: center;
     justify-content: center;
 
-    min-height: 40px;
+    min-height: var(--control-height);
     padding: 0 16px;
 
     color: #fff;
@@ -63,13 +60,12 @@
 
     background: var(--color-primary);
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-create-button:hover {
     background: var(--color-primary-hover);
 }
-
 
 /* 공통 Dashboard 영역 */
 
@@ -84,30 +80,20 @@
 }
 
 /* 최근 알림은 오늘 마감과 같은 우측 보조 영역의 독립 패널로 표시합니다. */
-.dashboard-notifications {
-    padding: 18px;
-
-    background: var(--color-background);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    box-shadow: 0 2px 8px rgb(0 0 0 / 0.05);
-}
 
 .dashboard-section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: var(--card-gap);
 }
 
 .dashboard-section-title {
     margin: 0 0 12px;
 
     color: var(--color-text);
-    font-size: 18px;
     font-weight: 700;
 }
-
 
 /* 각 컴포넌트가 들어갈 공간 */
 
@@ -118,7 +104,6 @@
     min-width: 0;
 }
 
-
 /* 공통 로딩 */
 
 .dashboard-loading {
@@ -126,16 +111,13 @@
     padding: 24px 0;
 
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     text-align: center;
 }
 
-/* Channel 목록만 실패한 경우에도 나머지 Dashboard는 계속 사용할 수 있습니다. */
-.dashboard-filter-error {
-    margin: 8px 0 0;
-
-    color: var(--color-primary);
-    font-size: 13px;
+.dashboard-filter__content {
+    display: grid;
+    gap: var(--card-gap);
 }
 
 /* Mobile */
@@ -144,16 +126,12 @@
 
     .dashboard-page {
         grid-template-columns: minmax(0, 1fr);
-        gap: 20px;
+        gap: var(--card-gap);
     }
 
     .dashboard-header {
         align-items: flex-start;
-        gap: 16px;
-    }
-
-    .dashboard-title {
-        font-size: 24px;
+        gap: var(--card-gap);
     }
 
     .dashboard-description {

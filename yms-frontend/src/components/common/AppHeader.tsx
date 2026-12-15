@@ -1,3 +1,4 @@
+import Brand from './Brand';
 import './AppHeader.css';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router';
 import { useAuth } from '../../contexts/AuthContext'
@@ -24,6 +25,7 @@ function AppHeader() {
     const [isUserMenuOpen, setIsUserMenuOpen] = useState(false);
     const [isNotificationDrawerOpen, setIsNotificationDrawerOpen] = useState(false);
     const notificationButtonRef = useRef<HTMLButtonElement>(null);
+    const profileRef = useRef<HTMLButtonElement>(null);
     const navigationRef = useRef<HTMLElement>(null);
     const navigationItems = currentWorkspace
         ? getNavigationItems(currentWorkspace.myRole)
@@ -61,26 +63,53 @@ function AppHeader() {
         });
     }, []);
 
-    /**
-     * Route가 바뀌면 현재 활성 메뉴를 가로 내비게이션의 보이는 영역에 배치합니다.
-     * 모바일에서 메뉴 순서와 직접 선택 방식을 유지하면서도 현재 위치를 놓치지 않게 합니다.
-     * 이미 보이는 항목은 nearest 옵션으로 불필요한 스크롤 이동을 만들지 않습니다.
-     */
+    // 화면 회전과 역할 전환으로 메뉴 폭이 바뀌어도 본문의 스크롤 위치를 유지합니다.
     useEffect(() => {
-        const activeLink = navigationRef.current?.querySelector<HTMLElement>(
-            '[aria-current="page"]'
-        );
-        const prefersReducedMotion = window.matchMedia(
-            '(prefers-reduced-motion: reduce)'
-        ).matches;
+        const nav = navigationRef.current;
+        const activeLink = nav?.querySelector<HTMLElement>('[aria-current="page"]');
+        if (!nav || !activeLink) return;
 
-        // 동작 감소 환경에서는 메뉴 위치만 즉시 보정하고 스크롤 애니메이션은 생략합니다.
-        activeLink?.scrollIntoView({
-            behavior: prefersReducedMotion ? 'auto' : 'smooth',
-            block: 'nearest',
-            inline: 'nearest'
+        const observer = new ResizeObserver(() => {
+            const bounds = nav.getBoundingClientRect();
+            const link = activeLink.getBoundingClientRect();
+            if (link.left >= bounds.left && link.right <= bounds.right) return;
+            const offset = link.left < bounds.left
+                ? Math.floor(link.left - bounds.left)
+                : Math.ceil(link.right - bounds.right);
+            nav.scrollBy({
+                left: offset,
+                behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'
+            });
         });
-    }, [location.pathname]);
+        observer.observe(nav);
+        observer.observe(activeLink);
+        return () => observer.disconnect();
+    }, [location.pathname, currentWorkspace?.myRole]);
+
+    // 프로필 메뉴 밖으로 이동하면 닫고 Escape로 닫을 때만 호출 버튼으로 복귀합니다.
+    useEffect(() => {
+        if (!isUserMenuOpen) return;
+
+        const dismissOutside = (event: Event) => {
+            if (event.target instanceof Element && !event.target.closest('.app-header__user, .app-user-menu')) {
+                setIsUserMenuOpen(false);
+            }
+        };
+        const dismissOnEscape = (event: KeyboardEvent) => {
+            if (event.key === 'Escape') {
+                setIsUserMenuOpen(false);
+                profileRef.current?.focus();
+            }
+        };
+        document.addEventListener('pointerdown', dismissOutside);
+        document.addEventListener('focusin', dismissOutside);
+        document.addEventListener('keydown', dismissOnEscape);
+        return () => {
+            document.removeEventListener('pointerdown', dismissOutside);
+            document.removeEventListener('focusin', dismissOutside);
+            document.removeEventListener('keydown', dismissOnEscape);
+        };
+    }, [isUserMenuOpen]);
 
     /** Route 또는 현재 제작팀이 바뀌면 열린 Header UI를 목적지 포커스를 빼앗지 않고 정리합니다. */
     useEffect(() => {
@@ -109,7 +138,7 @@ function AppHeader() {
                     to="/dashboard"
                     className="app-header__brand"
                 >
-                    YMS
+                    <Brand />
                 </NavLink>
 
                 {/* 모든 Workspace 하위 화면에서 사용할 현재 업무 범위를 선택합니다. */}
@@ -185,15 +214,15 @@ function AppHeader() {
 
                     <button
                         type="button"
+                        ref={profileRef}
                         className="app-header__user"
                         onClick={() => {
                             setIsNotificationDrawerOpen(false);
                             setIsUserMenuOpen(prev => !prev);
                         }}
                         aria-expanded={isUserMenuOpen}
-                        aria-haspopup="menu"
                     >
-                        <span>👤</span>
+                        <span className="app-header__user-icon" aria-hidden="true">👤</span>
 
                         <span className="app-header__user-name">
                             {user?.name} 님
@@ -203,7 +232,6 @@ function AppHeader() {
                     {isUserMenuOpen && (
                         <div
                             className="app-user-menu"
-                            role="menu"
                         >
                             <div className="app-user-menu__identity">
                                 <strong>{user?.name}</strong>

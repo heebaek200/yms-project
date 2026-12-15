@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
 import { getMySettlement, listMySettlements, type MySettlementDetail, type MySettlementPageData } from '../api/settlements/mySettlements';
 import type { ApiResponse } from '../api/types';
-import FilterResetButton from '../components/common/FilterResetButton';
+import FilterCard from '../components/common/FilterCard';
 import { SettlementItems, SettlementStatusBadge } from '../components/settlements/SettlementDetails';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
@@ -50,14 +50,14 @@ function MySettlements({ workspaceId }: { workspaceId: number }) {
     }
     return <section className="workspace-settlement">
         <header className="project-group-header"><h1>내 정산</h1></header>
-        <div className="settlement-filters" aria-label="내 정산 필터">
-            <label className="project-group-field"><span>시작일</span><input type="date" value={periodStart ?? ''} onChange={e => update('periodStart', e.target.value, true)} /></label>
-            <label className="project-group-field"><span>종료일</span><input type="date" value={periodEnd ?? ''} onChange={e => update('periodEnd', e.target.value, true)} /></label>
-            <label className="project-group-field"><span>상태</span><select value={status ?? ''} onChange={e => update('status', e.target.value, true)}>
+        <FilterCard label="내 정산 필터" onReset={reset}>
+            <label><span>시작일</span><input type="date" value={periodStart ?? ''} onChange={e => update('periodStart', e.target.value, true)} /></label>
+            <label><span>종료일</span><input type="date" value={periodEnd ?? ''} onChange={e => update('periodEnd', e.target.value, true)} /></label>
+            <label><span>상태</span><select value={status ?? ''} onChange={e => update('status', e.target.value, true)}>
                 <option value="">전체</option><option value="DRAFT">초안</option><option value="CONFIRMED">확정</option><option value="PAID">지급 완료</option>
             </select></label>
-            <FilterResetButton onClick={reset} />
-        </div>
+        </FilterCard>
+        <h2 tabIndex={-1} data-modal-list>내 정산 목록</h2>
         <MyList key={JSON.stringify([periodStart, periodEnd, status, page])} workspaceId={workspaceId} query={{ periodStart, periodEnd, status, page }}
             selectedId={readSettlementId(params, 'settlementId')} onSelect={id => update('settlementId', String(id))} onPage={n => update('page', String(n))} />
         {selected !== null && <MyDetail key={selected} workspaceId={workspaceId} id={readSettlementId(params, 'settlementId')}
@@ -126,7 +126,7 @@ function MyDetail({ workspaceId, id, notificationFocusKey, close }: {
     }, [workspaceId, id, revision]);
     const detail = result?.success ? result.data : null;
     return <section className="settlement-detail" aria-label="내 정산 상세">
-        <header className="project-group-section__header"><h2 tabIndex={-1} ref={heading}>정산 상세</h2><button className={button} onClick={close}>닫기</button></header>
+        <header className="project-group-section__header"><h2 tabIndex={-1} ref={heading} data-modal-detail>정산 상세</h2><button className={button} onClick={close}>닫기</button></header>
         {!id && <p role="alert">조회할 수 없는 정산입니다.</p>}
         {id && !result && <p role="status">정산 상세를 불러오는 중입니다.</p>}
         {result && !result.success && <div><p role="alert">{result.message}</p>{result.errorCode === 'NETWORK_ERROR' && <button className={button} onClick={() => { setResult(undefined); retry(n => n + 1); }}>다시 불러오기</button>}</div>}

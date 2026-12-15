@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { after, test } from 'node:test';
+import { createMemoryRouter } from 'react-router';
+import { createServer } from 'vite';
+
+const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+after(() => vite.close());
+
+const { createProjectFormGuard } = await vite.ssrLoadModule('/src/navigation/projectFormGuard.ts');
+const {
+    confirmUnsavedChanges,
+    navigateAfterConfirmation,
+    registerUnsavedChangesGuard
+} = await vite.ssrLoadModule('/src/navigation/unsavedChangesGuard.ts');
+const {
+    projectListDestination,
+    projectListScrollTop,
+    readProjectListState,
+    rememberProjectListPosition
+} = await vite.ssrLoadModule('/src/navigation/projectListHistory.ts');
+
+test('생성 저장 중 뒤로가기와 제작팀 전환을 막고 저장된 상세에서 원래 필터 목록으로 복귀한다', async t => {
+    const list = '/projects?view=active&channelId=1';
+    const create = `${list}&create=true`;
+    const router = createMemoryRouter([{ path: '*' }], { initialEntries: ['/dashboard', list, create] });
+    t.after(() => router.dispose());
+    const guard = createProjectFormGuard({ dirty: true, saving: true });
+    t.after(registerUnsavedChangesGuard(guard.confirmDeparture));
+    let allowNavigation = false;
+    router.getBlocker('project', transition => !allowNavigation && guard.shouldBlock(transition));
+    await router.navigate(-1);
+    const blocked = router.state.blockers.get('project');
+    assert.equal(blocked.state, 'blocked');
+    assert.equal(guard.confirmDeparture(), false);
+    assert.equal(confirmUnsavedChanges(), false);
+    blocked.reset();
+    assert.equal(router.state.location.search, '?view=active&channelId=1&create=true');
+
+    allowNavigation = true;
+    await router.navigate('/projects/33', { replace: true });
+    assert.equal(router.state.location.pathname, '/projects/33');
+    router.deleteBlocker('project');
+    await router.navigate(-1);
+    assert.equal(router.state.location.pathname + router.state.location.search, list);
+});
+
+test('변경 없는 수정도 저장 중에는 잠그고 실패 후에는 미저장 입력에만 폐기를 확인한다', t => {
+    const move = { currentLocation: { pathname: '/projects/12' }, nextLocation: { pathname: '/projects' } };
+    const saving = createProjectFormGuard({ dirty: false, saving: true });
+    assert.equal(saving.shouldBlock(move), true);
+    assert.equal(saving.shouldBlock({ ...move, nextLocation: move.currentLocation }), true);
+    navigateAfterConfirmation(() => assert.equal(saving.shouldBlock(move), true));
+    assert.equal(saving.confirmDeparture(), false);
+    assert.equal(createProjectFormGuard({ dirty: false, saving: false }), null);
+
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    const confirm = t.mock.fn(() => false);
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { confirm } });
+    t.after(() => {
+        if (original) Object.defineProperty(globalThis, 'window', original);
+        else delete globalThis.window;
+    });
+    const dirty = createProjectFormGuard({ dirty: true, saving: false });
+    assert.equal(dirty.shouldBlock(move), true);
+    assert.equal(dirty.confirmDeparture(), false);
+    navigateAfterConfirmation(() => assert.equal(dirty.shouldBlock(move), false));
+    assert.equal(confirm.mock.callCount(), 1);
+});
+
+test('뒤로가기와 상세 탭의 목록 링크는 같은 필터·위치를 복원하고 알림 포커스는 전달하지 않는다', t => {
+    const history = {
+        state: { key: 'list', idx: 3, usr: { notificationWorkspaceId: 1, focusFromNotification: true } },
+        replaceState(state) { this.state = state; }
+    };
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'window');
+    Object.defineProperty(globalThis, 'window', { configurable: true, value: { history, scrollY: 1417 } });
+    t.after(() => {
+        if (original) Object.defineProperty(globalThis, 'window', original);
+        else delete globalThis.window;
+    });
+
+    const params = new URLSearchParams({ view: 'active', keyword: '샘플 + 영상', channelId: '1', page: '2' });
+    const detail = rememberProjectListPosition(101, 1, params);
+    assert.equal(history.state.key, 'list');
+    assert.equal(history.state.idx, 3);
+    assert.equal(history.state.usr.notificationWorkspaceId, 1);
+    assert.equal(projectListScrollTop(history.state.usr, 101, 1, params), 1417);
+    const tab = readProjectListState({ ...detail, focusFromNotification: true, notificationWorkspaceId: 1 });
+    assert.deepEqual(tab, detail);
+    const link = projectListDestination(tab);
+    assert.equal(link.to, `/projects?${params}`);
+    assert.equal(projectListScrollTop(link.state, 101, 1, params), 1417);
+
+    // 상세 복귀 후 상단에서 생성 모달을 열었다면 이전 카드 위치로 다시 내리지 않습니다.
+    window.scrollY = 0;
+    rememberProjectListPosition(101, 1, params);
+    assert.equal(projectListScrollTop(history.state.usr, 101, 1, params), 0);
+    assert.equal(projectListScrollTop(link.state, 101, 1, params), 1417);
+});
+
+test('필터가 없는 목록도 위치를 보존하며 제작팀·사용자·조건이 달라지면 복원하지 않는다', () => {
+    const state = { listSearch: '', listPosition: { userId: 101, workspaceId: 1, top: 720 } };
+    const params = new URLSearchParams();
+    assert.deepEqual(projectListDestination(state), { to: '/projects', state });
+    assert.equal(projectListScrollTop(state, 101, 1, params), 720);
+    assert.equal(projectListScrollTop(state, 101, 2, params), undefined);
+    assert.equal(projectListScrollTop(state, 102, 1, params), undefined);
+    for (const value of ['page=2', 'view=archived', 'create=true', 'channelId=1']) {
+        assert.equal(projectListScrollTop(state, 101, 1, new URLSearchParams(value)), undefined);
+    }
+    assert.deepEqual(projectListDestination(null), { to: '/projects', state: undefined });
+    assert.equal(projectListScrollTop({ listSearch: '' }, 101, 1, params), undefined);
+});

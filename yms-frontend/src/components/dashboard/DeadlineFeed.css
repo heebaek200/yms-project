@@ -1,19 +1,13 @@
 /* 마감 목록을 Calendar와 구분되는 독립적인 보조 패널로 표시합니다. */
 .deadline-feed {
     min-width: 0;
-    padding: 18px;
-
-    background: var(--color-background);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    box-shadow: 0 2px 8px rgb(0 0 0 / 0.05);
 }
 
 .deadline-feed__header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--card-gap);
 
     margin-bottom: 14px;
 }
@@ -22,7 +16,6 @@
     margin: 0;
 
     color: var(--color-text);
-    font-size: 16px;
     font-weight: 700;
 }
 
@@ -36,16 +29,17 @@
     padding: 0 7px;
 
     color: #fff;
-    font-size: 12px;
+    font-size: var(--font-size-note);
     font-weight: 700;
 
     background: var(--color-primary);
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
 }
 
 /* 항목 사이의 간격은 목록 자체에서 관리해 빈 상태와 레이아웃을 분리합니다. */
 .deadline-feed__list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 10px;
 
     margin: 0;
@@ -60,6 +54,7 @@
 
 .deadline-feed__button {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
 
     width: 100%;
@@ -70,7 +65,7 @@
 
     background: var(--color-surface);
     border: 1px solid transparent;
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 .deadline-feed__button:hover {
@@ -93,12 +88,10 @@
 
 .deadline-feed__project-title {
     min-width: 0;
-    overflow: hidden;
+    overflow-wrap: anywhere;
 
-    font-size: 14px;
+    font-size: var(--font-size-base);
     line-height: 1.4;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .deadline-feed__status {
@@ -106,11 +99,11 @@
 
     padding: 3px 7px;
 
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-weight: 700;
     line-height: 1.3;
 
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
 }
 
 /* 상태 의미를 색상만으로 전달하지 않고 컴포넌트의 한글 문구와 함께 사용합니다. */
@@ -146,7 +139,7 @@
     gap: 5px;
 
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .deadline-feed__empty {
@@ -186,7 +179,7 @@
     padding: 14px;
 
     background: var(--color-surface);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 /* 실제 콘텐츠와 유사한 행 구조를 유지하여 로딩 완료 시 화면 이동을 줄입니다. */
@@ -195,7 +188,7 @@
     height: 12px;
 
     background: var(--color-surface-active);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 
     animation: deadline-feed-pulse 1.2s ease-in-out infinite;
 }
@@ -217,17 +210,6 @@
 
     50% {
         opacity: 1;
-    }
-}
-
-/* 작은 화면에서는 긴 프로젝트 제목을 생략하지 않고 여러 줄로 제공합니다. */
-@media (max-width: 520px) {
-    .deadline-feed {
-        padding: 16px;
-    }
-
-    .deadline-feed__project-title {
-        white-space: normal;
     }
 }
 

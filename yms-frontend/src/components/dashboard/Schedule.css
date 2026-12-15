@@ -3,7 +3,7 @@
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(280px, 1fr);
     align-items: start;
-    gap: 24px;
+    gap: var(--card-gap);
 }
 
 .dashboard-schedule-calendar {
@@ -14,7 +14,7 @@
 .dashboard-schedule-sidebar {
     display: grid;
     align-content: start;
-    gap: 24px;
+    gap: var(--card-gap);
 
     min-width: 0;
 }

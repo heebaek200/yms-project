@@ -2,17 +2,19 @@
 .project-chat-layout {
     display: grid;
     grid-template-columns: minmax(0, 1fr);
-    gap: 22px;
+    gap: var(--card-gap);
     align-items: start;
 }
 
 .project-chat-layout--open {
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
+    grid-template-columns: minmax(0, 1fr) clamp(300px, 32%, 360px);
 }
 
 .project-chat-layout__body {
+    /* 탭 내용은 채팅을 제외한 실제 사용 폭에 맞춰 재배치합니다. */
+    container: project-content / inline-size;
     display: grid;
-    gap: 22px;
+    gap: var(--card-gap);
     min-width: 0;
 }
 
@@ -26,14 +28,10 @@
 /* 상태와 입력 영역을 고정하고 대화 기록에 독립 스크롤을 둡니다. */
 .chat-conversation {
     position: sticky;
-    top: 12px;
+    top: calc(var(--app-header-height) + var(--card-gap));
     display: grid;
-    gap: 12px;
+    gap: var(--card-gap);
     min-width: 0;
-    padding: 16px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: var(--color-background, #fff);
 }
 
 .chat-conversation__header,
@@ -44,14 +42,17 @@
     gap: 10px;
 }
 
+.chat-conversation__header .project-button {
+    flex-shrink: 0;
+}
+
 .chat-conversation__header h2 {
     margin: 0;
-    font-size: 1rem;
 }
 
 .chat-conversation__link {
     justify-self: start;
-    font-size: .84rem;
+    font-size: var(--font-size-note);
     text-decoration: underline;
 }
 
@@ -66,21 +67,26 @@
 
 .chat-conversation__older { margin: 4px 0 10px; }
 .chat-conversation__messages ol { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.chat-message { max-width: 88%; min-width: 0; padding: 9px 11px; border-radius: 10px; background: #f0f1f4; color: #22242d; }
+.chat-message { max-width: 88%; min-width: 0; padding: 9px 11px; border-radius: var(--radius-ui); background: #f0f1f4; color: #22242d; }
 .chat-message--mine { margin-left: auto; background: #fcecef; }
 .chat-conversation__messages > .chat-message { margin-top: 8px; }
-.chat-message__meta { display: flex; flex-wrap: wrap; gap: 4px 7px; font-size: .75rem; }
+.chat-message__meta { display: flex; flex-wrap: wrap; gap: 4px 7px; font-size: var(--font-size-note); }
 .chat-message time { color: #626570; }
-.chat-message p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .88rem; }
-.chat-conversation__status, .chat-conversation__error { margin: 0; line-height: 1.5; font-size: .83rem; }
+.chat-message p { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-size-base); }
+.chat-conversation__status, .chat-conversation__error { margin: 0; line-height: 1.5; font-size: var(--font-size-note); }
 .chat-conversation__error { color: #a12735; }
 .chat-conversation__error button { margin-left: 6px; }
 .chat-conversation__composer textarea { flex: 1; min-width: 0; resize: vertical; }
 .chat-conversation__shortcut { color: var(--color-text-muted); }
-.chat-conversation__badge { margin-left: 6px; color: var(--color-primary); font-weight: 800; }
+.chat-conversation__badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px;
+    padding: 2px 5px; margin-left: 6px; border-radius: var(--radius-ui);
+    color: white; background: var(--color-primary); font-size: var(--font-size-note); font-weight: 800; }
 
-@media (max-width: 950px) {
+@media (max-width: 768px) {
     .project-chat-layout--open { grid-template-columns: minmax(0, 1fr); }
     .project-chat-layout--open .project-chat-layout__body { display: none; }
     .chat-conversation { position: static; }
+    .project-area-page:has(.project-chat-layout--open) > :is(.project-detail-shell__back, .project-area-tabs, .project-detail-shell__header, .project-detail-tabs) {
+        display: none;
+    }
 }

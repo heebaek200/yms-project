@@ -1,0 +1,75 @@
+/* 줄바꿈은 필드 열에서만 허용해 초기화 버튼이 단독으로 다음 줄에 남지 않게 합니다. */
+.filter-card.paper-card {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: var(--field-gap);
+    padding: var(--filter-padding);
+    min-width: 0;
+}
+
+.filter-card__fields {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: var(--field-gap);
+    min-width: 0;
+}
+
+.filter-card__fields > * {
+    flex: 1 1 145px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    min-width: 0;
+    margin: 0;
+    font-size: var(--font-size-label);
+    font-weight: 600;
+    color: var(--color-text-muted);
+}
+
+.filter-card__fields > :has(input[type="search"]) {
+    flex-basis: 200px;
+}
+
+.filter-card__fields > :has(input[type="checkbox"]) {
+    flex: 0 0 auto;
+    cursor: pointer;
+    grid-template-rows: auto var(--control-height);
+}
+
+.filter-card__fields input[type="checkbox"] {
+    align-self: center;
+    width: 18px;
+    height: 18px;
+    margin: 0;
+}
+
+.filter-card__fields :is(input:not([type="checkbox"]), select) {
+    min-width: 0;
+    width: 100%;
+    height: var(--control-height);
+    padding: 0 8px;
+    font-size: var(--font-size-input);
+    font-weight: 400;
+    color: var(--color-text);
+    background-color: var(--color-background);
+    border: 1px solid var(--color-input-border);
+}
+
+@media (max-width: 768px) {
+    .filter-card.paper-card {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .filter-card__fields {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 382px) {
+    .filter-card__fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

@@ -5,19 +5,17 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 38px;
+    min-height: var(--control-height);
     padding: 8px 13px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 0.65);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
     color: var(--color-text);
-    font: inherit;
     font-weight: 750;
     line-height: 1.2;
     text-align: center;
     text-decoration: none;
     cursor: pointer;
-    backdrop-filter: blur(10px);
     transition:
         background-color 0.18s ease,
         border-color 0.18s ease,
@@ -62,9 +60,9 @@
 
 .project-button--small,
 .project-group-button--small {
-    min-height: 32px;
+    min-height: var(--control-height);
     padding: 5px 9px;
-    font-size: 12px;
+    font-size: var(--font-size-base);
     white-space: nowrap;
 }
 
@@ -96,21 +94,7 @@
     justify-content: flex-end;
 }
 
-/* 두 목록의 검색 카드는 같은 글래스 표면과 여백을 사용합니다. */
-.project-filters,
-.project-group-filters {
-    display: grid;
-    gap: 10px;
-    padding: 16px;
-    border: 1px solid var(--color-border);
-    border-radius: 14px;
-    background: rgb(255 255 255 / 0.5);
-    backdrop-filter: blur(10px);
-}
-
-/* 필터와 모달 필드는 라벨만 강조하고 입력값과 placeholder는 보통 굵기로 유지합니다. */
-.project-filters label,
-.project-group-filters label,
+/* 모달 필드는 라벨만 강조하고 입력값과 placeholder는 보통 굵기로 유지합니다. */
 .project-form label,
 .project-group-field {
     display: grid;
@@ -119,19 +103,13 @@
     font-weight: 400;
 }
 
-.project-filters label > span,
-.project-group-filters label > span,
 .project-form label > span,
 .project-group-field > span {
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-label);
     font-weight: 750;
 }
 
-.project-filters input,
-.project-filters select,
-.project-group-filters input,
-.project-group-filters select,
 .project-form input,
 .project-form select,
 .project-form textarea,
@@ -141,24 +119,15 @@
 .project-youtube-link input {
     box-sizing: border-box;
     width: 100%;
-    min-height: 42px;
+    min-height: var(--control-height);
     padding: 9px 11px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 0.72);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
     color: var(--color-text);
-    font: inherit;
     font-weight: 400;
 }
 
-/* Windows Chromium의 빈 날짜 편집 영역이 값이 있을 때보다 커지는 네이티브 차이를 고정합니다. */
-.project-area-page input[type="date"],
-.project-area-page input[type="datetime-local"] {
-    height: 42px;
-}
-
-.project-filters input::placeholder,
-.project-group-filters input::placeholder,
 .project-form input::placeholder,
 .project-form textarea::placeholder,
 .project-group-field input::placeholder,
@@ -176,8 +145,8 @@
 
 .project-form small,
 .project-group-field small {
-    color: var(--color-primary);
-    font-size: 12px;
+    color: var(--color-accent-text);
+    font-size: var(--font-size-note);
     font-weight: 500;
 }
 
@@ -185,15 +154,9 @@
 .project-group-field em,
 .project-group-field small.project-group-field__hint {
     color: var(--color-text-muted);
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-style: normal;
     font-weight: 500;
-}
-
-.project-filter-actions {
-    display: flex;
-    grid-column: 1 / -1;
-    justify-content: flex-end;
 }
 
 /* 고정된 업무 선택지는 펼쳐진 라디오 카드로 노출해 현재 값과 가능한 값을 함께 보여줍니다. */
@@ -206,7 +169,7 @@
 .project-revenue-settings > legend {
     padding: 0 5px;
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-label);
     font-weight: 750;
 }
 
@@ -219,11 +182,11 @@
 .project-form .project-choice-option {
     display: flex;
     align-items: center;
-    min-height: 42px;
+    min-height: var(--control-height);
     padding: 9px 11px;
     border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    background: rgb(255 255 255 / 0.55);
+    border-radius: var(--radius-ui);
+    background: var(--color-background);
     cursor: pointer;
     transition:
         background-color 0.18s ease,
@@ -238,7 +201,7 @@
 .project-form .project-choice-option:has(input:checked) {
     border-color: var(--color-primary);
     background: var(--color-surface-active);
-    color: var(--color-primary);
+    color: var(--color-accent-text);
 }
 
 .project-form .project-choice-option--danger:has(input:checked) {
@@ -264,7 +227,7 @@
 
 .project-form .project-choice-option > span {
     color: inherit;
-    font-size: 14px;
+    font-size: var(--font-size-base);
     font-weight: 650;
 }
 
@@ -286,8 +249,8 @@
     align-items: center;
     flex-shrink: 0;
     padding: 5px 9px;
-    border-radius: 999px;
-    font-size: 12px;
+    border-radius: var(--radius-ui);
+    font-size: var(--font-size-note);
     font-weight: 800;
     line-height: 1.2;
     white-space: nowrap;

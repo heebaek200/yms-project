@@ -13,6 +13,7 @@ type WorkspaceDepartureBlockerProps = {
     switchesWorkspace: boolean;
     errorMessage?: string;
     isNavigating?: boolean;
+    focusFallback?: () => HTMLElement | null;
     onOpenProject: (
         project: WorkspaceOwnedProjectImpact,
         destination: ProjectDestination
@@ -36,6 +37,7 @@ function WorkspaceDepartureBlocker({
     switchesWorkspace,
     errorMessage = '',
     isNavigating = false,
+    focusFallback,
     onOpenProject,
     onClose
 }: WorkspaceDepartureBlockerProps) {
@@ -45,6 +47,8 @@ function WorkspaceDepartureBlocker({
             title="먼저 정리할 항목이 있습니다"
             description={`${targetName} 님은 현재 ${workspaceName} 제작팀을 나갈 수 없습니다.`}
             onRequestClose={onClose}
+            closeDisabled={isNavigating}
+            focusFallback={focusFallback}
         >
             <div className="workspace-departure-modal__body">
                 {errorMessage && (

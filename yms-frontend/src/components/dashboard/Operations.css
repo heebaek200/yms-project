@@ -2,12 +2,6 @@
 .dashboard-operations {
     grid-column: 1 / -1;
     min-width: 0;
-    padding: 22px;
-
-    background: var(--color-background);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
-    box-shadow: 0 2px 8px rgb(0 0 0 / 0.05);
 }
 
 .dashboard-operations__header {
@@ -22,7 +16,6 @@
 
 .dashboard-operations__header h2 {
     color: var(--color-text);
-    font-size: 20px;
 }
 
 .dashboard-operations__header p {
@@ -37,24 +30,18 @@
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     align-items: start;
-    gap: 16px;
+    gap: var(--card-gap);
 }
 
 /* 각 지표는 데이터 길이에 관계없이 독립된 의미 영역과 경계를 유지합니다. */
 .dashboard-operations-panel {
     min-width: 0;
-    padding: 18px;
-
-    background: var(--color-surface);
-    border: 1px solid var(--color-border);
-    border-radius: var(--radius-md);
 }
 
 .dashboard-operations-panel h3 {
     margin-bottom: 16px;
 
     color: var(--color-text);
-    font-size: 16px;
 }
 
 .dashboard-operations-state,
@@ -63,7 +50,7 @@
     padding: 24px 12px;
 
     color: var(--color-text-muted);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     text-align: center;
 }
 
@@ -90,7 +77,7 @@
     cursor: pointer;
     background: var(--color-primary-hover);
     border: 1px solid var(--color-primary-hover);
-    border-radius: var(--radius-sm);
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-operations__retry:hover {
@@ -108,7 +95,7 @@
 .dashboard-operations-bars,
 .dashboard-project-progress-list {
     display: grid;
-    gap: 14px;
+    gap: var(--card-gap);
 
     margin: 0;
     padding: 0;
@@ -121,13 +108,13 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 12px;
+    gap: var(--card-gap);
 
     min-width: 0;
     margin-bottom: 6px;
 
     color: var(--color-text-muted);
-    font-size: 12px;
+    font-size: var(--font-size-label);
 }
 
 .dashboard-operations-bar__label > span:first-child {
@@ -148,7 +135,7 @@
     overflow: hidden;
 
     background: var(--color-surface-active);
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-operations-bar__track > span {
@@ -156,7 +143,7 @@
     height: 100%;
 
     background: var(--color-primary);
-    border-radius: inherit;
+    border-radius: var(--radius-ui);
 }
 
 /* Project 이름과 상태는 좁은 화면에서도 내용 길이에 맞춰 안전하게 줄바꿈됩니다. */
@@ -188,7 +175,7 @@
     overflow-wrap: anywhere;
 
     color: var(--color-text);
-    font-size: 14px;
+    font-size: var(--font-size-base);
     line-height: 1.4;
 }
 
@@ -197,11 +184,11 @@
     padding: 3px 7px;
 
     color: var(--color-text);
-    font-size: 11px;
+    font-size: var(--font-size-note);
     font-weight: 600;
 
     background: var(--color-surface-active);
-    border-radius: 999px;
+    border-radius: var(--radius-ui);
 }
 
 .dashboard-project-progress__summary {
@@ -215,7 +202,7 @@
     table-layout: fixed;
 
     color: var(--color-text);
-    font-size: 12px;
+    font-size: var(--font-size-note);
 }
 
 .dashboard-worker-load-table th,
@@ -268,10 +255,6 @@
 }
 
 @media (max-width: 768px) {
-    .dashboard-operations,
-    .dashboard-operations-panel {
-        padding: 16px;
-    }
 
     .dashboard-operations-bar__label,
     .dashboard-project-progress__summary {
@@ -280,10 +263,6 @@
 }
 
 @media (max-width: 420px) {
-    .dashboard-operations,
-    .dashboard-operations-panel {
-        padding: 14px;
-    }
 
     .dashboard-project-progress__identity {
         align-items: flex-start;
