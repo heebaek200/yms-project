@@ -30,8 +30,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { createProjectFormGuard } from '../navigation/projectFormGuard';
-import { projectListDestination, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
-import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { projectListDestination, projectListGroupCorrection, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
+import { navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, PrimaryProjectChangeReasonType, ProjectAccessRole, ProjectDetailResponse, ProjectListItemResponse, ProjectRevenueOption, ProjectVideoType, VideoContentProjectCandidate, VideoContentResponse, YouTubePublicationResponse, YouTubeRemovalReason } from '../types/project';
 import type { ProjectStatus } from '../types/projectGroup';
 import type { WorkspaceChannelListItem } from '../types/workspaceSettings';
@@ -158,6 +158,7 @@ function ProjectsPage() {
     const currentChannels = channelList?.workspaceId === currentWorkspace?.workspaceId ? channelList : undefined;
     const channels = useMemo(() => currentChannels?.items ?? [], [currentChannels]);
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
+    const groupCorrection = currentWorkspace && projectId === null ? projectListGroupCorrection(params, groups) : null;
     const viewContextKey = `${context.userId}:${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}:${location.key}`;
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
     const savingForm = modalOpen && submitting;
@@ -218,7 +219,7 @@ function ProjectsPage() {
 
     /** query string을 AND 조건으로 전달해 프로젝트 목록을 조회합니다. */
     const loadList = useCallback(async () => {
-        if (!currentWorkspace || projectId !== null) return;
+        if (!currentWorkspace || projectId !== null || groupCorrection !== null) return;
         const requestId = ++latestReadRequestIdRef.current;
         setDetail(null);
         setLoading(true); setError(null);
@@ -237,7 +238,7 @@ function ProjectsPage() {
             setProjectList({ items, totalPages, scrollTop });
         } else setError({ message: response.message, retryable: isRetryableReadError(response.errorCode) });
         setLoading(false);
-    }, [context, currentWorkspace, location.state, params, projectId, setParams, viewContextKey]);
+    }, [context, currentWorkspace, groupCorrection, location.state, params, projectId, setParams, viewContextKey]);
 
     // 로딩 중에는 문서 높이가 짧으므로 요청한 목록 카드가 렌더링된 직후 한 번만 복원합니다.
     useLayoutEffect(() => {
@@ -269,6 +270,11 @@ function ProjectsPage() {
         setInitialForm(current => current.channelId ? current : { ...current, channelId });
     }, [channels, editingProject, modalOpen]);
     useEffect(() => { allowNavigation.current = false; }, [location.pathname]);
+    useEffect(() => {
+        // 생성 폼을 떠나지 않는 필터 정리입니다. 저장 중에 URL을 교체하면 원래 요청의 결과가 무시됩니다.
+        if (groupCorrection === null || savingForm || allowNavigation.current) return;
+        navigateAfterConfirmation(() => setParams(groupCorrection, { replace: true, state: location.state }));
+    }, [groupCorrection, location.state, savingForm, setParams]);
     useLayoutEffect(() => {
         if (!formGuard) return;
         const unregister = registerUnsavedChangesGuard(formGuard.confirmDeparture);

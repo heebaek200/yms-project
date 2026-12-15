@@ -11,7 +11,9 @@ import { normalizeAccountEmail } from '../auth/mockAccounts';
 import {
     countOwnedProjects,
     deactivateProjectMemberships,
-    readWorkspaceDepartureProjectImpact
+    readWorkspaceDepartureProjectImpact,
+    syncDepartureOwnerTransfers,
+    type MockOwnerTransfer
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
 import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
@@ -200,9 +202,12 @@ export function readWorkspaceMembers(workspaceId: number): WorkspaceMember[] {
 }
 
 /** 다른 탭에서 확인된 제작팀 접근 상실을 반영하고 재가입으로 기존 프로젝트 권한이 복구되지 않게 합니다. */
-export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number) {
+export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number, ownerTransfers?: MockOwnerTransfer[]) {
     const member = getMemberStore(workspaceId).find(item => item.userId === userId && item.status === 'ACTIVE');
     if (!member) return;
+    if (Array.isArray(ownerTransfers) && ownerTransfers.length > 0) {
+        syncDepartureOwnerTransfers(workspaceId, member.workspaceMemberId, readWorkspaceMembers(workspaceId), ownerTransfers);
+    }
     member.status = 'REMOVED';
     member.leftAt = new Date().toISOString();
     deactivateProjectMemberships(workspaceId, member.workspaceMemberId);

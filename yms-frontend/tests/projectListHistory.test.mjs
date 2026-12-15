@@ -14,10 +14,35 @@ const {
 } = await vite.ssrLoadModule('/src/navigation/unsavedChangesGuard.ts');
 const {
     projectListDestination,
+    projectListGroupCorrection,
     projectListScrollTop,
     readProjectListState,
     rememberProjectListPosition
 } = await vite.ssrLoadModule('/src/navigation/projectListHistory.ts');
+
+test('관리 권한을 잃으면 더 이상 선택할 수 없는 그룹과 페이지를 제거하고 참여 중인 그룹은 유지한다', async () => {
+    const { getProjectGroupOptions, getWorkspaceProjects } = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+    const { updateWorkspaceMemberRole } = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
+    const owner = { userId: 24601, userName: '테스트 사용자', workspaceRole: 'OWNER' };
+    const params = new URLSearchParams('projectGroupId=2&page=2');
+    assert.equal(projectListGroupCorrection(params, getProjectGroupOptions(1, owner)), null);
+    assert.equal((await updateWorkspaceMemberRole(1, 101, 'MEMBER', 24602, 'OWNER')).success, true);
+    const member = { ...owner, workspaceRole: 'MEMBER' };
+    const groups = getProjectGroupOptions(1, member);
+    const corrected = projectListGroupCorrection(params, groups);
+    assert.equal(corrected, '');
+    assert.equal((await getWorkspaceProjects(1, Object.fromEntries(new URLSearchParams(corrected)), member)).data.totalCount, 3);
+    assert.equal(projectListGroupCorrection(new URLSearchParams('projectGroupId=1&page=2'), groups), null);
+    assert.equal(projectListGroupCorrection(new URLSearchParams('page=2'), groups), null);
+});
+
+test('그룹 필터 정리는 다른 조건과 생성 폼을 유지하고 원래 이력의 검색 조건을 변경하지 않는다', () => {
+    const retained = 'view=archived&status=UPLOADED&channelId=1&participation=MINE&keyword=video&create=true';
+    const search = `${retained}&projectGroupId=2&page=3`;
+    const params = new URLSearchParams(search);
+    assert.equal(projectListGroupCorrection(params, []), retained);
+    assert.equal(params.toString(), search);
+});
 
 test('생성 저장 중 뒤로가기와 제작팀 전환을 막고 저장된 상세에서 원래 필터 목록으로 복귀한다', async t => {
     const list = '/projects?view=active&channelId=1';

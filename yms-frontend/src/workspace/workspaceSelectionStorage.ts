@@ -1,3 +1,5 @@
+import { readDepartureOwnerTransfers, type MockOwnerTransfer } from '../api/projects/projectStore';
+
 export const WORKSPACE_INVALIDATION_EVENT_KEY =
     'yms-workspace-invalidation';
 
@@ -5,6 +7,7 @@ export type WorkspaceInvalidationEvent = {
     userId: number;
     workspaceId: number;
     eventId: string;
+    ownerTransfers?: MockOwnerTransfer[];
 };
 
 /**
@@ -117,6 +120,7 @@ export function broadcastWorkspaceInvalidation(
     const event: WorkspaceInvalidationEvent = {
         userId,
         workspaceId,
+        ownerTransfers: readDepartureOwnerTransfers(workspaceId, userId),
         eventId: `${Date.now()}-${Math.random()}`
     };
 

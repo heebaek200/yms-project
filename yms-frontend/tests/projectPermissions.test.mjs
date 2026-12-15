@@ -208,6 +208,87 @@ test('a stale owner ID cannot restore ownership through membership reactivation 
     assert.equal(data(await members.getProjectMembers(1, projectId, former)).canManage, true);
 });
 
+test('다른 탭에서 소유권 이전 후 탈퇴하면 재가입해도 이전 소유권 없이 재참여와 재탈퇴가 가능하다', async t => {
+    // 탭별로 독립된 Mock 저장소에서 실제 탈퇴 이벤트만 전달합니다.
+    const openTab = async () => {
+        const server = await createServer({
+            configFile: false, optimizeDeps: { noDiscovery: true },
+            server: { middlewareMode: true, ws: false }, appType: 'custom'
+        });
+        t.after(() => server.close());
+        return {
+            members: await server.ssrLoadModule('/src/api/projects/projectMembers.ts'),
+            projects: await server.ssrLoadModule('/src/api/projects/projects.ts'),
+            workspaces: await server.ssrLoadModule('/src/api/workspaces/members.ts'),
+            storage: await server.ssrLoadModule('/src/workspace/workspaceSelectionStorage.ts')
+        };
+    };
+    const source = await openTab();
+    const target = await openTab();
+    let payload;
+    for (const key of ['sessionStorage', 'localStorage']) {
+        const previous = Object.getOwnPropertyDescriptor(globalThis, key);
+        const value = {
+            getItem: () => null,
+            setItem: (name, raw) => { if (name === source.storage.WORKSPACE_INVALIDATION_EVENT_KEY) payload = raw; },
+            removeItem: () => {}
+        };
+        Object.defineProperty(globalThis, key, { configurable: true, value });
+        t.after(() => {
+            if (previous) Object.defineProperty(globalThis, key, previous);
+            else Reflect.deleteProperty(globalThis, key);
+        });
+    }
+
+    // 11은 중간 소유자가 다시 참여 종료되고, 15는 권한 변경과 소유권 이전의 처리자가 다릅니다.
+    const intermediateId = projectStore.getProjectMemberId(11, 103);
+    data(await source.members.addProjectMembers(1, 11, { workspaceMemberIds: [103], permissionLevel: 'EDIT' }, owner));
+    data(await source.members.transferProjectOwnership(1, 11, intermediateId, owner));
+    data(await source.members.transferProjectOwnership(1, 11, projectStore.getProjectMemberId(11, 104), admin));
+    data(await source.members.removeProjectMember(1, 11, intermediateId, owner));
+    const newOwnerId = projectStore.getProjectMemberId(15, 104);
+    data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'VIEW' }, admin));
+    data(await source.members.updateProjectMemberPermission(1, 15, newOwnerId, 'EDIT', admin));
+    data(await source.members.transferProjectOwnership(1, 15, newOwnerId, owner));
+    const originalHistory = data(await source.members.getProjectMemberHistories(1, 15, newOwnerId, member));
+    data(await source.workspaces.leaveWorkspace(1, owner.userId));
+    source.storage.broadcastWorkspaceInvalidation(owner.userId, 1);
+    const event = target.storage.parseWorkspaceInvalidationEvent(payload);
+    for (let i = 0; i < 2; i++) {
+        target.workspaces.invalidateMockWorkspaceMembership(event.workspaceId, event.userId, event.ownerTransfers);
+    }
+    const rejoined = data(target.workspaces.activateMockWorkspaceMember(1, {
+        userId: owner.userId, name: owner.userName, email: 'test@test.com', roles: ['EDITOR'], profileSetupRequired: false
+    }));
+    assert.equal(rejoined.ownedProjectCount, 0);
+    const impact = data(await target.workspaces.getWorkspaceMemberDepartureImpact(1, 101, owner.userId));
+    assert.deepEqual(impact.ownedProjects, []);
+    assert.equal(impact.activeProjectParticipationCount, 0);
+    assert.equal(target.workspaces.readWorkspaceMembers(1).find(item => item.workspaceMemberId === 104).ownedProjectCount, 3);
+    for (const id of [11, 15]) {
+        denied(await target.projects.getWorkspaceProject(1, id, owner));
+        const list = data(await target.members.getProjectMembers(1, id, member));
+        assert.equal(list.canManage, true);
+        assert.deepEqual(list.activeMembers.filter(item => item.isOwner).map(item => [item.workspaceMemberId, item.permission]), [[104, 'EDIT']]);
+        const former = list.inactiveMembers.find(item => item.workspaceMemberId === 101);
+        assert.equal(former.isOwner, false);
+        const history = data(await target.members.getProjectMemberHistories(1, id, former.projectMemberId, member));
+        for (const type of ['LEFT', 'OWNER_RELEASED']) assert.equal(history.filter(item => item.eventType === type).length, 1);
+    }
+    const intermediate = data(await target.members.getProjectMembers(1, 11, member));
+    assert.ok(intermediate.inactiveMembers.some(item => item.projectMemberId === intermediateId));
+    const receivedHistory = data(await target.members.getProjectMemberHistories(1, 15, newOwnerId, member));
+    const entries = history => history.map(({ eventType, fromPermission, toPermission, changedByName, changedAt }) =>
+        ({ eventType, fromPermission, toPermission, changedByName, changedAt }));
+    assert.deepEqual(entries(receivedHistory), entries(originalHistory));
+    const candidates = data(await target.members.getProjectMemberCandidates(1, 15, admin));
+    assert.ok(candidates.some(item => item.workspaceMemberId === 101 && item.rejoining));
+    data(await target.members.addProjectMembers(1, 15, { workspaceMemberIds: [101], permissionLevel: 'VIEW' }, admin));
+    assert.equal(data(await target.members.getProjectMembers(1, 15, owner)).canManage, false);
+    data(await target.workspaces.leaveWorkspace(1, owner.userId));
+    denied(await target.projects.getWorkspaceProject(1, 15, owner));
+});
+
 async function assignAndChangeAmount(projectId, actor, assigneeProjectMemberId, amount) {
     const input = { taskTypeId: 1, assigneeProjectMemberId, workerAmount: '100.00' };
     const created = data(await tasks.createProjectTask(1, projectId, input, member)).task;

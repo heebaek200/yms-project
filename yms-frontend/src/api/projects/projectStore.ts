@@ -4,6 +4,7 @@ import type {
     ProjectMemberAuditEvent,
     ProjectMemberPermission
 } from '../../types/project';
+import type { WorkspaceMember } from '../../types/workspaceSettings';
 
 let nextProjectId = 33;
 export type DeletedProjectFinance = Pick<
@@ -255,6 +256,121 @@ export function readProjectOwnerHistories(projectId: number, projectMemberId: nu
             || history.toProjectMemberId === projectMemberId
         ))
         .map(history => ({ ...history }));
+}
+
+export type MockOwnerTransfer = {
+    projectId: number;
+    ownerUserId: number;
+    joinedAt: string;
+    transfers: Pick<StoredProjectOwnerHistory, 'fromProjectMemberId' | 'toProjectMemberId' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
+    participation: Pick<StoredProjectMemberHistory, 'eventType' | 'fromPermission' | 'toPermission' | 'changedByWorkspaceMemberId' | 'changedAt'>[];
+};
+
+/** 이탈자가 소유했던 프로젝트의 이전 순서와 최종 소유자의 현재 참여 기간만 전파합니다. */
+export function readDepartureOwnerTransfers(workspaceId: number, userId: number): MockOwnerTransfer[] {
+    const changes: MockOwnerTransfer[] = [];
+    for (const project of projects) {
+        if (project.workspaceId !== workspaceId) continue;
+        const former = project.members.find(member => member.userId === userId);
+        const owner = project.members.find(member => member.workspaceMemberId === project.ownerWorkspaceMemberId);
+        if (!former || former.isOwner || !owner?.active || !owner.isOwner || owner.permission !== 'EDIT') continue;
+
+        const formerId = getProjectMemberId(project.projectId, former.workspaceMemberId);
+        const history = projectOwnerHistories.filter(item => item.projectId === project.projectId);
+        const start = history.findLastIndex(item => item.fromProjectMemberId === formerId);
+        const meta = readProjectMemberMeta(project.projectId, owner.workspaceMemberId);
+        if (start < 0 || !meta) continue;
+
+        // 탭별 일련번호와 프로필을 제외하고 실제 처리자·시각·권한 변경만 전달합니다.
+        const transfers = history.slice(start).map(({ fromProjectMemberId, toProjectMemberId, changedByWorkspaceMemberId, changedAt }) =>
+            ({ fromProjectMemberId, toProjectMemberId, changedByWorkspaceMemberId, changedAt }));
+        const participation = readProjectMemberHistories(meta.projectMemberId)
+            .filter(item => item.changeSource === 'PROJECT_MEMBER_MANAGEMENT' && item.toActive
+                && Date.parse(item.changedAt) >= Date.parse(meta.joinedAt))
+            .map(({ eventType, fromPermission, toPermission, changedByWorkspaceMemberId, changedAt }) =>
+                ({ eventType, fromPermission, toPermission, changedByWorkspaceMemberId, changedAt }));
+        changes.push({ projectId: project.projectId, ownerUserId: owner.userId, joinedAt: meta.joinedAt, transfers, participation });
+    }
+    return changes;
+}
+
+/** 소유권 이전과 별도로 처리된 참여·권한 변경을 원래 처리자와 시각으로 한 번만 기록합니다. */
+function syncOwnerParticipation(change: MockOwnerTransfer, owner: WorkspaceMember, members: WorkspaceMember[]): boolean {
+    const projectMemberId = getProjectMemberId(change.projectId, owner.workspaceMemberId);
+    const meta = projectMemberMeta.get(projectMemberId);
+    const existing = readProjectMemberHistories(projectMemberId);
+    const pending: Omit<StoredProjectMemberHistory, 'historyId'>[] = [];
+    for (const item of change.participation) {
+        const actor = members.find(member => member.workspaceMemberId === item?.changedByWorkspaceMemberId);
+        if (!actor || !['JOINED', 'REJOINED', 'PERMISSION_CHANGED'].includes(item.eventType)
+            || (item.fromPermission !== null && !['EDIT', 'VIEW'].includes(item.fromPermission))
+            || (item.toPermission !== 'EDIT' && item.toPermission !== 'VIEW') || !isTransferTime(item.changedAt)) return false;
+        if (existing.some(entry => entry.changedAt === item.changedAt && entry.eventType === item.eventType)) continue;
+        pending.push({
+            projectMemberId, eventType: item.eventType, fromPermission: item.fromPermission, toPermission: item.toPermission,
+            fromActive: item.eventType === 'JOINED' ? null : item.eventType === 'PERMISSION_CHANGED',
+            toActive: true, changeSource: 'PROJECT_MEMBER_MANAGEMENT', changedByWorkspaceMemberId: actor.workspaceMemberId,
+            changedByName: actor.name, changedAt: item.changedAt
+        });
+    }
+    // 새 소유자의 참여 이력이 불완전하면 임의로 EDIT 권한을 부여하지 않습니다.
+    const latest = pending.at(-1) ?? existing.at(-1);
+    if (!latest?.toActive || latest.toPermission !== 'EDIT') return false;
+    saveProjectMemberMeta({
+        projectMemberId, projectId: change.projectId, workspaceMemberId: owner.workspaceMemberId,
+        joinedAt: change.joinedAt, leftAt: null, incompleteTaskCount: meta?.incompleteTaskCount ?? 0
+    });
+    pending.forEach(appendProjectMemberHistory);
+    return true;
+}
+
+/** 손상된 브라우저 이벤트의 시각을 감사 이력에 기록하지 않습니다. */
+function isTransferTime(value: unknown): value is string {
+    return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+/** 이탈자가 여전히 소유자로 남은 프로젝트만 갱신하고 중간 소유자에게 참여 권한을 부여하지 않습니다. */
+export function syncDepartureOwnerTransfers(
+    workspaceId: number, formerId: number, members: WorkspaceMember[], changes: MockOwnerTransfer[]
+) {
+    for (const change of changes) {
+        if (!Array.isArray(change?.transfers) || !Array.isArray(change.participation) || !isTransferTime(change.joinedAt)) continue;
+        const project = readProject(workspaceId, change.projectId);
+        if (!project || project.ownerWorkspaceMemberId !== formerId) continue;
+        const owner = members.find(member => member.userId === change.ownerUserId && member.status === 'ACTIVE');
+        if (!owner || owner.workspaceMemberId === formerId) continue;
+
+        const { projectId } = project;
+        const pending: Omit<StoredProjectOwnerHistory, 'historyId'>[] = [];
+        let previousId = getProjectMemberId(projectId, formerId);
+        // 처리 이후 관리자의 역할은 바뀔 수 있으므로 과거 이력은 ID와 이전 순서로 확인합니다.
+        for (const step of change.transfers) {
+            const actor = members.find(member => member.workspaceMemberId === step?.changedByWorkspaceMemberId);
+            if (!actor || !isTransferTime(step.changedAt) || step.fromProjectMemberId !== previousId
+                || previousId === step.toProjectMemberId
+                || !members.some(member => getProjectMemberId(projectId, member.workspaceMemberId) === step.toProjectMemberId)) break;
+            pending.push({
+                projectId, fromProjectMemberId: previousId, toProjectMemberId: step.toProjectMemberId,
+                changedByWorkspaceMemberId: actor.workspaceMemberId, changedByName: actor.name, changedAt: step.changedAt
+            });
+            previousId = step.toProjectMemberId;
+        }
+        const last = pending.at(-1);
+        if (!last || pending.length !== change.transfers.length
+            || last.toProjectMemberId !== getProjectMemberId(projectId, owner.workspaceMemberId)) continue;
+
+        if (!syncOwnerParticipation(change, owner, members)) continue;
+        pending.forEach(appendProjectOwnerHistory);
+        const { workspaceMemberId, userId, name } = owner;
+        replaceProject({
+            ...project, ownerWorkspaceMemberId: workspaceMemberId, ownerName: name, updatedAt: last.changedAt,
+            members: [
+                ...project.members.filter(member => member.workspaceMemberId !== workspaceMemberId)
+                    .map(member => ({ ...member, isOwner: false })),
+                { workspaceMemberId, userId, name, active: true, permission: 'EDIT', isOwner: true }
+            ]
+        });
+    }
 }
 
 /** 공유 결과물의 중첩 게시물·성과·상태 이력까지 복사합니다. */
