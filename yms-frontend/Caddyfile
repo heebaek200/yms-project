@@ -1,0 +1,24 @@
+{
+	# 프록시 오류의 원본 요청에는 OAuth 쿼리와 쿠키가 포함될 수 있다.
+	log default {
+		exclude http.log
+	}
+}
+
+{$YMS_HOST} {
+	@management path /actuator /actuator/*
+	handle @management {
+		respond 404
+	}
+
+	@backend path /api /api/* /ws
+	handle @backend {
+		reverse_proxy api:8080
+	}
+
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}
