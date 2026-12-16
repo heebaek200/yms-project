@@ -219,6 +219,7 @@ async function openWorkspaceTabs(t) {
         return {
             members: await server.ssrLoadModule('/src/api/projects/projectMembers.ts'),
             projects: await server.ssrLoadModule('/src/api/projects/projects.ts'),
+            groups: await server.ssrLoadModule('/src/api/projectGroups/projectGroups.ts'),
             tasks: await server.ssrLoadModule('/src/api/projects/projectTasks.ts'),
             youtube: await server.ssrLoadModule('/src/api/projects/youtube.ts'),
             analytics: await server.ssrLoadModule('/src/api/analytics/analytics.ts'),
@@ -566,9 +567,8 @@ async function openLateWorkspaceTab(t, prepare) {
     }
 }
 
-test('기존 탭의 역할 복구가 지연되면 새 탭의 초기 OWNER 권한을 사용하지 않고 목록을 기다린다', async t => {
-    const { source, target } = await openWorkspaceTabs(t);
-    membershipSignals(t, target, owner.userId);
+/** 열린 문서별 잠금만 유지해 복구 응답을 기다리는 브라우저 경로를 검증합니다. */
+function installTabLocks() {
     const held = new Set();
     window.navigator = { locks: {
         query: async () => ({ held: Array.from(held, name => ({ name })) }),
@@ -577,6 +577,12 @@ test('기존 탭의 역할 복구가 지연되면 새 탭의 초기 OWNER 권한
             try { return await run(); } finally { held.delete(name); }
         }
     } };
+}
+
+test('기존 탭의 역할 복구가 지연되면 새 탭의 초기 OWNER 권한을 사용하지 않고 목록을 기다린다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    membershipSignals(t, target, owner.userId);
+    installTabLocks();
     const replies = [];
     window.BroadcastChannel = class extends BroadcastChannel {
         postMessage(message) {
@@ -627,6 +633,80 @@ async function releaseOwnershipAndDepart(tab, status, deleteLast = false) {
     }
     return data(status === 'REMOVED' ? await tab.workspaces.removeWorkspaceMember(1, 101, coOwner.userId, 'OWNER')
         : await tab.workspaces.leaveWorkspace(1, owner.userId));
+}
+
+/** 이탈 중 새 탭을 연 뒤 실제 storage 전달보다 재가입 복구 요청이 먼저 도착하는 순서를 재현합니다. */
+async function rejoinInLateTab(t, prepare) {
+    const { source, target } = await openWorkspaceTabs(t);
+    membershipSignals(t, target, owner.userId);
+    installTabLocks();
+    window.BroadcastChannel = globalThis.BroadcastChannel;
+    const close = [source.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {})];
+    try {
+        await prepare(source);
+        close.push(target.workspaces.subscribeMockWorkspaceMembershipChanges(owner.userId, () => {}));
+        const teams = () => target.teams.getWorkspaces(owner.userId).then(response => data(response).find(team => team.workspaceId === 1));
+        assert.equal(await teams(), undefined);
+        assert.equal(data(target.workspaces.activateMockWorkspaceMember(1, returningOwner)).ownedProjectCount, 0);
+        assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId), null);
+        assert.equal((await teams()).myRole, 'MEMBER');
+        return { source, target };
+    } finally {
+        for (const unsubscribe of close) unsubscribe();
+    }
+}
+
+test('이탈 전 그룹을 해제한 관리자가 새 탭에서 재가입해도 이전 역할이나 그룹을 근거로 대표를 변경할 수 없다', async t => {
+    const { source, target } = await rejoinInLateTab(t, async tab => {
+        data(await tab.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 11, { confirmContentPerformanceMove: true }));
+        await releaseOwnershipAndDepart(tab, 'REMOVED');
+        data(await tab.groups.updateWorkspaceProjectGroup(1, coOwner.userId, 1, { name: '남은 프로젝트 그룹', status: 'ACTIVE' }));
+    });
+    for (const tab of [source, target]) {
+        denied(await tab.projects.getWorkspaceProject(1, 11, owner));
+        data(await tab.projects.setWorkspaceProjectArchived(1, 12, false, coOwner));
+        for (const id of [11, 12]) {
+            data(await tab.members.addProjectMembers(1, id, { workspaceMemberIds: [101], permissionLevel: 'EDIT' }, coOwner));
+        }
+        assert.equal(data(await tab.projects.getWorkspaceProject(1, 11, coOwner)).projectGroupId, null);
+        assert.equal(data(await tab.projects.getWorkspaceProject(1, 12, coOwner)).projectGroupName, '남은 프로젝트 그룹');
+        assert.deepEqual(tab.youtube.readPrimaryProjectCandidates(1, 11, 101, owner), []);
+        const change = await tab.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+            newPrimaryProjectId: 12, expectedVersion: 0, changeReasonType: 'MERGED'
+        }, owner);
+        assert.equal(change.errorCode, 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED');
+    }
+});
+
+for (const action of ['보관', '삭제']) {
+    test(`이탈 후 다른 관리자가 새 대표를 ${action}하면 재가입한 탭에서도 재참여와 작업 생성을 거부한다`, async t => {
+        const { source, target } = await rejoinInLateTab(t, async tab => {
+            data(await tab.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+            data(await tab.projects.deleteWorkspaceProject(1, 11, owner, {
+                primaryProjectReassignments: [{ videoContentId: 101, newPrimaryProjectId: 12 }]
+            }));
+            data(await tab.projects.deleteWorkspaceProject(1, 15, owner));
+            if (action === '보관') {
+                data(await tab.workspaces.leaveWorkspace(1, owner.userId));
+                data(await tab.projects.setWorkspaceProjectArchived(1, 12, true, coOwner));
+            } else {
+                data(await tab.workspaces.removeWorkspaceMember(1, 101, coOwner.userId, 'OWNER'));
+                data(await tab.projects.deleteWorkspaceProject(1, 12, coOwner));
+            }
+        });
+        for (const tab of [source, target]) {
+            const result = await tab.projects.getWorkspaceProject(1, 12, coOwner);
+            if (action === '보관') {
+                const project = data(result);
+                assert.ok(project.archivedAt);
+                assert.equal(project.videoContents[0].primaryProjectHistory.length, 2);
+            } else assert.equal(result.errorCode, 'PROJECT_NOT_FOUND');
+            denied(await tab.members.addProjectMembers(1, 12, { workspaceMemberIds: [101], permissionLevel: 'EDIT' }, coOwner));
+            denied(await tab.tasks.createProjectTask(1, 12, {
+                taskTypeId: 1, assigneeProjectMemberId: projectStore.getProjectMemberId(12, 104), workerAmount: '12345.00'
+            }, coOwner));
+        }
+    });
 }
 
 for (const status of ['REMOVED', 'LEFT']) {

@@ -16,7 +16,7 @@ export function isRestoringMembership(userId: number) {
 
 /** 제작팀 선택과 직접 링크 진입 전에 기존 탭들의 복구 결과를 확인합니다. */
 export async function waitForMembershipReplay(userId: number) {
-    await pending.get(userId)?.();
+    while (pending.has(userId)) await pending.get(userId)?.();
 }
 
 /** 첫 요청 시점에 존재한 탭만 기다리고, 응답하지 않는 탭이 계속 열려 있으면 목록 재시도를 안내합니다. */
@@ -26,9 +26,25 @@ export function trackMembershipReplay(userId: number, requestReplay: () => void)
     const ownName = PRESENCE_PREFIX + tabId;
     const readPeers = async () => new Set((await locks.query()).held
         ?.flatMap(({ name }) => name?.startsWith(PRESENCE_PREFIX) && name !== ownName ? [name] : []));
-    const initial = readPeers();
+    let round = startReplay(userId, readPeers, requestReplay);
     const release = holdMockTabLock(locks, ownName);
+    return {
+        tabId,
+        restart() {
+            round.close();
+            round = startReplay(userId, readPeers, requestReplay);
+        },
+        confirm(peerId: string) { round.confirm(peerId); },
+        close() {
+            round.close();
+            release();
+        }
+    };
+}
 
+/** 최초 진입과 재가입은 각각 해당 시점에 열려 있는 탭의 응답을 기다립니다. */
+function startReplay(userId: number, readPeers: () => Promise<Set<string>>, requestReplay: () => void) {
+    const initial = readPeers();
     const received = new Set<string>();
     let finish: () => void;
     const ready = new Promise<void>(resolve => { finish = resolve; });
@@ -59,7 +75,6 @@ export function trackMembershipReplay(userId: number, requestReplay: () => void)
     pending.set(userId, wait);
     void check();
     return {
-        tabId,
         confirm(peerId: string) {
             received.add(PRESENCE_PREFIX + peerId);
             void check();
@@ -67,7 +82,6 @@ export function trackMembershipReplay(userId: number, requestReplay: () => void)
         close() {
             if (pending.get(userId) === wait) pending.delete(userId);
             finish();
-            release();
         }
     };
 }

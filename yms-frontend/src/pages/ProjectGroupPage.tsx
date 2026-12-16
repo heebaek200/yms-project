@@ -28,6 +28,7 @@ import {
     getWorkspaceProjectGroup,
     getWorkspaceProjectGroups,
     removeProjectFromProjectGroup,
+    subscribeGroupProjectChanges,
     updateWorkspaceProjectGroup
 } from '../api/projectGroups/projectGroups';
 import FeedbackMessage, {
@@ -394,6 +395,12 @@ function ProjectGroupPage() {
             setLoadError('올바르지 않은 프로젝트 그룹 주소입니다.');
         }
     }, [loadDetail, loadGroups, projectGroupId]);
+
+    // 원본 금액을 직접 표시하지 않고 현재 권한과 필터로 다시 조회합니다.
+    useEffect(() => {
+        if (!currentWorkspace) return;
+        return subscribeGroupProjectChanges(currentWorkspace.workspaceId, projectGroupId, projectGroupId === null ? loadGroups : loadDetail);
+    }, [currentWorkspace, loadDetail, loadGroups, projectGroupId]);
 
     // 저장 성공 이동에 사용한 일회성 예외는 목적 Route가 반영되는 즉시 해제합니다.
     useEffect(() => {

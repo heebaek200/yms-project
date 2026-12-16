@@ -433,6 +433,16 @@ const stateChangedTimes = new Map<number, string>();
 // 영상·보관 변경과 별개로 마지막 그룹 배정만 비교합니다.
 const groupChangedTimes = new Map<number, string>();
 
+/** 재가입 탭은 이전 관리 권한을 복원하지 않고 변경된 프로젝트의 최종 그룹만 적용합니다. */
+export function readGroupAssignments(workspaceId: number) {
+    return projects.flatMap(project => {
+        const changedAt = groupChangedTimes.get(project.projectId);
+        return project.workspaceId === workspaceId && changedAt
+            ? [{ action: 'ASSIGN' as const, changedAt, projectGroupId: project.projectGroupId, projects: [projectIdentity(project)] }]
+            : [];
+    });
+}
+
 /** 제목이나 소유자 변경이 보관 이력보다 최신인 것처럼 처리되지 않도록 상태 변경만 비교합니다. */
 function lastStateChange(project: ProjectDetail) {
     return stateChangedTimes.get(project.projectId) ?? project.archivedAt ?? project.statusHistory.at(-1)?.changedAt ?? project.updatedAt;
@@ -1119,6 +1129,10 @@ export function setProjectGroup(
     const before = projects;
     projects = projects.map(project => {
         if (!ids.has(project.projectId) || (groupChangedTimes.get(project.projectId) ?? '') >= changedAt) return project;
+        // 이름만 바뀌었을 때 배정 시각까지 갱신하면 재가입으로 뒤늦게 받은 연결 해제가 무시됩니다.
+        if (project.projectGroupId === projectGroupId && project.projectGroupName !== projectGroupName) {
+            return { ...project, projectGroupName, updatedAt: changedAt };
+        }
         groupChangedTimes.set(project.projectId, changedAt);
         return { ...project, projectGroupId, projectGroupName, updatedAt: changedAt };
     });

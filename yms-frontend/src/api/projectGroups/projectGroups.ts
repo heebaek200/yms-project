@@ -22,7 +22,7 @@ import {
     subtractMoney,
     sumMoney
 } from '../../utils/decimal';
-import { projectIdentity, readDeletedProjectFinanceByGroup, readProject, readProjects } from '../projects/projectStore';
+import { projectIdentity, readDeletedProjectFinanceByGroup, readProject, readProjects, subscribeProjectChanges } from '../projects/projectStore';
 import { requiresContentPerformanceMoveConfirmation } from '../projects/projectGroupChangePolicy';
 
 export type ProjectGroupListRequest = {
@@ -68,6 +68,24 @@ const STATUS_ORDER: Record<ProjectGroupStatus, number> = {
 };
 
 let mockScenario: ProjectGroupMockScenario = 'SUCCESS';
+
+/** 다른 탭에서 한꺼번에 바뀐 프로젝트의 이전·이후 그룹과 그룹 목록을 각각 한 번만 다시 조회합니다. */
+export function subscribeGroupProjectChanges(workspaceId: number, groupId: number | null, refresh: () => void) {
+    let queued = false;
+    const unsubscribe = subscribeProjectChanges((before, after, source) => {
+        if (queued || source !== 'remote' || (after ?? before)?.workspaceId !== workspaceId) return;
+        if (![before?.projectGroupId, after?.projectGroupId].some(id => id != null && (groupId === null || id === groupId))) return;
+        queued = true;
+        queueMicrotask(() => {
+            if (queued) refresh();
+            queued = false;
+        });
+    });
+    return () => {
+        queued = false;
+        unsubscribe();
+    };
+}
 
 /** 수동 테스트에서 정상·빈 목록·서버 오류 상태를 전환합니다. */
 export function setProjectGroupsMockScenario(

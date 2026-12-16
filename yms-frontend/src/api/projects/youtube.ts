@@ -540,12 +540,19 @@ function changeVideoLink(
 
 /** 연결된 Project 사이에서 권한·그룹 경계·사유를 검증해 콘텐츠 성과 집계 대상을 변경합니다. */
 export async function changeVideoContentPrimaryProject(workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext): Promise<MutationResponse> {
-    return withWorkspaceMutation(workspaceId, 180, () => changePrimaryProject(workspaceId, projectId, videoContentId, request, context));
+    // 그룹 배정은 영상 버전을 올리지 않으므로 확인한 출발·도착 그룹을 별도로 고정합니다.
+    const target = request.confirmContentPerformanceMove && findWritableContent(workspaceId, projectId, videoContentId, context);
+    const previous = target && readVideoPrimary(workspaceId, target.content);
+    const next = previous && readProject(workspaceId, request.newPrimaryProjectId);
+    const confirmed = previous && next ? { from: previous.project.projectGroupId, to: next.projectGroupId } : null;
+    return withWorkspaceMutation(workspaceId, 180, () =>
+        changePrimaryProject(workspaceId, projectId, videoContentId, request, context, confirmed));
 }
 
 /** 대표 변경과 삭제가 겹치면 먼저 처리된 결과에서 연결과 권한을 다시 판정합니다. */
 function changePrimaryProject(
-    workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext
+    workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext,
+    confirmed: { from: number | null; to: number | null } | null
 ): MutationResponse {
     const target = findWritableContent(workspaceId, projectId, videoContentId, context);
     const previous = target && readVideoPrimary(workspaceId, target.content);
@@ -567,7 +574,10 @@ function changePrimaryProject(
     if (crossesGroupBoundary && !manager) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
     // 권한과 버전은 동일하게 검사하되 같은 대표를 다시 요청하면 이력과 탭 간 신호를 만들지 않습니다.
     if (oldPrimary.projectId === newPrimary.projectId) return successDetail(workspaceId, projectId, context, '이미 성과 집계 프로젝트입니다.');
-    if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !request.confirmContentPerformanceMove) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
+    if (request.confirmContentPerformanceMove && (!confirmed || confirmed.from !== oldPrimary.projectGroupId || confirmed.to !== newPrimary.projectGroupId)) {
+        return { success: false, errorCode: 'PROJECT_GROUP_CHANGED', message: '프로젝트 그룹이 변경됐습니다. 성과가 이동할 그룹을 다시 확인해 주세요.', errors: null };
+    }
+    if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !confirmed) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
     const change: MockVideoUpdate = {
         ...videoIdentity(target.content), anchor: projectIdentity(target.project), changedAt: new Date().toISOString(),
         action: 'PRIMARY', from: previous.identity, to: projectIdentity(newPrimary),

@@ -3,7 +3,7 @@ import type {
     ProjectGroupProject,
     ProjectGroupStatus
 } from '../../types/projectGroup';
-import { findSyncedProject, readProjects, setProjectGroup, type ProjectIdentity } from '../projects/projectStore';
+import { findSyncedProject, readGroupAssignments, readProjects, setProjectGroup, type ProjectIdentity } from '../projects/projectStore';
 import { readFinancialEntries } from '../finance/financialStore';
 
 export type StoredProjectGroup = {
@@ -139,6 +139,16 @@ export function prepareProjectGroup(group: Omit<ProjectGroupRecord, 'projectGrou
 }
 
 const groupChanges = new Map<number, string>();
+
+/** 재가입한 멤버의 대표 변경 판정에 필요한 그룹 기본 정보와 최종 배정만 전달합니다. */
+export function readRejoinedGroupChanges(workspaceId: number): MockGroupChange[] {
+    const changes: MockGroupChange[] = [];
+    for (const group of projectGroups) {
+        const changedAt = groupChanges.get(group.projectGroupId);
+        if (group.workspaceId === workspaceId && changedAt) changes.push({ action: 'SAVE', group, projects: [], changedAt });
+    }
+    return [...changes, ...readGroupAssignments(workspaceId)];
+}
 
 /** 대상과 그룹을 모두 검증하고, 발행에 성공한 뒤에만 실행할 변경을 반환합니다. */
 export function planGroupChange(workspaceId: number, change: MockGroupChange, source: 'local' | 'remote') {

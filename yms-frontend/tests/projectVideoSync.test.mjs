@@ -394,6 +394,97 @@ test('그룹 생성·일괄 연결은 양쪽 탭의 같은 프로젝트에 반�
     for (const id of [14, 15]) assert.equal(target.store.readProject(1, id).projectGroupName, '변경된 그룹');
 });
 
+test('제목만 저장하는 동안 수신한 그룹 해제는 양쪽 탭의 연결과 비용 집계에 유지된다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+    deliver(target);
+    const project = target.store.readProject(1, 12);
+    data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 12));
+    const saving = target.projects.updateWorkspaceProject(1, 12, { ...project, title: '제목만 변경' }, owner);
+    deliver(target);
+    const saved = data(await saving);
+    assert.equal(saved.title, '제목만 변경');
+    assert.equal(saved.projectGroupId, null);
+    for (const tab of [source, target]) {
+        const group = data(await tab.groups.getWorkspaceProjectGroup(1, owner.userId, 1));
+        assert.deepEqual(group.projects.map(item => item.projectId), [11]);
+        assert.equal(group.actualCost, '2000000.00');
+    }
+});
+
+test('직접 지정한 그룹과 다른 변경이 겹치면 첫 이동을 유지하고 명시적 재시도만 허용한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    const request = { ...target.store.readProject(1, 12), projectGroupId: 2 };
+    data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 12));
+    const saving = target.projects.updateWorkspaceProject(1, 12, request, owner);
+    deliver(target);
+    assert.equal((await saving).errorCode, 'PROJECT_GROUP_CHANGED');
+    assert.equal(target.store.readProject(1, 12).projectGroupId, null);
+    data(await target.projects.updateWorkspaceProject(1, 12, request, owner));
+    deliver(source);
+    assert.equal(source.store.readProject(1, 12).projectGroupId, 2);
+});
+
+for (const side of ['출발', '도착']) {
+    test(`성과 이동을 확인한 뒤 저장 중 ${side} 그룹이 바뀌면 재확인 전까지 대표·이력을 보존한다`, async t => {
+        const source = await openTab(t);
+        const target = await openTab(t);
+        const deliver = captureChanges(t);
+        data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+        data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 12));
+        deliver(target);
+        const change = confirmContentPerformanceMove => target.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+            newPrimaryProjectId: 12, expectedVersion: 0, changeReasonType: 'MERGED', changeReason: '사유 유지', confirmContentPerformanceMove
+        }, owner);
+        assert.equal((await change(false)).errorCode, 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED');
+        if (side === '도착') data(await source.groups.addProjectsToProjectGroup(1, owner.userId, 2, { projectIds: [12] }));
+        else data(await source.projects.updateWorkspaceProject(1, 11, {
+            ...source.store.readProject(1, 11), projectGroupId: 2, confirmContentPerformanceMove: true
+        }, owner));
+        const saving = change(true);
+        deliver(target);
+        assert.equal((await saving).errorCode, 'PROJECT_GROUP_CHANGED');
+        const original = target.store.readProject(1, 11).videoContents[0];
+        assert.deepEqual([original.primaryProjectId, original.version, original.primaryProjectHistory.length], [11, 0, 1]);
+        assert.equal((await change(false)).errorCode, 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED');
+        data(await change(true));
+        deliver(source);
+        for (const tab of [source, target]) {
+            const video = tab.store.readProject(1, 11).videoContents[0];
+            const entry = video.primaryProjectHistory.at(-1);
+            assert.deepEqual([video.primaryProjectId, video.version, video.primaryProjectHistory.length], [12, 1, 2]);
+            assert.deepEqual([entry.fromProjectGroupId, entry.toProjectGroupId], side === '도착' ? [1, 2] : [2, null]);
+            assert.equal(entry.reason, '사유 유지');
+        }
+    });
+}
+
+test('그룹 상세 구독은 해제·일괄 연결마다 해당 그룹과 목록만 한 번 다시 조회한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    const reads = [];
+    const subscribe = (team, group) => target.groups.subscribeGroupProjectChanges(team, group, () => reads.push([team, group]));
+    const close = [subscribe(1, 1), subscribe(1, 2), subscribe(1, null), subscribe(2, null)];
+    data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 12));
+    deliver(target);
+    await Promise.resolve();
+    assert.deepEqual(reads.splice(0), [[1, 1], [1, null]]);
+    data(await source.groups.addProjectsToProjectGroup(1, owner.userId, 2, { projectIds: [14, 15] }));
+    deliver(target);
+    await Promise.resolve();
+    assert.deepEqual(reads.splice(0), [[1, 2], [1, null]]);
+    data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 2, 15));
+    deliver(target);
+    for (const unsubscribe of close) unsubscribe();
+    await Promise.resolve();
+    assert.deepEqual(reads, []);
+});
+
 test('그룹과 제작 단계를 동시에 변경하면 저장 실패 시 둘 다 유지하고 재시도 시 한 번만 반영한다', async t => {
     const source = await openTab(t);
     const target = await openTab(t);

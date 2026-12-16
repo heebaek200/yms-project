@@ -247,14 +247,25 @@ function saveProjectState(before: ProjectDetail, updated: ProjectDetail, userId:
 
 /** 수정 권한과 ProjectGroup 권한을 분리하고 Project 기본값만 변경합니다. */
 export async function updateWorkspaceProject(workspaceId: number, projectId: number, request: UpdateProjectRequest, context: ProjectMutationContext): Promise<ApiResponse<ProjectDetailResponse>> {
-    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => updateProject(workspaceId, projectId, request, context));
+    // 제목만 편집한 요청에는 큐 대기 중 다른 탭이 확정한 그룹을 그대로 사용합니다.
+    const originalGroupId = readProject(workspaceId, projectId)?.projectGroupId;
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () =>
+        updateProject(workspaceId, projectId, request, context, originalGroupId));
 }
 
 /** 기본 정보 수정으로도 제작 단계 복귀와 보관 해제가 가능하므로 변경 큐 안에서 다시 검사합니다. */
-function updateProject(workspaceId: number, projectId: number, request: UpdateProjectRequest, context: ProjectMutationContext): ApiResponse<ProjectDetailResponse> {
+function updateProject(
+    workspaceId: number, projectId: number, submitted: UpdateProjectRequest, context: ProjectMutationContext,
+    originalGroupId: number | null | undefined
+): ApiResponse<ProjectDetailResponse> {
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canEdit) return { success: false, errorCode: 'PROJECT_EDIT_FORBIDDEN', message: '프로젝트를 수정할 권한이 없습니다.', errors: null };
+    const changeGroup = submitted.projectGroupId !== undefined && submitted.projectGroupId !== originalGroupId;
+    const request = changeGroup ? submitted : { ...submitted, projectGroupId: project.projectGroupId };
+    if (changeGroup && project.projectGroupId !== originalGroupId && project.projectGroupId !== request.projectGroupId) {
+        return { success: false, errorCode: 'PROJECT_GROUP_CHANGED', message: '프로젝트 그룹이 변경됐습니다. 이동할 그룹과 집계 영향을 다시 확인해 주세요.', errors: null };
+    }
     const validation = validateProjectRequest(workspaceId, request);
     if (validation.errors.length > 0 || !validation.normalized.channel) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '입력값을 다시 확인해 주세요.', errors: validation.errors };
     const isAdmin = access.isManager;

@@ -8,7 +8,7 @@ import type {
 } from '../../types/workspaceSettings';
 import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
-import { planGroupChange, type MockGroupChange } from '../projectGroups/projectGroupStore';
+import { planGroupChange, readRejoinedGroupChanges, type MockGroupChange } from '../projectGroups/projectGroupStore';
 import {
     applyProjectParticipation,
     applyVideoLink,
@@ -370,17 +370,19 @@ export function activateMockWorkspaceMember(
         if (!existingMember.leftAt) return invalidTransferredOwner;
         // 이탈 사실을 못 받은 탭도 이전 참여를 종료한 뒤 새 가입 기간을 시작할 수 있게 합니다.
         const changedAt = new Date().toISOString();
-        const failure = publishMockWorkspaceMembershipChange({
+        const rejoin: RejoinChange = {
             kind: 'REJOINED', workspaceId, workspaceMemberId: existingMember.workspaceMemberId,
             actorUserId: user.userId, userId: user.userId, joinedAt: existingMember.joinedAt,
             leftAt: existingMember.leftAt, changedAt, projectChanges: departureChanges.get(existingMember) ?? []
-        });
+        };
+        const failure = publishMockWorkspaceMembershipChange(rejoin);
         if (failure) return failure;
         // 같은 계정의 최신 프로필을 반영하되 최초 참여일과 기존 작업 연결 행은 유지합니다.
         existingMember.userId = user.userId;
         existingMember.name = user.name;
         existingMember.professionalRoles = [...user.roles];
         reactivateMember(existingMember, changedAt);
+        for (const refresh of rejoinListeners) refresh(rejoin);
 
         return {
             success: true,
@@ -468,6 +470,8 @@ function receiveParticipation(workspaceId: number, actor: StoredWorkspaceMember,
 
 // 열린 탭에서만 누락된 변경을 복구합니다. 마지막 탭을 닫으면 Mock 데이터와 함께 폐기합니다.
 const workspaceSignals = new Map<string, number>();
+type RejoinChange = Extract<MembershipChange, { kind: 'REJOINED' }>;
+const rejoinListeners = new Set<(change: RejoinChange) => void>();
 
 /** 다른 탭에 확정할 변경을 먼저 알립니다. 저장에 실패하면 송신 탭도 변경을 확정하지 않습니다. */
 export function publishMockWorkspaceMembershipChange(change: MembershipChange): ApiFailureResponse | null {
@@ -515,8 +519,32 @@ function restoreAccessLoss(userId: number, loss: AccessLoss) {
     return wasActive;
 }
 
+/** 비활성 기간에는 보내지 않았던 후속 대표 상태와 그룹 배정을 재가입이 확인된 탭에만 전달합니다. */
+function readRejoinedProjects(userId: number) {
+    return Object.entries(mockMembers).flatMap(([id, members]) => {
+        const member = members.find(item => item.userId === userId && item.status === 'ACTIVE');
+        const since = member && reactivatedAt.get(member);
+        if (!since) return [];
+        const workspaceId = Number(id);
+        return [{
+            workspaceId, since, projects: readDepartureProjectChanges(workspaceId, userId),
+            groups: readRejoinedGroupChanges(workspaceId)
+        }];
+    });
+}
+
+/** 다른 가입 기간의 응답이나 이미 처리한 이전·삭제·그룹 변경을 반복 적용하지 않습니다. */
+function syncRejoinedProjects(userId: number, snapshot: ReturnType<typeof readRejoinedProjects>[number]) {
+    const member = mockMembers[snapshot?.workspaceId]?.find(item => item.userId === userId && item.status === 'ACTIVE');
+    if (!member || !snapshot.since || reactivatedAt.get(member) !== snapshot.since
+        || !Array.isArray(snapshot.projects) || !Array.isArray(snapshot.groups)) return;
+    const { workspaceId } = snapshot;
+    syncDepartureProjectChanges(workspaceId, member.workspaceMemberId, readWorkspaceMembers(workspaceId), snapshot.projects);
+    for (const group of snapshot.groups) planGroupChange(workspaceId, group, 'remote')?.();
+}
+
 /** 이전 참여는 종료하되, 재가입 이후의 이탈이나 더 최근 가입 기간을 과거 신호로 덮지 않습니다. */
-function receiveRejoin(target: StoredWorkspaceMember, change: Extract<MembershipChange, { kind: 'REJOINED' }>) {
+function receiveRejoin(target: StoredWorkspaceMember, change: RejoinChange) {
     const { workspaceId, workspaceMemberId, leftAt, changedAt } = change;
     const joined = Date.parse(changedAt);
     const left = Date.parse(leftAt);
@@ -535,9 +563,16 @@ export function subscribeMockWorkspaceMembershipChanges(
     userId: number, onRemoved: (workspaceId: number) => void, onRejoined?: (workspaceId: number) => void
 ) {
     const channel = window.BroadcastChannel && new window.BroadcastChannel(MEMBERSHIP_CHANGE_KEY);
-    const requestId = crypto.getRandomValues(new Uint32Array(4)).join('-');
-    const requestReplay = () => channel?.postMessage({ kind: 'REQUEST', requestId, userId });
+    const nextRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
+    let requestId = nextRequestId();
+    const requestReplay = (rejoin?: RejoinChange) => channel?.postMessage({ kind: 'REQUEST', requestId, userId, rejoin });
     const replay = channel && trackMembershipReplay(userId, requestReplay);
+    const refreshAfterRejoin = (change: RejoinChange) => {
+        if (change.userId !== userId) return;
+        requestId = nextRequestId();
+        replay?.restart();
+        requestReplay(change);
+    };
     const pendingDeletes = new Set<string>();
     const apply = (raw: string, replayedLosses?: Set<number>) => {
         if (workspaceSignals.has(raw)) return;
@@ -563,7 +598,10 @@ export function subscribeMockWorkspaceMembershipChanges(
         if (change.kind === 'REJOINED') {
             if (!receiveRejoin(target, change)) return;
             workspaceSignals.set(raw, workspaceId);
-            if (ownRejoin && !replayedLosses) onRejoined?.(workspaceId);
+            if (ownRejoin && !replayedLosses) {
+                refreshAfterRejoin(change);
+                onRejoined?.(workspaceId);
+            }
             return;
         }
         const actor = members.find(item => item.userId === change.actorUserId && item.status === 'ACTIVE');
@@ -692,19 +730,26 @@ export function subscribeMockWorkspaceMembershipChanges(
 
     // storage는 구독 전 알림을 재생하지 않습니다. 늦게 연 탭은 먼저 열린 탭에 같은 제작팀의 확정 순서를 요청합니다.
     if (channel) {
+        rejoinListeners.add(refreshAfterRejoin);
         channel.onmessage = ({ data }) => {
             if (data?.kind === 'REQUEST' && typeof data.requestId === 'string') {
+                // BroadcastChannel 요청이 storage보다 먼저 와도 동일한 재가입 검증을 거친 뒤 응답합니다.
+                if (data.rejoin?.kind === 'REJOINED' && data.rejoin.userId === data.userId) apply(JSON.stringify(data.rejoin));
                 const losses = readAccessLosses(data.userId);
                 const events = [...workspaceSignals].filter(([, id]) =>
                     mockMembers[id]?.some(member => member.status === 'ACTIVE' && member.userId === data.userId)
                 ).map(([raw]) => raw);
-                channel.postMessage({ kind: 'REPLAY', requestId: data.requestId, peerId: replay?.tabId, userId: data.userId, losses, events });
+                channel.postMessage({ kind: 'REPLAY', requestId: data.requestId, peerId: replay?.tabId,
+                    userId: data.userId, losses, events, rejoined: readRejoinedProjects(data.userId) });
             } else if (data?.kind === 'REPLAY' && data.requestId === requestId && data.userId === userId
                 && Array.isArray(data.events) && Array.isArray(data.losses)) {
                 // 과거 제외 뒤 복구된 멤버의 현재 팀 선택은 지우지 않습니다.
                 const lost = new Set<number>();
                 for (const loss of data.losses) if (restoreAccessLoss(userId, loss)) lost.add(loss.workspaceId);
                 for (const raw of data.events) if (typeof raw === 'string') apply(raw, lost);
+                if (Array.isArray(data.rejoined)) {
+                    for (const item of data.rejoined) syncRejoinedProjects(userId, item);
+                }
                 for (const id of lost) {
                     if (!mockMembers[id].some(item => item.userId === userId && item.status === 'ACTIVE')) onRemoved(id);
                 }
@@ -715,6 +760,7 @@ export function subscribeMockWorkspaceMembershipChanges(
         requestReplay();
     }
     return () => {
+        rejoinListeners.delete(refreshAfterRejoin);
         replay?.close();
         channel?.close();
         window.removeEventListener('storage', receive);
