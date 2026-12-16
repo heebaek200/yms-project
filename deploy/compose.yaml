@@ -1,0 +1,75 @@
+name: yms
+
+x-runtime: &runtime
+  restart: unless-stopped
+  logging:
+    driver: local
+    options:
+      max-size: 20m
+      max-file: "5"
+
+services:
+  db:
+    <<: *runtime
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: yms
+      MYSQL_USER: yms_app
+      MYSQL_PASSWORD: ${DB_PASSWORD:?}
+      MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ['CMD-SHELL', 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql -h 127.0.0.1 -u yms_app yms -e "SELECT 1"']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  api:
+    <<: *runtime
+    image: ${API_IMAGE:?}@sha256:${API_SHA256:?}
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: prod
+      SPRING_DATASOURCE_URL: jdbc:mysql://db:3306/yms
+      SPRING_DATASOURCE_USERNAME: yms_app
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?}
+      YMS_WEB_ORIGIN: https://${YMS_HOST:?}
+      YMS_MAIL_TLS_MODE: ${YMS_MAIL_TLS_MODE:-STARTTLS}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:?}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:?}
+      SPRING_MAIL_HOST: ${SPRING_MAIL_HOST:?}
+      SPRING_MAIL_PORT: ${SPRING_MAIL_PORT:?}
+      SPRING_MAIL_USERNAME: ${SPRING_MAIL_USERNAME:?}
+      SPRING_MAIL_PASSWORD: ${SPRING_MAIL_PASSWORD:?}
+      YMS_MAIL_FROM: ${YMS_MAIL_FROM:?}
+      YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:?}
+      AUTH_RATE_LIMIT_HMAC_KEY: ${AUTH_RATE_LIMIT_HMAC_KEY:?}
+      YMS_POLICY_VERSION: ${YMS_POLICY_VERSION:?}
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:8080/actuator/health/readiness | grep -q ''"status":"UP"''']
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  web:
+    <<: *runtime
+    image: ${WEB_IMAGE:?}@sha256:${WEB_SHA256:?}
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      YMS_HOST: ${YMS_HOST:?}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+
+volumes:
+  mysql_data:
+  caddy_data:

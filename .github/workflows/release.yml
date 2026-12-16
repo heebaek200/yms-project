@@ -1,0 +1,65 @@
+name: Publish YMS images
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: yms-release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check backup retention and rollout failure handling
+        run: bash deploy/tests.sh
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Test frontend
+        working-directory: yms-frontend
+        run: |
+          npm ci
+          node --test "tests/*.test.mjs"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test backend with MySQL
+        working-directory: yms-backend
+        run: ./gradlew --no-daemon test
+
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build both images from the tested commit
+        run: |
+          for app in frontend backend; do
+            docker build --platform linux/amd64 \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              -t "ghcr.io/heebaek200/yms-$app:$GITHUB_SHA" "yms-$app"
+          done
+      - name: Check production containers with disposable data
+        run: bash deploy/smoke.sh
+      - name: Publish private images and record release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/publish.sh

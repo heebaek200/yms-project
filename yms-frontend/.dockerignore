@@ -1,0 +1,10 @@
+**
+!.npmrc
+!.env.production
+!package*.json
+!tsconfig*.json
+!vite.config.ts
+!index.html
+!src/
+!public/
+!Caddyfile
