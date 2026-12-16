@@ -38,7 +38,16 @@ if [[ $mode == release ]]; then exit 0; fi
 
 # 실패한 날에는 기존 사본을 지우지 않고 최근 성공한 7일분을 유지한다.
 export LC_ALL=C
-files=("$dir"/yms-????-??-??.sql.gz)
+files=()
+for file in "$dir"/yms-????-??-??.sql.gz; do
+  [[ -f $file && ! -L $file ]] || continue
+  [[ ${file##*/} =~ ^yms-([0-9]{4}-[0-9]{2}-[0-9]{2})\.sql\.gz$ ]] || continue
+  stamp=${BASH_REMATCH[1]}
+  # 유효한 UTC 날짜로 생성한 정기 백업만 집계한다.
+  [[ $stamp > $day ]] && continue
+  [[ $(date -u -d "$stamp" +%F 2>/dev/null) == "$stamp" ]] || continue
+  files+=("$file")
+done
 if (( ${#files[@]} > 7 )); then
   rm -- "${files[@]:0:${#files[@]}-7}"
 fi

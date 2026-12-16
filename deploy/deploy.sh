@@ -10,8 +10,19 @@ case "$mode" in
   restore-test)
     backup=${2:?덤프 절대 경로가 필요합니다}
     previous=${3:?이전 release.env 절대 경로가 필요합니다}
-    user_id=${4:?백업에 포함된 사용자 ID가 필요합니다}
-    [[ $backup == /* && $previous == /* && -s $previous && $user_id =~ ^[1-9][0-9]*$ ]]
+    user_check=${4:?백업에 포함된 사용자 ID 또는 empty를 지정하세요}
+    [[ $backup == /* && $previous == /* && -s $previous ]]
+    # 사용자 유실을 빈 DB로 오인하지 않도록 백업 시점의 기대값을 명시한다.
+    if [[ $user_check == empty ]]; then
+      user_query='SELECT COUNT(*) FROM users'
+      expected_users=0
+    elif [[ $user_check =~ ^[1-9][0-9]*$ ]]; then
+      user_query="SELECT COUNT(*) FROM users WHERE user_id = $user_check"
+      expected_users=1
+    else
+      echo '양의 정수 사용자 ID 또는 empty를 지정하세요.' >&2
+      exit 1
+    fi
     gzip -t "$backup"
     # 운영 파일을 읽지 않고 일회성 설정을 Compose에 전달한다.
     test_env=$(mktemp)
@@ -33,6 +44,16 @@ query() {
   dc exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -NBu "$MYSQL_USER" yms -e "$1"' sh "$1"
 }
 
+# 이전 API 기동 전후에 동일한 사용자 보존 조건을 검사한다.
+verify_users() {
+  local actual
+  actual=$(query "$user_query")
+  if [[ $actual != "$expected_users" ]]; then
+    echo '복원된 사용자 데이터가 백업 시점의 기대값과 다릅니다.' >&2
+    exit 1
+  fi
+}
+
 trap 'echo "$mode 실패 (줄 $LINENO)" >&2' ERR
 dc config -q
 images=$(dc config --images)
@@ -50,7 +71,7 @@ if [[ $mode == restore-test ]]; then
   dc up -d --wait --wait-timeout 180 db
   gzip -dc "$backup" | dc exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" yms'
   [[ $(query 'SELECT COUNT(*) FROM video_performances') == 0 ]]
-  [[ $(query "SELECT COUNT(*) FROM users WHERE user_id = $user_id") == 1 ]]
+  verify_users
 fi
 
 dc up -d --wait --wait-timeout 240
@@ -66,6 +87,6 @@ done
 dc exec -T api wget -qO- http://127.0.0.1:8080/actuator/health/readiness | grep -q '"status":"UP"'
 [[ $(query 'SELECT success FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 1') == 1 ]]
 if [[ $mode == restore-test ]]; then
-  [[ $(query "SELECT COUNT(*) FROM users WHERE user_id = $user_id") == 1 ]]
+  verify_users
 fi
 echo "$mode 성공 (readiness UP, Flyway 성공)"

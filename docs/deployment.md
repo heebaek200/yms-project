@@ -46,19 +46,21 @@ bash deploy.sh deploy
 0 3 * * * mountpoint -q /mnt/yms-backup && bash /opt/yms/deploy/backup.sh /mnt/yms-backup daily
 ```
 
-등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행합니다. `daily`는 UTC 날짜별 첫 성공본을 보존하고 최근 7일분만 유지합니다. 배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 출력 경로와 기존 릴리스 커밋을 함께 보관합니다. 배포 백업은 자동 삭제하지 않으므로 복구 필요성이 끝나면 운영자가 정리합니다.
+등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행합니다. `daily`는 UTC 날짜별 첫 성공본을 보존합니다. 오늘까지의 유효한 날짜를 가진 `yms-YYYY-MM-DD.sql.gz` 일반 파일만 정리하며 최근 7일분을 유지합니다.
+
+배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 출력 경로와 기존 릴리스 커밋을 함께 보관합니다. 배포 백업은 자동 삭제하지 않으므로 복구 필요성이 끝나면 운영자가 정리합니다.
 
 ```bash
 mountpoint -q /mnt/yms-backup && bash backup.sh /mnt/yms-backup release
 ```
 
-시험 복원은 운영 DB와 분리된 Docker 검증 호스트에서 실행합니다. GHCR 읽기 인증 후 `BACKUP`과 `PREVIOUS_ENV`에 덤프와 이전 릴리스 설정의 절대 경로를, `USER_ID`에 백업 시점에 존재한 사용자 ID를 지정합니다.
+시험 복원은 운영 DB와 분리된 Docker 검증 호스트에서 실행합니다. GHCR 읽기 인증 후 `BACKUP`과 `PREVIOUS_ENV`에 덤프와 이전 릴리스 설정의 절대 경로를 지정합니다. `USER_CHECK`에는 백업 시점에 존재한 사용자 ID(양의 정수)를 지정합니다. 백업 당시 사용자가 0명이었을 때만 `empty`를 지정합니다.
 
 ```bash
-bash deploy.sh restore-test "$BACKUP" "$PREVIOUS_ENV" "$USER_ID"
+bash deploy.sh restore-test "$BACKUP" "$PREVIOUS_ENV" "$USER_CHECK"
 ```
 
-무작위 이름의 Compose 프로젝트에서 외부 포트와 외부 통신 없이 별도 MySQL에 복원합니다. 지표 0건, 이전 API 기동 전후 같은 사용자 1건, 두 이미지의 다이제스트와 readiness를 확인하고 시험 컨테이너와 볼륨을 정리합니다. 종료 코드 0과 `restore-test 성공`을 확인합니다.
+무작위 이름의 Compose 프로젝트에서 외부 포트와 외부 통신 없이 별도 MySQL에 복원합니다. 이전 API 기동 전후에 지정한 사용자 1건 또는 `empty`인 경우 전체 사용자 0건을 확인합니다. 지표 0건, 두 이미지의 다이제스트와 readiness를 확인하고 시험 컨테이너와 볼륨을 정리합니다. 종료 코드 0과 `restore-test 성공`을 확인합니다.
 
 ## 이전 릴리스 복구
 
