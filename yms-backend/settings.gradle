@@ -1,1 +1,9 @@
+pluginManagement {
+    repositories {
+        // Spring Boot 플러그인의 전이 의존성도 Maven Central에서 직접 조회한다.
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
 rootProject.name = 'yms-backend'
