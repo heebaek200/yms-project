@@ -2,6 +2,15 @@ name: Publish YMS images
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: GHCR 사전 확인 또는 이미지 게시
+        type: choice
+        required: true
+        default: check-only
+        options:
+          - check-only
+          - publish
 
 permissions:
   contents: read
@@ -11,8 +20,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  test:
+  preflight:
     if: github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify both private GHCR packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash deploy/publish.sh --check-only
+
+  test:
+    needs: preflight
+    if: inputs.mode == 'publish'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
