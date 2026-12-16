@@ -179,7 +179,21 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             setWorkspaces(workspaces => workspaces.filter(workspace => workspace.workspaceId !== workspaceId));
             setCurrentWorkspaceId(currentId => currentId === workspaceId ? null : currentId);
         };
-        const unsubscribe = subscribeMockWorkspaceMembershipChanges(user.userId, removeWorkspaceAccess);
+        /** 다른 탭의 재가입은 목록만 복구하고 현재 탭의 선택이나 작업 화면은 전환하지 않습니다. */
+        const restoreWorkspaceAccess = async (workspaceId: number) => {
+            const response = await getWorkspaces(user.userId).catch(() => null);
+            if (previousUserIdRef.current !== user.userId) return;
+            if (!response) {
+                setErrorMessage('제작팀 목록을 불러오지 못했습니다.');
+                return;
+            }
+            const restored = response.data.find(item => item.workspaceId === workspaceId);
+            if (!restored) return;
+            const updated = [...workspacesRef.current.filter(item => item.workspaceId !== workspaceId), restored];
+            workspacesRef.current = updated;
+            setWorkspaces(updated);
+        };
+        const unsubscribe = subscribeMockWorkspaceMembershipChanges(user.userId, removeWorkspaceAccess, restoreWorkspaceAccess);
         const handleWorkspaceInvalidation = (event: StorageEvent) => {
             if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) {
                 return;
@@ -194,8 +208,9 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             }
 
             // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
-            invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId, invalidation.projectChanges);
-            removeWorkspaceAccess(invalidation.workspaceId);
+            if (invalidateMockWorkspaceMembership(
+                invalidation.workspaceId, user.userId, invalidation.projectChanges, invalidation.invalidatedAt
+            )) removeWorkspaceAccess(invalidation.workspaceId);
         };
 
         window.addEventListener('storage', handleWorkspaceInvalidation);

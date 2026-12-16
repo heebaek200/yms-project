@@ -15,6 +15,7 @@ import { findActiveWorkspaceMemberByUserId, publishMockWorkspaceMembershipChange
 import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
 import { readProjectGroup, readProjectGroups } from '../projectGroups/projectGroupStore';
 import {
+    activePrimaryProjectIds,
     hasOtherTabPrimary,
     insertProject,
     projectDeletionChange,
@@ -331,6 +332,11 @@ export async function deleteWorkspaceProject(workspaceId: number, projectId: num
     return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => deleteProject(workspaceId, projectId, context, request));
 }
 
+const invalidReassignment = {
+    success: false, errorCode: 'INVALID_INPUT_VALUE',
+    message: '삭제할 프로젝트가 대표인 콘텐츠마다 새 대표를 한 번만 지정해 주세요.', errors: null
+} as const;
+
 /** 멤버 제외와 같은 변경 큐 안에서 삭제 권한과 대표 변경 조건을 최종 확인합니다. */
 async function deleteProject(
     workspaceId: number, projectId: number, context: ProjectMutationContext, request: DeleteProjectRequest
@@ -339,25 +345,30 @@ async function deleteProject(
     const project = readProject(workspaceId, projectId);
     const access = project && resolveProjectAccess(project, context.userId);
     if (!project || !access?.canManageProject) return { success: false, errorCode: 'PROJECT_DELETE_FORBIDDEN', message: '프로젝트를 삭제할 권한이 없습니다.', errors: null };
+    const primaryContents = project.videoContents.filter(content => content.primaryProjectId === projectId);
+    const assignments = request.primaryProjectReassignments ?? [];
+    const replacements = new Map<number, number>();
+    // Map으로 합치기 전에 같은 콘텐츠의 중복 지정과 다른 대표의 콘텐츠를 거부합니다.
+    if (!Array.isArray(assignments)) return invalidReassignment;
+    for (const item of assignments) {
+        if (!Number.isSafeInteger(item?.videoContentId) || item.videoContentId <= 0
+            || !Number.isSafeInteger(item.newPrimaryProjectId) || item.newPrimaryProjectId <= 0
+            || replacements.has(item.videoContentId)
+            || !primaryContents.some(content => content.videoContentId === item.videoContentId)) return invalidReassignment;
+        replacements.set(item.videoContentId, item.newPrimaryProjectId);
+    }
     if (otherPrimary) return {
         success: false, errorCode: 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED',
         message: '다른 탭에서 등록한 콘텐츠의 성과 집계 프로젝트를 먼저 변경하거나 연결을 해제해 주세요.', errors: null
     };
 
-    const replacements = new Map(
-        request.primaryProjectReassignments?.map(item => [item.videoContentId, item.newPrimaryProjectId]) ?? []
-    );
-    const primaryContents = project.videoContents.filter(content => content.primaryProjectId === projectId);
     const confirmed = new Map<number, ProjectDetail>();
     for (const content of primaryContents) {
-        const activeCandidates = content.connectedProjectIds
-            .filter(candidateId => candidateId !== projectId)
-            .map(candidateId => readProject(workspaceId, candidateId))
-            .filter((candidate): candidate is ProjectDetail => candidate !== null);
-        if (activeCandidates.length === 0) continue;
-
+        const activeCandidates = activePrimaryProjectIds(workspaceId, projectId, content.connectedProjectIds);
         const replacementId = replacements.get(content.videoContentId);
-        const replacement = activeCandidates.find(candidate => candidate.projectId === replacementId);
+        if (activeCandidates.length === 0 && replacementId === undefined) continue;
+        const replacement = replacementId !== undefined && activeCandidates.includes(replacementId)
+            ? readProject(workspaceId, replacementId) : null;
         if (!replacement) return { success: false, errorCode: 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED', message: `${content.title} 콘텐츠의 새 성과 집계 프로젝트를 선택해 주세요.`, errors: null };
 
         const crossesGroupBoundary = project.projectGroupId !== replacement.projectGroupId;

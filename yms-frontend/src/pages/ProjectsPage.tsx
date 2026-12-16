@@ -4,7 +4,7 @@ import { getWorkspaceChannels } from '../api/workspaces/channels';
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
 import { resolveProjectAccess } from '../api/projects/projectAccess';
-import { readProject, subscribeProjectChanges } from '../api/projects/projectStore';
+import { activePrimaryProjectIds, readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/projects/projects';
 import {
     changeVideoContentPrimaryProject,
@@ -279,12 +279,25 @@ function ProjectsPage() {
             // 공유 영상의 이력·연결 후보는 현재 프로젝트 밖의 참여 권한에도 의존합니다.
             const previous = before && resolveProjectAccess(before, context.userId);
             const next = after && resolveProjectAccess(after, context.userId);
-            if (previous?.canEdit === next?.canEdit) return;
-            latestConnectionRequestIdRef.current += 1;
+            if (previous?.canEdit === next?.canEdit && Boolean(before?.archivedAt) === Boolean(after?.archivedAt)) return;
+            const linked = readProject(changed.workspaceId, projectId)?.videoContents.some(content =>
+                content.connectedProjectIds.includes(changed.projectId));
+            // 무관한 프로젝트가 새로 보이게 된 경우에는 기존 후보와 이력의 공개 범위가 줄지 않습니다.
+            if (!linked && !previous) return;
+            if (linked) latestConnectionRequestIdRef.current += 1;
             setYoutubeModal(state => {
-                if (state?.kind === 'CONTENT_HISTORY' || state?.kind === 'CONNECTIONS' || state?.kind === 'PRIMARY_FORM') return null;
+                // 새 프로젝트 생성이나 무관한 참여 변경으로 작성 중인 대표 변경 사유를 폐기하지 않습니다.
+                if (state?.kind === 'PRIMARY_FORM') {
+                    return state.content.connectedProjectIds.includes(changed.projectId) ? null : state;
+                }
+                if (state?.kind === 'CONTENT_HISTORY') return null;
+                if (state?.kind === 'CONNECTIONS') {
+                    return state.loading || state.connectedProjects.some(item => item.projectId === changed.projectId)
+                        || state.candidates.some(item => item.projectId === changed.projectId) ? null : state;
+                }
                 if (state?.kind === 'CONTENT_FORM' || state?.kind === 'PUBLICATION_FORM') {
-                    return { ...state, duplicateLocation: null };
+                    return state.duplicateLocation?.canAccess && state.duplicateLocation.projectId === changed.projectId
+                        ? { ...state, duplicateLocation: null } : state;
                 }
                 return state;
             });
@@ -523,7 +536,7 @@ function ProjectsPage() {
         if (!currentWorkspace || !detail) return;
         const primaryProjectReassignments: Array<{ videoContentId: number; newPrimaryProjectId: number }> = [];
         for (const content of detail.videoContents.filter(item => item.primaryProjectId === detail.projectId)) {
-            const candidates = content.connectedProjectIds.filter(candidateId => candidateId !== detail.projectId);
+            const candidates = activePrimaryProjectIds(detail.workspaceId, detail.projectId, content.connectedProjectIds);
             if (candidates.length === 1) {
                 if (!window.confirm(`${content.title} 콘텐츠의 성과 집계 프로젝트를 #${candidates[0]}로 이전하고 삭제할까요?`)) return;
                 primaryProjectReassignments.push({ videoContentId: content.videoContentId, newPrimaryProjectId: candidates[0] });

@@ -172,6 +172,8 @@ let mockMembers: Record<number, StoredWorkspaceMember[]> = {
 let nextWorkspaceMemberId = 702;
 // 공개 응답의 최초 가입일을 유지하면서 재가입 전 신호를 걸러냅니다.
 const reactivatedAt = new WeakMap<StoredWorkspaceMember, number>();
+// 비활성 계정에는 이탈 당시 자신이 소유했던 프로젝트의 처리 결과만 복구합니다.
+const departureChanges = new WeakMap<StoredWorkspaceMember, MockDepartureProjectChange[]>();
 
 /** 전달받은 제작팀의 Mock 멤버 배열을 초기화 없이 안전하게 반환합니다. */
 function getMemberStore(workspaceId: number) {
@@ -226,15 +228,16 @@ export function readWorkspaceMembers(workspaceId: number): WorkspaceMember[] {
 }
 
 /** 다른 탭에서 확인된 제작팀 접근 상실을 반영하고 재가입으로 기존 프로젝트 권한이 복구되지 않게 합니다. */
-export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number, projectChanges?: MockDepartureProjectChange[]) {
+export function invalidateMockWorkspaceMembership(
+    workspaceId: number, userId: number, projectChanges?: MockDepartureProjectChange[], invalidatedAt = Date.now()
+) {
     const member = getMemberStore(workspaceId).find(item => item.userId === userId && item.status === 'ACTIVE');
-    if (!member) return;
+    if (!member || !Number.isFinite(new Date(invalidatedAt).getTime()) || invalidatedAt <= (reactivatedAt.get(member) ?? 0)) return false;
     if (Array.isArray(projectChanges) && projectChanges.length > 0) {
         syncDepartureProjectChanges(workspaceId, member.workspaceMemberId, readWorkspaceMembers(workspaceId), projectChanges);
     }
-    member.status = 'REMOVED';
-    member.leftAt = new Date().toISOString();
-    deactivateProjectMemberships(workspaceId, member.workspaceMemberId);
+    endMembership(workspaceId, member, 'REMOVED', new Date(invalidatedAt).toISOString());
+    return true;
 }
 
 /** 프로필 설정 변경을 해당 계정의 기존 제작팀 멤버 정보에 반영합니다. */
@@ -363,14 +366,20 @@ export function activateMockWorkspaceMember(
     }
 
     if (existingMember) {
+        if (!existingMember.leftAt) return invalidTransferredOwner;
+        // 이탈 사실을 못 받은 탭도 이전 참여를 종료한 뒤 새 가입 기간을 시작할 수 있게 합니다.
+        const changedAt = new Date().toISOString();
+        const failure = publishMockWorkspaceMembershipChange({
+            kind: 'REJOINED', workspaceId, workspaceMemberId: existingMember.workspaceMemberId,
+            actorUserId: user.userId, userId: user.userId, joinedAt: existingMember.joinedAt,
+            leftAt: existingMember.leftAt, changedAt, projectChanges: departureChanges.get(existingMember) ?? []
+        });
+        if (failure) return failure;
         // 같은 계정의 최신 프로필을 반영하되 최초 참여일과 기존 작업 연결 행은 유지합니다.
         existingMember.userId = user.userId;
         existingMember.name = user.name;
         existingMember.professionalRoles = [...user.roles];
-        existingMember.workspaceRole = workspaceRole;
-        existingMember.status = 'ACTIVE';
-        existingMember.leftAt = null;
-        reactivatedAt.set(existingMember, Date.now());
+        reactivateMember(existingMember, changedAt);
 
         return {
             success: true,
@@ -401,6 +410,15 @@ export function activateMockWorkspaceMember(
     };
 }
 
+/** 초대 수락은 이전 제작팀 역할을 승계하지 않으며 이후의 명시적인 역할 변경만 허용합니다. */
+function reactivateMember(member: StoredWorkspaceMember, changedAt: string) {
+    member.workspaceRole = 'MEMBER';
+    member.status = 'ACTIVE';
+    member.leftAt = null;
+    reactivatedAt.set(member, Date.parse(changedAt));
+    departureChanges.delete(member);
+}
+
 const ROLE_CHANGE_KEY = 'yms-mock-workspace-role-change';
 const MEMBERSHIP_CHANGE_KEY = 'yms-mock-workspace-membership-change';
 type MembershipChange = {
@@ -412,6 +430,7 @@ type MembershipChange = {
 } & (
     | { kind: 'ROLE'; workspaceRole: WorkspaceRole; changedAt: string }
     | { kind: 'REMOVED'; leftAt: string; projectChanges: MockDepartureProjectChange[] }
+    | { kind: 'REJOINED'; leftAt: string; changedAt: string; projectChanges: MockDepartureProjectChange[] }
     | { kind: 'CREATED'; project: MockProjectCreation }
     | { kind: 'DELETED'; deletion: MockOwnedProjectDeletion }
     | { kind: 'STATE'; state: MockProjectState }
@@ -465,15 +484,17 @@ export function publishMockWorkspaceMembershipChange(change: MembershipChange): 
 
 type AccessLoss = Pick<StoredWorkspaceMember, 'workspaceMemberId' | 'joinedAt' | 'status' | 'leftAt'> & {
     workspaceId: number;
+    projectChanges: MockDepartureProjectChange[];
 };
 
-/** 접근을 잃은 본인에게는 프로젝트 변경 기록 없이 해당 가입 기간의 종료 정보만 전달합니다. */
+/** 이탈 이후의 제작팀 변경은 전달하지 않고 이탈 시점에 확정한 소유권 처리만 함께 보냅니다. */
 function readAccessLosses(userId: number): AccessLoss[] {
     return Object.entries(mockMembers).flatMap(([id, members]) => {
         const member = members.find(item => item.userId === userId);
         if (!member || member.status === 'ACTIVE' || !member.leftAt) return [];
         const { workspaceMemberId, joinedAt, status, leftAt } = member;
-        return [{ workspaceId: Number(id), workspaceMemberId, joinedAt, status, leftAt }];
+        return [{ workspaceId: Number(id), workspaceMemberId, joinedAt, status, leftAt,
+            projectChanges: departureChanges.get(member) ?? [] }];
     });
 }
 
@@ -482,21 +503,41 @@ function restoreAccessLoss(userId: number, loss: AccessLoss) {
     if (!loss?.leftAt || (loss.status !== 'REMOVED' && loss.status !== 'LEFT')) return false;
     const member = mockMembers[loss.workspaceId]?.find(item => item.userId === userId
         && item.workspaceMemberId === loss.workspaceMemberId && item.joinedAt === loss.joinedAt);
-    if (member?.status !== 'ACTIVE' || !(Date.parse(loss.leftAt) > (reactivatedAt.get(member) ?? 0))) return false;
-    member.status = loss.status;
-    member.leftAt = loss.leftAt;
-    deactivateProjectMemberships(loss.workspaceId, member.workspaceMemberId, 'SYSTEM', null, loss.leftAt);
+    if (!member || !(Date.parse(loss.leftAt) > (reactivatedAt.get(member) ?? 0))
+        || (member.leftAt && Date.parse(member.leftAt) >= Date.parse(loss.leftAt))) return false;
+    const wasActive = member.status === 'ACTIVE';
+    if (Array.isArray(loss.projectChanges)) {
+        syncDepartureProjectChanges(loss.workspaceId, member.workspaceMemberId, readWorkspaceMembers(loss.workspaceId), loss.projectChanges);
+    }
+    endMembership(loss.workspaceId, member, loss.status, loss.leftAt);
+    return wasActive;
+}
+
+/** 이전 참여는 종료하되, 재가입 이후의 이탈이나 더 최근 가입 기간을 과거 신호로 덮지 않습니다. */
+function receiveRejoin(target: StoredWorkspaceMember, change: Extract<MembershipChange, { kind: 'REJOINED' }>) {
+    const { workspaceId, workspaceMemberId, leftAt, changedAt } = change;
+    const joined = Date.parse(changedAt);
+    const left = Date.parse(leftAt);
+    // 선택 해제 알림은 실제 탈퇴보다 늦게 발행되므로 탈퇴 시각끼리 일치할 필요는 없습니다.
+    if (change.actorUserId !== target.userId || !Array.isArray(change.projectChanges)
+        || !(joined >= left && left > (reactivatedAt.get(target) ?? 0))
+        || (target.leftAt && Date.parse(target.leftAt) > joined)) return false;
+    syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), change.projectChanges);
+    if (target.status === 'ACTIVE') deactivateProjectMemberships(workspaceId, workspaceMemberId, 'SYSTEM', null, leftAt);
+    reactivateMember(target, changedAt);
     return true;
 }
 
 /** 다른 탭에서 확정된 멤버 권한과 프로젝트 변경을 발행 순서대로 한 번씩 반영합니다. */
-export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemoved: (workspaceId: number) => void) {
+export function subscribeMockWorkspaceMembershipChanges(
+    userId: number, onRemoved: (workspaceId: number) => void, onRejoined?: (workspaceId: number) => void
+) {
     const channel = window.BroadcastChannel && new window.BroadcastChannel(MEMBERSHIP_CHANGE_KEY);
     const requestId = crypto.getRandomValues(new Uint32Array(4)).join('-');
     const requestReplay = () => channel?.postMessage({ kind: 'REQUEST', requestId, userId });
     const replay = channel && trackMembershipReplay(userId, requestReplay);
     const pendingDeletes = new Set<string>();
-    const apply = (raw: string) => {
+    const apply = (raw: string, replayedLosses?: Set<number>) => {
         if (workspaceSignals.has(raw)) return;
         let change: MembershipChange;
         try {
@@ -507,16 +548,24 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
         if (!Number.isSafeInteger(change?.workspaceId) || change.workspaceId <= 0) return;
         const { workspaceId, workspaceMemberId } = change;
         const members = mockMembers[workspaceId];
-        if (!members?.some(item => item.userId === userId && item.status === 'ACTIVE')) return;
+        const ownRejoin = change.kind === 'REJOINED' && change.userId === userId;
+        if (!members || (!ownRejoin && !members.some(item => item.userId === userId && item.status === 'ACTIVE'))) return;
 
         if (change.kind === 'ROLE') {
             receiveRoleChange(userId, change, raw);
             return;
         }
-        const actor = members.find(item => item.userId === change.actorUserId && item.status === 'ACTIVE');
         const target = members.find(item => item.workspaceMemberId === workspaceMemberId && item.userId === change.userId);
         // 같은 번호의 신규 멤버와 재가입 전 멤버에게 보낸 알림을 각각 구분합니다.
-        if (!actor || !target || target.status !== 'ACTIVE' || target.joinedAt !== change.joinedAt) return;
+        if (!target || target.joinedAt !== change.joinedAt) return;
+        if (change.kind === 'REJOINED') {
+            if (!receiveRejoin(target, change)) return;
+            workspaceSignals.set(raw, workspaceId);
+            if (ownRejoin && !replayedLosses) onRejoined?.(workspaceId);
+            return;
+        }
+        const actor = members.find(item => item.userId === change.actorUserId && item.status === 'ACTIVE');
+        if (!actor || target.status !== 'ACTIVE') return;
         if (change.kind === 'DELETED') {
             const deletion = change.deletion;
             if (deletion?.kind !== 'DELETED' || deletion.ownerAtDeletion !== workspaceMemberId
@@ -612,8 +661,11 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
 
         syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), change.projectChanges);
         if (countOwnedProjects(workspaceId, workspaceMemberId)) return;
-        markMemberRemoved(workspaceId, target, actor, change.leftAt);
-        if (target.userId === userId) onRemoved(workspaceId);
+        endMembership(workspaceId, target, 'REMOVED', change.leftAt, actor);
+        if (target.userId === userId) {
+            if (replayedLosses) replayedLosses.add(workspaceId);
+            else onRemoved(workspaceId);
+        }
     };
     const receive = (event: StorageEvent) => {
         if ((event.key !== MEMBERSHIP_CHANGE_KEY && event.key !== ROLE_CHANGE_KEY) || !event.newValue) return;
@@ -633,10 +685,13 @@ export function subscribeMockWorkspaceMembershipChanges(userId: number, onRemove
                 channel.postMessage({ kind: 'REPLAY', requestId: data.requestId, peerId: replay?.tabId, userId: data.userId, losses, events });
             } else if (data?.kind === 'REPLAY' && data.requestId === requestId && data.userId === userId
                 && Array.isArray(data.events) && Array.isArray(data.losses)) {
-                for (const loss of data.losses) {
-                    if (restoreAccessLoss(userId, loss)) onRemoved(loss.workspaceId);
+                // 과거 제외 뒤 복구된 멤버의 현재 팀 선택은 지우지 않습니다.
+                const lost = new Set<number>();
+                for (const loss of data.losses) if (restoreAccessLoss(userId, loss)) lost.add(loss.workspaceId);
+                for (const raw of data.events) if (typeof raw === 'string') apply(raw, lost);
+                for (const id of lost) {
+                    if (!mockMembers[id].some(item => item.userId === userId && item.status === 'ACTIVE')) onRemoved(id);
                 }
-                for (const raw of data.events) if (typeof raw === 'string') apply(raw);
                 for (const pending of pendingDeletes) apply(pending);
                 replay?.confirm(data.peerId);
             }
@@ -809,11 +864,14 @@ function canRemoveMember(actor: StoredWorkspaceMember, target: StoredWorkspaceMe
         || (actor.workspaceRole === 'ADMIN' && target.workspaceRole === 'MEMBER'));
 }
 
-/** 제작팀 제외와 프로젝트 참여 종료에 같은 처리자와 처리 시각을 기록합니다. */
-function markMemberRemoved(workspaceId: number, target: StoredWorkspaceMember, actor: StoredWorkspaceMember, leftAt: string) {
-    target.status = 'REMOVED';
+/** 이탈 당시 소유권 처리 결과를 보존하고 같은 시각에 프로젝트 참여도 종료합니다. */
+function endMembership(
+    workspaceId: number, target: StoredWorkspaceMember, status: 'LEFT' | 'REMOVED', leftAt: string, actor?: StoredWorkspaceMember
+) {
+    departureChanges.set(target, readDepartureProjectChanges(workspaceId, target.userId));
+    target.status = status;
     target.leftAt = leftAt;
-    deactivateProjectMemberships(workspaceId, target.workspaceMemberId, actor.name, actor.workspaceMemberId, leftAt);
+    deactivateProjectMemberships(workspaceId, target.workspaceMemberId, actor?.name, actor?.workspaceMemberId, leftAt);
 }
 
 /**
@@ -847,7 +905,7 @@ export async function removeWorkspaceMember(
             joinedAt: target.joinedAt, leftAt, projectChanges: readDepartureProjectChanges(workspaceId, target.userId)
         });
         if (failure) return failure;
-        markMemberRemoved(workspaceId, target, actor, leftAt);
+        endMembership(workspaceId, target, 'REMOVED', leftAt, actor);
         return { success: true, message: `${target.name} 님을 제작팀에서 제외했습니다.`, data: toWorkspaceMember(workspaceId, target) };
     });
 }
@@ -955,14 +1013,7 @@ export async function leaveWorkspace(
         if (!hasValidTransferredOwners(workspaceId, target.workspaceMemberId, members)) return invalidTransferredOwner;
 
         // 이탈 이력을 보존하고 연결된 Project 참여도 동일한 멤버 ID로 종료합니다.
-        target.status = 'LEFT';
-        target.leftAt = new Date().toISOString();
-        deactivateProjectMemberships(
-            workspaceId,
-            target.workspaceMemberId,
-            target.name,
-            target.workspaceMemberId
-        );
+        endMembership(workspaceId, target, 'LEFT', new Date().toISOString(), target);
 
         return {
             success: true,

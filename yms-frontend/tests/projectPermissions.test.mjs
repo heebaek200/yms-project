@@ -613,21 +613,91 @@ test('강등 후 연 탭도 역할 변경 순서를 복구하고 VIEW에게 타�
     denied(await target.workspaces.updateWorkspaceMemberRole(1, 103, 'MEMBER', owner.userId));
 });
 
+const coOwner = { userId: 24602, userName: '윤공동', workspaceRole: 'OWNER' };
+const returningOwner = {
+    userId: owner.userId, name: owner.userName, email: 'test@test.com', roles: ['EDITOR'], profileSetupRequired: false
+};
+
+async function releaseOwnershipAndDepart(tab, status, deleteLast = false) {
+    data(await tab.members.transferProjectOwnership(1, 11, 1100104, owner));
+    if (deleteLast) data(await tab.projects.deleteWorkspaceProject(1, 15, owner));
+    else {
+        data(await tab.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
+        data(await tab.members.transferProjectOwnership(1, 15, 1500104, owner));
+    }
+    return data(status === 'REMOVED' ? await tab.workspaces.removeWorkspaceMember(1, 101, coOwner.userId, 'OWNER')
+        : await tab.workspaces.leaveWorkspace(1, owner.userId));
+}
+
 for (const status of ['REMOVED', 'LEFT']) {
     test(`제작팀 접근 상실(${status}) 뒤 연 탭은 해당 팀 작업과 프로젝트를 조회할 수 없다`, async t => {
-        const { target, task, removed } = await openLateWorkspaceTab(t, async source => {
-            data(await source.members.transferProjectOwnership(1, 11, 1100104, owner));
-            data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
-            data(await source.members.transferProjectOwnership(1, 15, 1500104, owner));
-            if (status === 'REMOVED') data(await source.workspaces.removeWorkspaceMember(1, 101, 24602, 'OWNER'));
-            else data(await source.workspaces.leaveWorkspace(1, owner.userId));
-        });
+        const { target, task, removed } = await openLateWorkspaceTab(t, source => releaseOwnershipAndDepart(source, status));
         assert.deepEqual(removed, [1]);
         assert.equal(target.workspaces.readWorkspaceMembers(1).find(item => item.workspaceMemberId === 101).status, status);
         denied(task);
         denied(await target.projects.getWorkspaceProject(1, 11, owner));
+        const rejoined = data(target.workspaces.activateMockWorkspaceMember(1, returningOwner));
+        assert.equal(rejoined.ownedProjectCount, 0);
+        await checkTransferredProjects(target, [11, 15]);
+        data(await target.members.addProjectMembers(1, 11, { workspaceMemberIds: [101], permissionLevel: 'VIEW' }, coOwner));
+        data(await target.workspaces.leaveWorkspace(1, owner.userId));
+    });
+
+    test(`재가입(${status}) 뒤 연 탭은 MEMBER로 복구하고 재추가한 VIEW 외에는 이전 프로젝트 권한이 없다`, async t => {
+        const { target, task, removed } = await openLateWorkspaceTab(t, async source => {
+            const former = await releaseOwnershipAndDepart(source, status, true);
+            assert.equal(data(source.workspaces.activateMockWorkspaceMember(1, returningOwner)).joinedAt, former.joinedAt);
+            data(await source.members.addProjectMembers(1, 14, { workspaceMemberIds: [101], permissionLevel: 'VIEW' }, coOwner));
+        });
+        assert.deepEqual(removed, []);
+        const member = target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId);
+        assert.equal(member?.workspaceRole, 'MEMBER');
+        assert.equal(member.ownedProjectCount, 0);
+        assert.equal(Object.hasOwn(data(task), 'workerAmount'), false);
+        denied(await target.projects.getWorkspaceProject(1, 11, owner));
+        denied(await target.projects.getWorkspaceProject(1, 15, coOwner));
+        denied(await target.workspaces.updateWorkspaceMemberRole(1, 103, 'MEMBER', owner.userId));
     });
 }
+
+test('탈퇴 직후 늦게 발행된 선택 해제는 이후 재가입을 막거나 재수신 시 새 권한을 지우지 않는다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    const former = data(await source.workspaces.leaveWorkspace(2, owner.userId));
+    const invalidatedAt = Date.parse(former.leftAt) + 1;
+    target.workspaces.invalidateMockWorkspaceMembership(2, owner.userId, [], invalidatedAt);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    data(source.workspaces.activateMockWorkspaceMember(2, returningOwner));
+    const earlierJoin = [...signals];
+    deliverTwice();
+    assert.equal(target.workspaces.invalidateMockWorkspaceMembership(2, owner.userId, [], invalidatedAt), false);
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(2, owner.userId)?.workspaceRole, 'MEMBER');
+    denied(await target.projects.getWorkspaceProject(2, 32, owner));
+    data(await target.workspaces.leaveWorkspace(2, owner.userId));
+    signals.push(...earlierJoin);
+    deliverTwice();
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(2, owner.userId), null);
+});
+
+test('재가입 신호 저장 실패 시 기존 제외 상태를 유지하고 재시도 후 과거 신호가 최신 역할을 덮지 않는다', async t => {
+    const { source, target } = await openWorkspaceTabs(t);
+    const { signals, deliverTwice } = membershipSignals(t, target, owner.userId);
+    await releaseOwnershipAndDepart(source, 'REMOVED');
+    deliverTwice();
+    const storage = window.localStorage;
+    window.localStorage = { setItem() { throw Error('저장 실패'); } };
+    denied(source.workspaces.activateMockWorkspaceMember(1, returningOwner));
+    assert.equal(source.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId), null);
+    window.localStorage = storage;
+    data(source.workspaces.activateMockWorkspaceMember(1, returningOwner));
+    const old = [...signals];
+    deliverTwice();
+    denied(await target.tasks.getProjectTask(1, 14, 141, owner));
+    data(await source.workspaces.updateWorkspaceMemberRole(1, 101, 'ADMIN', coOwner.userId));
+    signals.push(...old);
+    deliverTwice();
+    assert.equal(target.workspaces.findActiveWorkspaceMemberByUserId(1, owner.userId).workspaceRole, 'ADMIN');
+});
 
 test('늦게 연 탭은 앞선 소유권 이전을 복구한 뒤 다음 소유자에게 이전하고 두 탭 모두 새 소유자의 제외를 거부한다', async t => {
     const { source, target } = await openWorkspaceTabs(t);

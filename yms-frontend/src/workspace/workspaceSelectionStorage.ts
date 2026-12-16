@@ -7,6 +7,7 @@ export type WorkspaceInvalidationEvent = {
     userId: number;
     workspaceId: number;
     eventId: string;
+    invalidatedAt?: number;
     projectChanges?: MockDepartureProjectChange[];
 };
 
@@ -117,11 +118,13 @@ export function broadcastWorkspaceInvalidation(
 ) {
     removeInvalidWorkspaceSelection(userId, workspaceId);
 
+    const invalidatedAt = Date.now();
     const event: WorkspaceInvalidationEvent = {
         userId,
         workspaceId,
         projectChanges: readDepartureProjectChanges(workspaceId, userId),
-        eventId: `${Date.now()}-${Math.random()}`
+        eventId: `${invalidatedAt}-${Math.random()}`,
+        invalidatedAt
     };
 
     localStorage.setItem(

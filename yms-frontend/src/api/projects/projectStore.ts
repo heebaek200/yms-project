@@ -273,14 +273,19 @@ function primaryLockPrefix(workspaceId: number, projectId: number) {
     return `yms-mock-video-primary/${workspaceId}/${creationIds.get(projectId) ?? projectId}/`;
 }
 
+/** 삭제 화면과 저장·동기화에서 모두 보관되지 않은 다른 연결 프로젝트만 새 대표 후보로 사용합니다. */
+export function activePrimaryProjectIds(workspaceId: number, projectId: number, connectedIds: readonly number[]) {
+    return connectedIds.filter(id => id !== projectId && projects.some(project =>
+        project.workspaceId === workspaceId && project.projectId === id && project.archivedAt === null));
+}
+
 /** 다른 탭에 원본이 없는 영상은 제목·게시물 대신 삭제 시 대표 지정이 필요하다는 사실만 공유합니다. */
 function trackPrivatePrimary(content: ProjectDetail['videoContents'][number]) {
     const creation = videoCreationIds.get(content.videoContentId);
     if (!creation || typeof window === 'undefined' || !window.navigator?.locks?.query) return;
     const primary = projects.find(project => project.projectId === content.primaryProjectId);
-    const shared = primary && projects.some(project => project.workspaceId === primary.workspaceId
-        && project.projectId !== primary.projectId && content.connectedProjectIds.includes(project.projectId));
-    const name = shared ? primaryLockPrefix(primary.workspaceId, primary.projectId) + creation : null;
+    const name = primary && activePrimaryProjectIds(primary.workspaceId, primary.projectId, content.connectedProjectIds).length
+        ? primaryLockPrefix(primary.workspaceId, primary.projectId) + creation : null;
     const previous = privatePrimaryLocks.get(content.videoContentId);
     if (previous?.name === name) return;
     previous?.release();
@@ -725,6 +730,8 @@ export function replaceProject(project: ProjectDetail, source: ProjectChangeSour
         stateChangedTimes.set(project.projectId, project.updatedAt);
     }
     projects = projects.map(item => item.projectId === project.projectId ? cloneProject(project) : item);
+    // 비공개 영상의 마지막 후보를 보관하거나 복원하면 다른 탭의 삭제 가능 여부도 바뀝니다.
+    if (previous && previous.archivedAt !== project.archivedAt) project.videoContents.forEach(trackPrivatePrimary);
     if (previous) notifyProjectChange(previous, project, source);
 }
 
@@ -887,7 +894,7 @@ function preparePrimaryReassignments(project: ProjectDetail, deletion: MockOwned
         const content = project.videoContents.find(item => item.videoContentId === entry.videoContentId);
         if (!content || content.primaryProjectId !== project.projectId) return null;
         const replacement = findSyncedProject(project.workspaceId, entry.replacement);
-        if (replacement?.projectId === project.projectId) return null;
+        if (replacement && (replacement.projectId === project.projectId || replacement.archivedAt !== null)) return null;
         if (!replacement) {
             const { creation, replacement: ref } = entry;
             const owner = members.find(item => item.workspaceMemberId === entry.ownerWorkspaceMemberId
@@ -901,8 +908,7 @@ function preparePrimaryReassignments(project: ProjectDetail, deletion: MockOwned
     // 수신 탭에만 남은 연결이 있으면 대표 변경을 생략한 채 원본만 삭제하지 않습니다.
     for (const content of project.videoContents) {
         if (content.primaryProjectId === project.projectId && !entries.has(content.videoContentId)
-            && content.connectedProjectIds.some(id => id !== project.projectId
-                && projects.some(item => item.workspaceId === project.workspaceId && item.projectId === id))) return null;
+            && activePrimaryProjectIds(project.workspaceId, project.projectId, content.connectedProjectIds).length) return null;
     }
     return { entries, recoveries };
 }

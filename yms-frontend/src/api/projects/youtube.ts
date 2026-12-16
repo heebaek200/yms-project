@@ -531,6 +531,8 @@ function changePrimaryProject(
     const crossesGroupBoundary = oldPrimary.projectGroupId !== newPrimary.projectGroupId;
     if (crossesGroupBoundary && !isWorkspaceManager(workspaceId, context)) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
     if (!crossesGroupBoundary && (!canManageProject(oldPrimary, context) || !canManageProject(newPrimary, context))) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '현재와 새 성과 집계 프로젝트를 모두 관리할 수 있어야 합니다.', errors: null };
+    // 권한과 버전은 동일하게 검사하되 같은 대표를 다시 요청하면 이력과 탭 간 신호를 만들지 않습니다.
+    if (oldPrimary.projectId === newPrimary.projectId) return successDetail(workspaceId, projectId, context, '이미 성과 집계 프로젝트입니다.');
     if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !request.confirmContentPerformanceMove) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
     const change: MockVideoUpdate = {
         ...videoIdentity(target.content), anchor: projectIdentity(target.project), changedAt: new Date().toISOString(),

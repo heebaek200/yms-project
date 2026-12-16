@@ -318,6 +318,80 @@ test('중복 연결은 현재 버전일 때만 성공하고 오래된 버전이�
     assert.equal(data(await connect(1)).videoContents[0].version, 1);
 });
 
+test('보관 연결만 남으면 새 대표를 받지 않고 삭제된 대표와 성과 이력을 양쪽 탭에 유지한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    const before = snapshot(source);
+    const invalid = await source.projects.deleteWorkspaceProject(1, 11, owner, reassign(101, 12));
+    assert.equal(invalid.errorCode, 'PRIMARY_PROJECT_REASSIGNMENT_REQUIRED');
+    assert.deepEqual(snapshot(source), before);
+    const original = source.store.readProject(1, 12).videoContents[0];
+    data(await source.projects.deleteWorkspaceProject(1, 11, owner));
+    deliver(target);
+    for (const tab of [source, target]) {
+        assert.equal(tab.store.readProject(1, 11), null);
+        assert.deepEqual(tab.store.readProject(1, 12).videoContents[0], original);
+    }
+});
+
+test('다른 탭에서만 연결한 마지막 후보의 보관과 복원에 따라 대표 지정 의무가 바뀐다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    window.navigator = globalThis.navigator;
+    data(await target.youtube.createProjectVideoContent(1, 15, { title: '내부본', videoType: 'LONG' }, owner));
+    data(await target.youtube.connectVideoContentProject(1, 15, 102, 11, 0, owner));
+    deliver(source);
+    data(await source.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    deliver(target);
+    for (const archived of [true, false, true]) {
+        data(await source.projects.setWorkspaceProjectArchived(1, 11, archived, owner));
+        deliver(target);
+        assert.equal(Boolean(target.store.readProject(1, 11).archivedAt), archived);
+        // 잠금의 보유 Promise가 완료되고 Web Locks에 해제 결과가 반영된 뒤 조회합니다.
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(await source.store.hasOtherTabPrimary(1, 15), !archived);
+    }
+    data(await source.projects.deleteWorkspaceProject(1, 15, owner));
+    deliver(target);
+    assert.equal(target.store.readProject(1, 15), null);
+    const video = target.store.readProject(1, 11).videoContents.find(item => item.videoContentId === 102);
+    assert.equal(video.primaryProjectId, 15);
+});
+
+test('중복·대상 외·잘못된 ID의 대표 재지정 요청은 삭제와 이력 변경 전에 거부한다', async t => {
+    const tab = await openTab(t);
+    data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    const before = snapshot(tab);
+    const first = { videoContentId: 101, newPrimaryProjectId: 15 };
+    for (const [id, items] of [
+        [11, [first, first]], [11, [{ ...first, newPrimaryProjectId: 12 }, first]],
+        [15, [{ ...first, newPrimaryProjectId: 11 }]], [11, [first, { ...first, videoContentId: 999 }]],
+        [11, [{ ...first, newPrimaryProjectId: 0 }]], [11, [null]]
+    ]) {
+        const result = await tab.projects.deleteWorkspaceProject(1, id, owner, {
+            primaryProjectReassignments: items, confirmContentPerformanceMove: true
+        });
+        assert.equal(result.errorCode, 'INVALID_INPUT_VALUE');
+        assert.deepEqual(snapshot(tab), before);
+    }
+});
+
+test('현재 대표 재지정은 버전을 먼저 검증하고 성공해도 새 버전·이력·동기화 신호를 만들지 않는다', async t => {
+    const tab = await openTab(t);
+    data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    const before = snapshot(tab);
+    captureChanges(t);
+    window.localStorage.setItem = () => { throw Error('변경 신호 발행 금지'); };
+    const repeat = expectedVersion => tab.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+        newPrimaryProjectId: 11, expectedVersion, changeReasonType: 'MERGED'
+    }, owner);
+    assert.equal((await repeat(0)).errorCode, 'VIDEO_CONTENT_VERSION_CONFLICT');
+    assert.equal(data(await repeat(1)).videoContents[0].version, 1);
+    assert.deepEqual(snapshot(tab), before);
+});
+
 test('동기화 저장 실패 시 영상 연결과 대표 이전, 삭제 이력이 두 탭 모두에서 그대로 유지된다', async t => {
     const source = await openTab(t);
     const target = await openTab(t);
