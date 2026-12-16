@@ -5,44 +5,51 @@ shopt -s inherit_errexit
 owner=heebaek200
 web=ghcr.io/$owner/yms-frontend
 api=ghcr.io/$owner/yms-backend
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
 
-# 최초 게시 전에는 패키지가 없을 수 있다. 그 밖의 조회 오류는 게시를 중단한다.
+# 패키지 부재와 읽기 권한 부족은 모두 404일 수 있다. CI에서는 새 패키지를 만들지 않는다.
 check_private() {
-  local response status
-  response=$(mktemp)
-  status=$(curl -sS -o "$response" -w '%{http_code}' \
+  local package=${1##*/} status
+  status=$(curl -sS -o "$tmp/response" -w '%{http_code}' \
     -H "Authorization: Bearer $GH_TOKEN" \
-    "$GITHUB_API_URL/users/$owner/packages/container/${1##*/}")
-  if [[ $status == 404 && $2 == initial ]]; then
-    return 0
-  fi
-  if [[ $status != 200 ]] || ! node -e 'if (JSON.parse(require("fs").readFileSync(0)).visibility !== "private") process.exit(1)' < "$response"; then
-    echo "::error::Cannot confirm private visibility for $1 (HTTP $status)" >&2
+    "$GITHUB_API_URL/users/$owner/packages/container/$package")
+  if [[ $status != 200 ]] || ! node -e '
+    try {
+      const pkg = JSON.parse(require("fs").readFileSync(0, "utf8"));
+      if (pkg.name !== process.argv[1] || pkg.package_type !== "container" ||
+          pkg.owner?.login !== process.argv[2] || pkg.visibility !== "private") process.exit(1);
+    } catch { process.exit(1); }
+  ' "$package" "$owner" < "$tmp/response"; then
+    echo "::error::Cannot confirm private GHCR package $1 (HTTP $status). Check visibility and Actions access." >&2
     exit 1
   fi
 }
 
-for image in "$web" "$api"; do
-  check_private "$image" initial
-done
+# 두 대상이 모두 준비되기 전에는 어느 쪽도 게시하지 않는다.
+check_private "$web"
+check_private "$api"
+if [[ ${1:-} == --check-only ]]; then exit 0; fi
+[[ $# == 0 ]] || exit 2
 printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-trap 'docker logout ghcr.io' EXIT
+trap 'rm -rf -- "$tmp"; docker logout ghcr.io' EXIT
 
 # 커밋 태그가 가리키는 원격 매니페스트와 push 결과가 일치해야 한다.
 publish() {
-  local ref="$1:$GITHUB_SHA" log digest remote
-  log=$(mktemp)
+  local ref="$1:$GITHUB_SHA" log="$tmp/push" digest remote
+  check_private "$1"
   docker push "$ref" | tee "$log" >&2
   digest=$(sed -nE 's/.*digest: sha256:([0-9a-f]{64}).*/\1/p' "$log")
   [[ $digest =~ ^[0-9a-f]{64}$ ]]
   remote=$(docker buildx imagetools inspect "$ref" | awk '/^Digest:/ {print $2}')
   [[ $remote == "sha256:$digest" ]]
-  check_private "$1" published
+  check_private "$1"
   printf '%s' "$digest"
 }
 
 web_sha=$(publish "$web")
 api_sha=$(publish "$api")
+check_private "$web"
 cat >> "$GITHUB_STEP_SUMMARY" <<EOF
 ### release.env
 
