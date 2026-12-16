@@ -22,7 +22,10 @@ export type DeletedProjectFinance = Pick<
     | 'workerAmount'
     | 'videoContents'
 >;
-let deletedProjectFinance: DeletedProjectFinance[] = [];
+// 삭제된 대표의 탭 간 식별자와 변경 이력에 필요한 그룹명은 내부에만 보존합니다.
+let deletedProjectFinance: (DeletedProjectFinance & {
+    identity: ProjectIdentity; projectGroupName: string | null
+})[] = [];
 
 // 프로젝트·프로젝트 그룹·멤버 제외 검증이 같은 Mock 데이터를 사용하도록 한 저장소에서 관리합니다.
 let projects: ProjectDetail[] = [
@@ -358,6 +361,25 @@ export function findSyncedProject(workspaceId: number, ref: ProjectIdentity) {
     return project && projectIdentity(project).createdAt === ref.createdAt ? project : null;
 }
 
+/** 영상에 실제로 연결된 기존 대표만 확인합니다. 삭제된 대표는 이력용으로만 사용합니다. */
+export function readVideoPrimary(
+    workspaceId: number, content: ProjectDetail['videoContents'][number], expected?: ProjectIdentity
+) {
+    const id = content.primaryProjectId;
+    if (!content.connectedProjectIds.includes(id)) return null;
+    const current = projects.find(item => item.workspaceId === workspaceId && item.projectId === id);
+    const historical = !current && deletedProjectFinance.find(item => item.workspaceId === workspaceId
+        && item.projectId === id && item.videoContents.some(video =>
+            video.videoContentId === content.videoContentId && video.primaryProjectId === id));
+    const source = current ? { project: current, identity: projectIdentity(current), deleted: false as const }
+        : historical ? { project: historical, identity: historical.identity, deleted: true as const } : null;
+    if (!source) return null;
+    const { identity } = source;
+    if (expected && (expected.createdAt !== identity.createdAt || expected.creationId !== identity.creationId
+        || (!identity.creationId && expected.projectId !== identity.projectId))) return null;
+    return source;
+}
+
 export type MockParticipationChange = {
     project: ProjectIdentity;
     action: 'ADD' | 'PERMISSION' | 'REMOVE';
@@ -463,7 +485,7 @@ export type MockOwnedProjectDeletion = ProjectIdentity & {
     primaryReassignments: {
         videoContentId: number;
         videoCreationId?: string;
-        replacement: ProjectIdentity;
+        replacement: MockProjectState;
         creation?: MockProjectCreation;
         ownerWorkspaceMemberId: number;
         ownerUserId: number;
@@ -860,7 +882,8 @@ export function projectDeletionChange(
         if (!replacement) continue;
         const owner = replacement.members.find(item => item.workspaceMemberId === replacement.ownerWorkspaceMemberId);
         primaryReassignments.push({
-            videoContentId: content.videoContentId, replacement: projectIdentity(replacement), version: content.version + 1,
+            videoContentId: content.videoContentId, version: content.version + 1,
+            replacement: projectStateChange(replacement, lastStateChange(replacement)),
             videoCreationId: videoCreationIds.get(content.videoContentId), creation: readProjectCreation(replacement),
             ownerWorkspaceMemberId: replacement.ownerWorkspaceMemberId, ownerUserId: owner?.userId ?? 0,
             history: {
@@ -881,10 +904,12 @@ export function projectDeletionChange(
 
 /** 원본을 바꾸기 전에 모든 대표의 식별자와 복구 가능 여부를 확인합니다. */
 function preparePrimaryReassignments(project: ProjectDetail, deletion: MockOwnedProjectDeletion, members: WorkspaceMember[]) {
-    const recoveries = new Map<string, { creation: MockProjectCreation; owner: WorkspaceMember }>();
+    const recoveries = new Map<string, { creation: MockProjectCreation; owner: WorkspaceMember; state: MockProjectState }>();
+    const states = new Map<number, MockProjectState>();
     const entries = new Map<number, MockOwnedProjectDeletion['primaryReassignments'][number]>();
     for (const entry of deletion.primaryReassignments) {
-        if (!entry?.replacement || !isTransferTime(entry.history?.changedAt)
+        if (!validProjectState(entry?.replacement) || entry.replacement.archivedAt !== null
+            || !isTransferTime(entry.history?.changedAt) || Date.parse(entry.replacement.stateChangedAt) > Date.parse(entry.history.changedAt)
             || entry.history.fromProjectId !== deletion.projectId || entry.history.toProjectId !== entry.replacement.projectId
             || entry.history.reasonType !== 'CONNECTION_CORRECTION' || typeof entry.history.changedByName !== 'string'
             || typeof entry.history.fromProjectName !== 'string' || typeof entry.history.toProjectName !== 'string'
@@ -894,14 +919,19 @@ function preparePrimaryReassignments(project: ProjectDetail, deletion: MockOwned
         const content = project.videoContents.find(item => item.videoContentId === entry.videoContentId);
         if (!content || content.primaryProjectId !== project.projectId) return null;
         const replacement = findSyncedProject(project.workspaceId, entry.replacement);
-        if (replacement && (replacement.projectId === project.projectId || replacement.archivedAt !== null)) return null;
-        if (!replacement) {
+        if (replacement) {
+            if (replacement.projectId === project.projectId) return null;
+            // 이탈 뒤 연 탭은 보관 해제 알림을 놓칠 수 있습니다. 삭제 후 다시 보관했다면 최신 상태를 유지합니다.
+            if (Date.parse(entry.replacement.stateChangedAt) > Date.parse(lastStateChange(replacement))) {
+                states.set(replacement.projectId, entry.replacement);
+            }
+        } else {
             const { creation, replacement: ref } = entry;
             const owner = members.find(item => item.workspaceMemberId === entry.ownerWorkspaceMemberId
                 && item.userId === entry.ownerUserId && item.status === 'ACTIVE');
             if (!owner || !creation || !validProjectSnapshot(creation) || !ref.creationId || hasProjectCreation(ref.creationId)
-                || creation.creationId !== ref.creationId || creation.createdAt !== ref.createdAt) return null;
-            recoveries.set(ref.creationId, { creation, owner });
+                || creation.creationId !== ref.creationId || creation.createdAt !== ref.createdAt || creation.status !== ref.status) return null;
+            recoveries.set(ref.creationId, { creation, owner, state: ref });
         }
         entries.set(entry.videoContentId, entry);
     }
@@ -910,7 +940,7 @@ function preparePrimaryReassignments(project: ProjectDetail, deletion: MockOwned
         if (content.primaryProjectId === project.projectId && !entries.has(content.videoContentId)
             && activePrimaryProjectIds(project.workspaceId, project.projectId, content.connectedProjectIds).length) return null;
     }
-    return { entries, recoveries };
+    return { entries, recoveries, states };
 }
 
 /** 대표 변경을 탭별 프로젝트 번호로 환산하고 각 탭의 게시물과 성과 원본을 유지합니다. */
@@ -918,9 +948,20 @@ function applyPrimaryReassignments(
     project: ProjectDetail, plan: NonNullable<ReturnType<typeof preparePrimaryReassignments>>
 ) {
     const affected = new Map<number, ProjectDetail | null>();
-    for (const { creation, owner } of plan.recoveries.values()) {
-        const created = insertProject(project.workspaceId, creation, owner, { archivedAt: null }, null);
+    for (const { creation, owner, state } of plan.recoveries.values()) {
+        const created = insertProject(project.workspaceId, creation, owner, state, null);
         affected.set(created.projectId, null);
+    }
+    // 모든 재지정 검증이 끝난 뒤에만 상태를 반영하고 영상 연결까지 마친 후 구독자에게 알립니다.
+    if (plan.states.size) {
+        projects = projects.map(current => {
+            const state = plan.states.get(current.projectId);
+            if (!state) return current;
+            affected.set(current.projectId, current);
+            stateChangedTimes.set(current.projectId, state.stateChangedAt);
+            return { ...current, status: state.status, statusHistory: state.statusHistory, archivedAt: state.archivedAt };
+        });
+        for (const previous of affected.values()) previous?.videoContents.forEach(trackPrivatePrimary);
     }
     for (const content of project.videoContents) {
         const entry = plan.entries.get(content.videoContentId);
@@ -972,11 +1013,13 @@ export function removeProject(
         // 일반 조회에서 제거한 뒤에도 공통 원장의 직접 항목과 정산 집계에 연결할 출처를 보존합니다.
         deletedProjectFinance = [...deletedProjectFinance, {
             projectId: target.projectId,
+            identity: projectIdentity(target),
             workspaceId: target.workspaceId,
             title: target.title,
             channelId: target.channelId,
             channelName: channelNameAtDeletion ?? target.channelName,
             projectGroupId: target.projectGroupId,
+            projectGroupName: target.projectGroupName,
             status: target.status,
             archivedAt: target.archivedAt,
             workerAmount: target.workerAmount,
@@ -997,7 +1040,7 @@ export function removeProject(
 export function readDeletedProjectFinance(workspaceId: number): DeletedProjectFinance[] {
     return deletedProjectFinance
         .filter(project => project.workspaceId === workspaceId)
-        .map(project => ({
+        .map(({ identity: _identity, projectGroupName: _groupName, ...project }) => ({
             ...project,
             videoContents: project.videoContents.map(cloneVideoContent)
         }));
@@ -1007,7 +1050,8 @@ export function readDeletedProjectFinance(workspaceId: number): DeletedProjectFi
 export function readDeletedProjectFinanceByGroup(projectGroupId: number) {
     return deletedProjectFinance
         .filter(project => project.projectGroupId === projectGroupId)
-        .map(project => ({ ...project, ...readProjectDirectAmounts(project.workspaceId, project.projectId) }));
+        .map(({ identity: _identity, projectGroupName: _groupName, ...project }) =>
+            ({ ...project, ...readProjectDirectAmounts(project.workspaceId, project.projectId) }));
 }
 
 /** 통합 재무 목록의 삭제된 프로젝트 출처를 조회합니다. */

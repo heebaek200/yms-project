@@ -4,7 +4,7 @@ import type {
 } from '../../types/project';
 import type { WorkspaceMember } from '../../types/workspaceSettings';
 import { findWorkspaceChannel } from '../workspaces/channels';
-import { findSyncedProject, readProject, replaceVideoContent, videoIdentity, type ProjectIdentity } from './projectStore';
+import { findSyncedProject, readProject, readVideoPrimary, replaceVideoContent, videoIdentity, type ProjectIdentity } from './projectStore';
 
 export const PRIMARY_REASON_TYPES = new Set<PrimaryProjectChangeReasonType>(['MERGED', 'CONNECTION_CORRECTION', 'PERFORMANCE_ATTRIBUTION', 'OTHER']);
 
@@ -94,7 +94,7 @@ export function editedVideo(content: VideoContent, title: string, videoType: Pro
 /** 다른 탭의 번호는 각 탭의 프로젝트 식별자로 변환한 뒤 대표 변경 이력에 남깁니다. */
 export function reassignedVideo(
     content: VideoContent, change: Extract<MockVideoUpdate, { action: 'PRIMARY' }>,
-    from: ProjectDetail, to: ProjectDetail, changedByName: string
+    from: Pick<ProjectDetail, 'projectId' | 'title' | 'projectGroupId' | 'projectGroupName'>, to: ProjectDetail, changedByName: string
 ): VideoContent {
     return {
         ...content, primaryProjectId: to.projectId, version: change.version,
@@ -132,13 +132,15 @@ export function receiveVideoUpdate(
         applyVideoUpdate(change, { ...next, version: Math.max(next.version, change.version) }, 'remote');
         return true;
     } else if (change.action === 'PRIMARY' && change.from && change.to) {
-        const from = findSyncedProject(workspaceId, change.from);
+        const previous = readVideoPrimary(workspaceId, content, change.from);
         const to = findSyncedProject(workspaceId, change.to);
-        if (!from || !to || to.archivedAt || content.primaryProjectId !== from.projectId || change.version !== content.version + 1
+        if (!previous || !to || to.archivedAt || (!previous.deleted && previous.project.archivedAt)
+            || content.primaryProjectId === to.projectId || change.version !== content.version + 1
             || !content.connectedProjectIds.includes(to.projectId) || !PRIMARY_REASON_TYPES.has(change.reasonType)
             || (change.reason !== null && (typeof change.reason !== 'string' || change.reason.length > 255))
-            || (!manager && (from.projectGroupId !== to.projectGroupId || !participates(from, true) || !participates(to, true)))) return;
-        applyVideoUpdate(change, reassignedVideo(content, change, from, to, actor.name), 'remote');
+            || (!manager && (previous.deleted || previous.project.projectGroupId !== to.projectGroupId
+                || !participates(previous.project, true) || !participates(to, true)))) return;
+        applyVideoUpdate(change, reassignedVideo(content, change, previous.project, to, actor.name), 'remote');
         return true;
     }
 }

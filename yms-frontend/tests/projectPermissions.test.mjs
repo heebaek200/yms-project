@@ -630,6 +630,30 @@ async function releaseOwnershipAndDepart(tab, status, deleteLast = false) {
 }
 
 for (const status of ['REMOVED', 'LEFT']) {
+    test(`보관 해제 직후 대표를 이전하고 삭제한 프로젝트는 이탈(${status}) 후 연 탭의 재가입과 재탈퇴를 막지 않는다`, async t => {
+        const { target, task } = await openLateWorkspaceTab(t, async source => {
+            data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+            data(await source.projects.deleteWorkspaceProject(1, 11, owner, {
+                primaryProjectReassignments: [{ videoContentId: 101, newPrimaryProjectId: 12 }]
+            }));
+            data(await source.members.addProjectMembers(1, 15, { workspaceMemberIds: [104], permissionLevel: 'EDIT' }, owner));
+            data(await source.members.transferProjectOwnership(1, 15, 1500104, owner));
+            if (status === 'REMOVED') data(await source.workspaces.removeWorkspaceMember(1, 101, coOwner.userId, 'OWNER'));
+            else data(await source.workspaces.leaveWorkspace(1, owner.userId));
+        });
+        denied(task);
+        assert.equal((await target.projects.getWorkspaceProject(1, 11, coOwner)).errorCode, 'PROJECT_NOT_FOUND');
+        const replacement = data(await target.projects.getWorkspaceProject(1, 12, coOwner));
+        assert.equal(replacement.archivedAt, null);
+        const video = replacement.videoContents[0];
+        assert.equal(video.primaryProjectId, 12);
+        assert.equal(video.version, 1);
+        assert.deepEqual(video.primaryProjectHistory.map(item => item.toProjectId), [11, 12]);
+        assert.equal(data(target.workspaces.activateMockWorkspaceMember(1, returningOwner)).ownedProjectCount, 0);
+        denied(await target.projects.getWorkspaceProject(1, 12, owner));
+        data(await target.workspaces.leaveWorkspace(1, owner.userId));
+    });
+
     test(`제작팀 접근 상실(${status}) 뒤 연 탭은 해당 팀 작업과 프로젝트를 조회할 수 없다`, async t => {
         const { target, task, removed } = await openLateWorkspaceTab(t, source => releaseOwnershipAndDepart(source, status));
         assert.deepEqual(removed, [1]);

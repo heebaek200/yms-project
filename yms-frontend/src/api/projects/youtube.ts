@@ -27,6 +27,7 @@ import {
     projectIdentity,
     readProject,
     readProjects,
+    readVideoPrimary,
     readWorkspaceVideoContents,
     registerVideoCreation,
     replaceProject,
@@ -427,6 +428,38 @@ export async function deleteProjectVideoContent(workspaceId: number, projectId: 
     return successDetail(workspaceId, projectId, context, '콘텐츠를 삭제했습니다.');
 }
 
+/** 접근이 확인된 프로젝트의 선택지에는 제목·그룹과 연결 관리에 필요한 상태만 제공합니다. */
+function videoProjectCandidate(
+    project: ProjectDetail, target: { project: ProjectDetail; content: VideoContent }, context: YouTubeContext
+): VideoContentProjectCandidate {
+    return {
+        projectId: project.projectId, title: project.title, projectGroupId: project.projectGroupId,
+        projectGroupName: project.projectGroupName, archived: project.archivedAt !== null,
+        connected: target.content.connectedProjectIds.includes(project.projectId),
+        primary: target.content.primaryProjectId === project.projectId,
+        canManage: target.project.archivedAt === null && project.archivedAt === null && canManageProject(project, context)
+    };
+}
+
+/** 변경 창을 열거나 탭 간 변경을 반영할 때 기존 대표와 후보의 최신 관리 권한을 확인합니다. */
+export function readPrimaryProjectCandidates(
+    workspaceId: number, projectId: number, videoContentId: number, context: YouTubeContext
+): VideoContentProjectCandidate[] | null {
+    const target = findWritableContent(workspaceId, projectId, videoContentId, context);
+    if (!target) return null;
+    const previous = readVideoPrimary(workspaceId, target.content);
+    const manager = isWorkspaceManager(workspaceId, context);
+    if (!previous || (!previous.deleted && previous.project.archivedAt)
+        || (!manager && (previous.deleted || !canManageProject(previous.project, context)))) return null;
+    return target.content.connectedProjectIds.flatMap(id => {
+        if (id === previous.project.projectId) return [];
+        const project = readProject(workspaceId, id);
+        if (!project || (!manager && project.projectGroupId !== previous.project.projectGroupId)) return [];
+        const candidate = videoProjectCandidate(project, target, context);
+        return candidate.canManage ? [candidate] : [];
+    }).sort((a, b) => a.projectId - b.projectId);
+}
+
 /** 연결 현황과 현재 사용자가 연결할 수 있는 Project 후보를 반환합니다. */
 export async function getVideoContentProjectCandidates(
     workspaceId: number,
@@ -451,15 +484,9 @@ export async function getVideoContentProjectCandidates(
     const candidates: VideoContentProjectCandidate[] = [];
     for (const project of readProjects()) {
         if (project.workspaceId !== workspaceId || !canViewProject(project, context)) continue;
-        const connected = target.content.connectedProjectIds.includes(project.projectId);
-        const canManage = target.project.archivedAt === null && project.archivedAt === null && canManageProject(project, context);
-        const item = {
-            projectId: project.projectId, title: project.title, projectGroupId: project.projectGroupId,
-            projectGroupName: project.projectGroupName, archived: project.archivedAt !== null, connected,
-            primary: target.content.primaryProjectId === project.projectId, canManage
-        };
-        if (connected) connectedProjects.push(item);
-        else if (canManage && project.title.toLowerCase().includes(normalizedKeyword)) candidates.push(item);
+        const item = videoProjectCandidate(project, target, context);
+        if (item.connected) connectedProjects.push(item);
+        else if (item.canManage && project.title.toLowerCase().includes(normalizedKeyword)) candidates.push(item);
     }
     const pageSize = Number.isInteger(size) && size > 0 ? Math.min(size, 100) : 20;
     const totalCount = candidates.length;
@@ -521,22 +548,29 @@ function changePrimaryProject(
     workspaceId: number, projectId: number, videoContentId: number, request: ChangePrimaryProjectRequest, context: YouTubeContext
 ): MutationResponse {
     const target = findWritableContent(workspaceId, projectId, videoContentId, context);
-    const oldPrimary = target ? readProject(workspaceId, target.content.primaryProjectId) : null;
+    const previous = target && readVideoPrimary(workspaceId, target.content);
     const newPrimary = target ? readProject(workspaceId, request.newPrimaryProjectId) : null;
-    if (!target || !oldPrimary || !newPrimary || newPrimary.archivedAt || !target.content.connectedProjectIds.includes(request.newPrimaryProjectId)) return { success: false, errorCode: 'PROJECT_NOT_LINKED_TO_VIDEO_CONTENT', message: '연결된 활성 프로젝트만 성과 집계 대상으로 지정할 수 있습니다.', errors: null };
+    if (!target || !previous || !newPrimary || !target.content.connectedProjectIds.includes(request.newPrimaryProjectId)) return { success: false, errorCode: 'PROJECT_NOT_LINKED_TO_VIDEO_CONTENT', message: '연결된 활성 프로젝트만 성과 집계 대상으로 지정할 수 있습니다.', errors: null };
+    const manager = isWorkspaceManager(workspaceId, context);
+    if (!manager && (previous.deleted || !canManageProject(previous.project, context) || !canManageProject(newPrimary, context))) {
+        return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '현재와 새 성과 집계 프로젝트를 모두 관리할 수 있어야 합니다.', errors: null };
+    }
+    if (newPrimary.archivedAt || (!previous.deleted && previous.project.archivedAt)) {
+        return { success: false, errorCode: 'ARCHIVED_PROJECT_VIDEO_CONTENT_CHANGE_FORBIDDEN', message: '보관된 프로젝트를 복원한 후 성과 집계 프로젝트를 변경해 주세요.', errors: null };
+    }
     if (request.expectedVersion !== target.content.version) return { success: false, errorCode: 'VIDEO_CONTENT_VERSION_CONFLICT', message: '다른 사용자가 콘텐츠를 먼저 변경했습니다. 최신 내용을 다시 불러와 주세요.', errors: null };
     if (!PRIMARY_REASON_TYPES.has(request.changeReasonType)) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '변경 사유를 선택해 주세요.', errors: [{ field: 'changeReasonType', value: request.changeReasonType, reason: '허용된 사유 필요' }] };
     const reason = request.changeReason?.trim() || null;
     if (reason && reason.length > 255) return { success: false, errorCode: 'INVALID_INPUT_VALUE', message: '사유 메모는 255자 이하로 입력해 주세요.', errors: [{ field: 'changeReason', value: reason, reason: '255자 이하' }] };
+    const oldPrimary = previous.project;
     const crossesGroupBoundary = oldPrimary.projectGroupId !== newPrimary.projectGroupId;
-    if (crossesGroupBoundary && !isWorkspaceManager(workspaceId, context)) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
-    if (!crossesGroupBoundary && (!canManageProject(oldPrimary, context) || !canManageProject(newPrimary, context))) return { success: false, errorCode: 'PRIMARY_PROJECT_EDIT_FORBIDDEN', message: '현재와 새 성과 집계 프로젝트를 모두 관리할 수 있어야 합니다.', errors: null };
+    if (crossesGroupBoundary && !manager) return { success: false, errorCode: 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED', message: '프로젝트 그룹 경계를 넘는 변경은 제작팀 소유자 또는 관리자만 할 수 있습니다.', errors: null };
     // 권한과 버전은 동일하게 검사하되 같은 대표를 다시 요청하면 이력과 탭 간 신호를 만들지 않습니다.
     if (oldPrimary.projectId === newPrimary.projectId) return successDetail(workspaceId, projectId, context, '이미 성과 집계 프로젝트입니다.');
     if (crossesGroupBoundary && target.content.cumulativePerformance.includedPublicationCount > 0 && !request.confirmContentPerformanceMove) return { success: false, errorCode: 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED', message: '성과 집계 프로젝트를 바꾸면 콘텐츠 성과가 새 프로젝트 그룹으로 이동합니다. 실제 비용·수익은 이동하지 않습니다.', errors: null };
     const change: MockVideoUpdate = {
         ...videoIdentity(target.content), anchor: projectIdentity(target.project), changedAt: new Date().toISOString(),
-        action: 'PRIMARY', from: projectIdentity(oldPrimary), to: projectIdentity(newPrimary),
+        action: 'PRIMARY', from: previous.identity, to: projectIdentity(newPrimary),
         reasonType: request.changeReasonType, reason
     };
     return saveVideoUpdate(workspaceId, projectId, context, change,

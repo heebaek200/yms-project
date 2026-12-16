@@ -335,6 +335,105 @@ test('보관 연결만 남으면 새 대표를 받지 않고 삭제된 대표와
     }
 });
 
+test('대표 후보 보관·복원은 다른 후보를 유지하고 현재 대표 보관 시 변경을 차단한다', async t => {
+    const tab = await openTab(t);
+    data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    const candidates = () => tab.youtube.readPrimaryProjectCandidates(1, 15, 101, owner)?.map(item => item.projectId);
+    assert.deepEqual(candidates(), [15]);
+    data(await tab.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+    assert.deepEqual(candidates(), [12, 15]);
+    data(await tab.projects.setWorkspaceProjectArchived(1, 12, true, owner));
+    assert.deepEqual(candidates(), [15]);
+    data(await tab.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    data(await tab.projects.setWorkspaceProjectArchived(1, 11, true, owner));
+    assert.equal(tab.youtube.readPrimaryProjectCandidates(1, 15, 101, owner), null);
+});
+
+test('대표 삭제 후 활성 프로젝트를 연결하면 관리자가 역사적 대표를 바꾸고 성과는 한 번만 이전한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.projects.deleteWorkspaceProject(1, 11, owner));
+    data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+    data(await source.youtube.connectVideoContentProject(1, 12, 101, 15, 0, owner));
+    deliver(target);
+    const before = snapshot(source);
+    const request = { newPrimaryProjectId: 15, expectedVersion: 1, changeReasonType: 'MERGED', changeReason: '집계 재개' };
+    const change = options => source.youtube.changeVideoContentPrimaryProject(1, 12, 101, { ...request, ...options }, owner);
+    assert.equal((await change({ expectedVersion: 0 })).errorCode, 'VIDEO_CONTENT_VERSION_CONFLICT');
+    assert.equal((await change({})).errorCode, 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED');
+    assert.deepEqual(snapshot(source), before);
+    data(await change({ confirmContentPerformanceMove: true }));
+    deliver(target);
+    for (const tab of [source, target]) {
+        assert.equal(tab.store.readProject(1, 11), null);
+        const video = data(await tab.projects.getWorkspaceProject(1, 12, owner)).videoContents[0];
+        assert.equal(video.primaryProjectId, 15);
+        assert.equal(video.version, 2);
+        assert.deepEqual(video.primaryProjectHistory.map(item => item.toProjectId), [11, 15]);
+        const last = video.primaryProjectHistory.at(-1);
+        assert.equal(last.fromProjectId, 11);
+        assert.equal(last.fromProjectGroupName, '신제품 카메라 협찬');
+        assert.equal(last.reason, '집계 재개');
+        const metrics = data(await tab.analytics.getWorkspaceAnalytics(1, owner.userId, { scopeType: 'PROJECT', projectId: 15 }));
+        assert.equal(metrics.contentMetrics.cumulative.viewCount, 170000);
+        assert.equal(metrics.publicationSync.length, 3);
+    }
+});
+
+test('복원된 단일 활성 연결도 역사적 대표를 대신할 수 있고 일반 편집자는 삭제된 대표에 접근할 수 없다', async t => {
+    const tab = await openTab(t);
+    data(await tab.projects.deleteWorkspaceProject(1, 11, owner));
+    data(await tab.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+    const request = { newPrimaryProjectId: 12, expectedVersion: 0, changeReasonType: 'CONNECTION_CORRECTION' };
+    const video = data(await tab.projects.getWorkspaceProject(1, 12, member)).videoContents[0];
+    assert.equal(video.primaryProjectId, null);
+    assert.deepEqual(video.primaryProjectHistory, []);
+    assert.equal(tab.youtube.readPrimaryProjectCandidates(1, 12, 101, member), null);
+    assert.deepEqual(tab.youtube.readPrimaryProjectCandidates(1, 12, 101, owner).map(item => item.projectId), [12]);
+    assert.equal((await tab.youtube.changeVideoContentPrimaryProject(1, 12, 101, request, member)).success, false);
+    const result = data(await tab.youtube.changeVideoContentPrimaryProject(1, 12, 101, request, owner));
+    assert.equal(result.videoContents[0].primaryProjectId, 12);
+});
+
+test('기존 대표가 보관 중이면 다른 활성 연결에서 시도한 대표 변경도 거부하고 복원 후 허용한다', async t => {
+    const tab = await openTab(t);
+    data(await tab.youtube.connectVideoContentProject(1, 11, 101, 15, 0, owner));
+    data(await tab.projects.updateWorkspaceProjectStatus(1, 11, 'UPLOADED', owner));
+    data(await tab.projects.setWorkspaceProjectArchived(1, 11, true, owner));
+    const before = snapshot(tab);
+    const change = () => tab.youtube.changeVideoContentPrimaryProject(1, 15, 101, {
+        newPrimaryProjectId: 15, expectedVersion: 1, changeReasonType: 'MERGED', confirmContentPerformanceMove: true
+    }, owner);
+    assert.equal((await change()).errorCode, 'ARCHIVED_PROJECT_VIDEO_CONTENT_CHANGE_FORBIDDEN');
+    assert.deepEqual(snapshot(tab), before);
+    data(await tab.projects.setWorkspaceProjectArchived(1, 11, false, owner));
+    assert.equal(data(await change()).videoContents[0].primaryProjectId, 15);
+});
+
+test('대표 삭제 직후 새 대표를 다시 보관하면 뒤늦게 받은 삭제 알림이 새 보관 상태를 덮지 않는다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+    data(await source.projects.deleteWorkspaceProject(1, 11, owner, reassign(101, 12)));
+    data(await source.projects.setWorkspaceProjectArchived(1, 12, true, owner));
+    const delayed = [];
+    deliver(target, change => {
+        if (change.kind !== 'DELETED') return true;
+        delayed.push(change);
+        return false;
+    });
+    for (const change of delayed) window.localStorage.setItem('yms-mock-workspace-membership-change', JSON.stringify(change));
+    deliver(target);
+    assert.equal(target.store.readProject(1, 11), null);
+    const project = target.store.readProject(1, 12);
+    assert.ok(project.archivedAt);
+    assert.equal(project.archivedAt, source.store.readProject(1, 12).archivedAt);
+    assert.equal(project.videoContents[0].primaryProjectId, 12);
+    assert.equal(project.videoContents[0].version, 1);
+});
+
 test('다른 탭에서만 연결한 마지막 후보의 보관과 복원에 따라 대표 지정 의무가 바뀐다', async t => {
     const source = await openTab(t);
     const target = await openTab(t);

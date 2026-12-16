@@ -14,6 +14,7 @@ import {
     deleteProjectVideoContent,
     disconnectVideoContentProject,
     getVideoContentProjectCandidates,
+    readPrimaryProjectCandidates,
     removeYouTubePublication,
     restoreYouTubePublication,
     syncYouTubePublication,
@@ -280,15 +281,20 @@ function ProjectsPage() {
             const previous = before && resolveProjectAccess(before, context.userId);
             const next = after && resolveProjectAccess(after, context.userId);
             if (previous?.canEdit === next?.canEdit && Boolean(before?.archivedAt) === Boolean(after?.archivedAt)) return;
-            const linked = readProject(changed.workspaceId, projectId)?.videoContents.some(content =>
-                content.connectedProjectIds.includes(changed.projectId));
+            const videos = readProject(changed.workspaceId, projectId)?.videoContents ?? [];
+            const linked = videos.some(content => content.connectedProjectIds.includes(changed.projectId));
             // 무관한 프로젝트가 새로 보이게 된 경우에는 기존 후보와 이력의 공개 범위가 줄지 않습니다.
             if (!linked && !previous) return;
             if (linked) latestConnectionRequestIdRef.current += 1;
             setYoutubeModal(state => {
-                // 새 프로젝트 생성이나 무관한 참여 변경으로 작성 중인 대표 변경 사유를 폐기하지 않습니다.
                 if (state?.kind === 'PRIMARY_FORM') {
-                    return state.content.connectedProjectIds.includes(changed.projectId) ? null : state;
+                    if (!linked) return state;
+                    const candidates = readPrimaryProjectCandidates(changed.workspaceId, projectId, state.content.videoContentId, context);
+                    if (!candidates) return null;
+                    // 사유는 사용자가 작성한 그대로 두고 무효가 된 대상만 해제합니다. 다른 대상으로 자동 변경하지 않습니다.
+                    return candidates.some(item => String(item.projectId) === state.projectId)
+                        ? { ...state, candidates }
+                        : { ...state, candidates, projectId: '', needsPerformanceConfirmation: false, error: null };
                 }
                 if (state?.kind === 'CONTENT_HISTORY') return null;
                 if (state?.kind === 'CONNECTIONS') {
@@ -301,6 +307,8 @@ function ProjectsPage() {
                 }
                 return state;
             });
+            // 후보의 보관 여부만 바뀌면 상세 본문과 저장 중인 요청은 그대로 두고 선택지만 갱신합니다.
+            if (previous?.canEdit === next?.canEdit && !videos.some(content => content.primaryProjectId === changed.projectId)) return;
             setDetail(null);
             void loadDetail();
             return;
@@ -339,7 +347,7 @@ function ProjectsPage() {
         }
         setDetail(null);
         void loadDetail();
-    }), [context.userId, currentWorkspace?.workspaceId, editingProject, initialForm.status, loadDetail, loadList, projectId]);
+    }), [context, currentWorkspace?.workspaceId, editingProject, initialForm.status, loadDetail, loadList, projectId]);
 
     useEffect(() => { void loadChannels(); }, [loadChannels]);
     useEffect(() => { if (projectId === null) void loadList(); else if (Number.isInteger(projectId)) void loadDetail(); else { latestReadRequestIdRef.current += 1; setLoading(false); setError({ message: '올바르지 않은 프로젝트 주소입니다.' }); } }, [loadDetail, loadList, projectId]);
@@ -724,13 +732,13 @@ function ProjectsPage() {
     };
 
     /** 대표 Project 변경 모달에 연결 Project 이름과 그룹을 준비합니다. */
-    const openPrimaryForm = async (content: VideoContentResponse) => {
+    const openPrimaryForm = (content: VideoContentResponse) => {
         if (!currentWorkspace || !detail) return;
-        const requestId = ++latestConnectionRequestIdRef.current;
-        const response = await getVideoContentProjectCandidates(currentWorkspace.workspaceId, detail.projectId, content.videoContentId, { size: 1 }, context);
-        if (requestId !== latestConnectionRequestIdRef.current || activeViewContextRef.current !== viewContextKey) return;
-        if (!response.success) { setFeedback({ type: 'error', message: response.message }); return; }
-        const candidates = response.data.connectedProjects.filter(item => !item.primary && item.canManage);
+        const candidates = readPrimaryProjectCandidates(currentWorkspace.workspaceId, detail.projectId, content.videoContentId, context);
+        if (!candidates) {
+            setFeedback({ type: 'error', message: '현재 성과 집계 프로젝트를 변경할 수 없습니다.' });
+            return;
+        }
         setYoutubeModal({ kind: 'PRIMARY_FORM', content, candidates, projectId: String(candidates[0]?.projectId ?? ''), reasonType: 'MERGED', reason: '', needsPerformanceConfirmation: false, error: null });
     };
 
@@ -741,9 +749,15 @@ function ProjectsPage() {
         const response = await changeVideoContentPrimaryProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { newPrimaryProjectId: Number(youtubeModal.projectId), changeReasonType: youtubeModal.reasonType, changeReason: youtubeModal.reason || null, expectedVersion: youtubeModal.content.version, confirmContentPerformanceMove: youtubeModal.needsPerformanceConfirmation }, context);
         setYoutubeSubmitting(false);
         if (response.success) { applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
-        else if (response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED') setYoutubeModal(state => state === youtubeModal ? { ...youtubeModal, needsPerformanceConfirmation: true, error: response.message } : state);
         else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
-        else setYoutubeModal(state => state === youtubeModal ? { ...youtubeModal, error: response.message } : state);
+        else {
+            // 후보 목록이 바뀌어도 같은 영상·선택에 대한 응답은 현재 입력에 반영합니다.
+            setYoutubeModal(state => {
+                if (state?.kind !== 'PRIMARY_FORM' || state.content !== youtubeModal.content || state.projectId !== youtubeModal.projectId) return state;
+                return { ...state, error: response.message,
+                    needsPerformanceConfirmation: response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED' };
+            });
+        }
     };
 
     /** 확인 모달에서 게시·공유 이력이 없는 영상의 물리 삭제를 요청합니다. */
@@ -806,7 +820,7 @@ function ProjectsPage() {
         {!modalOpen && !youtubeModal && projectId === null && channelNotice}
         {projectId === null
             ? <><ProjectAreaTabs /><ProjectList projects={projectList?.items ?? []} channels={channels} groups={groups} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadList : undefined} params={params} totalPages={projectList?.totalPages ?? 1} onFilter={setFilter} onResetFilters={() => setParams(new URLSearchParams(), { replace: true })} onCreate={requestCreateForm} /></>
-            : <ProjectDetailView detail={detail} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadDetail : undefined} feedback={feedback} canSeeRevenue={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
+            : <ProjectDetailView detail={detail} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadDetail : undefined} feedback={feedback} isWorkspaceManager={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
         {modalOpen && <ModalDialog closeDisabled={submitting} titleId="project-form-title" title={editingProject ? '프로젝트 수정' : '새 프로젝트'} description={editingProject ? '프로젝트 기본 정보와 일정을 수정합니다.' : '영상 제작 과정의 기본 정보와 시작 상태를 설정합니다.'} onRequestClose={closeForm}>
             {channelNotice}
             <ProjectForm formRef={formRef} values={form} errors={errors} channels={channels} groups={groups} edit={editingProject !== null} admin={isAdmin} submitting={submitting} onChange={change} onSubmit={submit} onCancel={closeForm} />
@@ -1033,7 +1047,7 @@ type ProjectDetailViewProps = {
     error: string | null;
     onRetry?: () => void;
     feedback: Feedback | null;
-    canSeeRevenue: boolean;
+    isWorkspaceManager: boolean;
     canEdit: boolean;
     canManage: boolean;
     statusSubmitting: boolean;
@@ -1119,7 +1133,8 @@ function PublicationTimeline({ content, publications, canEdit, canSeeRevenue, on
 }
 
 /** URL 탭에 따라 프로젝트 기본 정보와 영상 결과물을 분리해 표시합니다. */
-function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRevenue, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
+function ProjectDetailView({ detail, loading, error, onRetry, feedback, isWorkspaceManager, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
+    const canSeeRevenue = isWorkspaceManager;
     const location = useLocation();
     const [searchParams] = useSearchParams();
     const [selectedStatus, setSelectedStatus] = useState<ProjectStatus>(detail?.status ?? 'PLANNING');
@@ -1199,7 +1214,10 @@ function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRe
                 {detail.archivedAt && <p className="project-content-readonly">보관된 프로젝트에서는 콘텐츠와 동영상을 조회할 수 있습니다. 변경하려면 프로젝트를 복원해 주세요.</p>}
                 {detail.videoContents.length === 0 ? <div className="project-state"><strong>아직 등록된 콘텐츠가 없습니다.</strong><p>{canEditContent ? '콘텐츠를 추가하면서 YouTube 동영상도 함께 연결할 수 있습니다.' : '콘텐츠가 등록되면 이곳에서 확인할 수 있습니다.'}</p></div> : detail.videoContents.map(content => {
                     const multipleLinks = content.connectedProjectCount > 1;
-                    const canChangePrimary = content.primaryProjectId !== null && content.connectedProjectIds.length > 1;
+                    // 관리자는 모든 비삭제 프로젝트를 조회할 수 있습니다. 일반 멤버에게는 숨겨진 대표와 삭제된 대표를 구분해 노출하지 않습니다.
+                    const historical = content.primaryProjectId === null && isWorkspaceManager;
+                    const archivedPrimary = content.primaryProjectId !== null && readProject(detail.workspaceId, content.primaryProjectId)?.archivedAt;
+                    const canChangePrimary = historical || (content.primaryProjectId !== null && !archivedPrimary && content.connectedProjectIds.length > 1);
                     const byChannel = [...content.publications.reduce((map, publication) => map.set(publication.channelId, [...(map.get(publication.channelId) ?? []), publication]), new Map<number, YouTubePublicationResponse[]>()).values()];
                     return (
                         <article id={`video-content-${content.videoContentId}`} className={`project-video-content${highlightedContentId === content.videoContentId ? ' project-video-content--highlighted' : ''}`} key={content.videoContentId}>
@@ -1207,7 +1225,7 @@ function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRe
                                 <div>
                                     <span>{content.videoType === 'LONG' ? '롱폼' : '쇼츠'}</span>
                                     <h3>{content.title}</h3>
-                                    <p>성과 집계 프로젝트 {content.primaryProjectId === null ? '비공개' : `#${content.primaryProjectId}`} · 연결 프로젝트 {content.connectedProjectCount}개</p>
+                                    <p>성과 집계 프로젝트 {historical ? '삭제됨 (역사적 대표)' : content.primaryProjectId === null ? '비공개' : `#${content.primaryProjectId}`}{archivedPrimary && ' (보관됨)'} · 연결 프로젝트 {content.connectedProjectCount}개</p>
                                 </div>
                                 <div className="project-video-content__actions">
                                     {content.primaryProjectId === detail.projectId && <strong className="project-primary-badge" title="이 콘텐츠의 성과가 현재 프로젝트와 프로젝트 그룹에 집계됩니다.">성과 집계 대상</strong>}
