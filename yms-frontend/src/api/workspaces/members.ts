@@ -8,6 +8,7 @@ import type {
 } from '../../types/workspaceSettings';
 import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
+import { planGroupChange, type MockGroupChange } from '../projectGroups/projectGroupStore';
 import {
     applyProjectParticipation,
     applyVideoLink,
@@ -434,6 +435,7 @@ type MembershipChange = {
     | { kind: 'CREATED'; project: MockProjectCreation }
     | { kind: 'DELETED'; deletion: MockOwnedProjectDeletion }
     | { kind: 'STATE'; state: MockProjectState }
+    | { kind: 'GROUP'; change: MockGroupChange; state?: MockProjectState }
     | { kind: 'PARTICIPATION'; change: MockParticipationChange }
     | { kind: 'VIDEO_LINK'; change: MockVideoLink }
     | { kind: 'VIDEO_UPDATE'; change: MockVideoUpdate }
@@ -584,6 +586,20 @@ export function subscribeMockWorkspaceMembershipChanges(
             return;
         }
         const activeSince = reactivatedAt.get(target) ?? 0;
+        if (change.kind === 'GROUP') {
+            if (actor !== target || actor.workspaceRole === 'MEMBER' || !(Date.parse(change.change?.changedAt) > activeSince)) return;
+            // 프로젝트 수정에서 그룹과 제작 상태를 함께 변경하면 두 값을 같은 알림으로 저장합니다.
+            if (change.state && (!validProjectState(change.state) || change.state.updatedAt !== change.change.changedAt
+                || change.change.action !== 'ASSIGN' || change.change.projects?.length !== 1
+                || change.change.projects[0]?.projectId !== change.state.projectId
+                || change.change.projects[0]?.creationId !== change.state.creationId)) return;
+            const applyGroup = planGroupChange(workspaceId, change.change, 'remote');
+            if (!applyGroup) return;
+            applyGroup();
+            if (change.state) syncProjectState(workspaceId, change.state, actor);
+            workspaceSignals.set(raw, workspaceId);
+            return;
+        }
         if (change.kind === 'VIDEO_UPDATE') {
             // 선행 연결을 복구한 뒤 같은 대표 변경을 다시 받을 수 있어야 합니다.
             if (actor === target && Date.parse(change.change?.changedAt) > activeSince

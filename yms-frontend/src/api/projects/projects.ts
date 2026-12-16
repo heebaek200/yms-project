@@ -19,6 +19,7 @@ import {
     hasOtherTabPrimary,
     insertProject,
     projectDeletionChange,
+    projectIdentity,
     projectStateChange,
     readProject,
     readProjects,
@@ -223,15 +224,21 @@ function createProject(workspaceId: number, request: SaveProjectRequest, context
     return { success: true, message: '프로젝트를 만들었습니다.', data: toProjectDetailResponse(created, member) };
 }
 
-/** 보관·해제와 상태 변경만 다른 탭으로 전달하며, 알림을 저장하지 못하면 원본도 변경하지 않습니다. */
+/** 대표 변경 권한에 쓰는 그룹과 제작 상태를 한 번에 발행한 뒤 원본을 교체합니다. */
 function saveProjectState(before: ProjectDetail, updated: ProjectDetail, userId: number) {
-    if (before.status !== updated.status || before.archivedAt !== updated.archivedAt) {
+    const stateChanged = before.status !== updated.status || before.archivedAt !== updated.archivedAt;
+    const groupChanged = before.projectGroupId !== updated.projectGroupId;
+    if (stateChanged || groupChanged) {
         const actor = findActiveWorkspaceMemberByUserId(updated.workspaceId, userId);
         if (!actor) return { success: false, errorCode: 'FORBIDDEN_WORKSPACE_ACCESS', message: '제작팀 권한이 없습니다.', errors: null } as const;
-        const failure = publishMockWorkspaceMembershipChange({
-            kind: 'STATE', workspaceId: updated.workspaceId, actorUserId: userId, userId,
-            workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, state: projectStateChange(updated)
-        });
+        const sender = { workspaceId: updated.workspaceId, actorUserId: userId, userId,
+            workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt };
+        const failure = publishMockWorkspaceMembershipChange(groupChanged ? {
+            ...sender, kind: 'GROUP',
+            change: { action: 'ASSIGN', projectGroupId: updated.projectGroupId,
+                projects: [projectIdentity(updated)], changedAt: updated.updatedAt },
+            state: stateChanged ? projectStateChange(updated) : undefined
+        } : { ...sender, kind: 'STATE', state: projectStateChange(updated) });
         if (failure) return failure;
     }
     replaceProject(updated);

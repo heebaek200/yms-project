@@ -19,6 +19,7 @@ async function openTab(t) {
     t.after(() => server.close());
     return {
         projects: await server.ssrLoadModule('/src/api/projects/projects.ts'),
+        groups: await server.ssrLoadModule('/src/api/projectGroups/projectGroups.ts'),
         members: await server.ssrLoadModule('/src/api/projects/projectMembers.ts'),
         tasks: await server.ssrLoadModule('/src/api/projects/projectTasks.ts'),
         store: await server.ssrLoadModule('/src/api/projects/projectStore.ts'),
@@ -332,6 +333,85 @@ test('보관 연결만 남으면 새 대표를 받지 않고 삭제된 대표와
     for (const tab of [source, target]) {
         assert.equal(tab.store.readProject(1, 11), null);
         assert.deepEqual(tab.store.readProject(1, 12).videoContents[0], original);
+    }
+});
+
+for (const path of ['그룹 연결 해제', '프로젝트 수정']) {
+    test(`${path} 후 양쪽 탭이 그룹 간 대표 변경 권한과 성과 이동을 같은 기준으로 검증한다`, async t => {
+        const source = await openTab(t);
+        const target = await openTab(t);
+        const deliver = captureChanges(t);
+        data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+        deliver(target);
+        const candidates = tab => tab.youtube.readPrimaryProjectCandidates(1, 11, 101, member).map(item => item.projectId);
+        assert.deepEqual(candidates(target), [12]);
+        if (path === '그룹 연결 해제') data(await source.groups.removeProjectFromProjectGroup(1, owner.userId, 1, 12));
+        else data(await source.projects.updateWorkspaceProject(1, 12, {
+            ...source.store.readProject(1, 12), projectGroupId: null
+        }, owner));
+        deliver(target);
+        const request = { newPrimaryProjectId: 12, expectedVersion: 0, changeReasonType: 'MERGED' };
+        for (const tab of [source, target]) {
+            assert.deepEqual(candidates(tab), []);
+            const change = actor => tab.youtube.changeVideoContentPrimaryProject(1, 11, 101, request, actor);
+            assert.equal((await change(member)).errorCode, 'PRIMARY_PROJECT_GROUP_PERMISSION_REQUIRED');
+            assert.equal((await change(owner)).errorCode, 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED');
+        }
+        data(await target.youtube.changeVideoContentPrimaryProject(1, 11, 101, {
+            ...request, confirmContentPerformanceMove: true
+        }, owner));
+        deliver(source);
+        const video = tab => tab.store.readProject(1, 11).videoContents[0];
+        assert.deepEqual(video(source).primaryProjectHistory, video(target).primaryProjectHistory);
+        assert.equal(video(source).primaryProjectHistory.at(-1).toProjectGroupId, null);
+    });
+}
+
+test('그룹 생성·일괄 연결은 양쪽 탭의 같은 프로젝트에 반영하고 동기화 실패 시 전부 보존한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    const create = () => source.groups.createWorkspaceProjectGroup(1, owner.userId, { name: '테스트 그룹', projectIds: [15] });
+    const failed = t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    assert.equal((await create()).errorCode, 'INTERNAL_SERVER_ERROR');
+    failed.mock.restore();
+    assert.equal(source.store.readProject(1, 15).projectGroupId, null);
+    const group = data(await create());
+    deliver(target);
+    assert.equal(target.store.readProject(1, 15).projectGroupId, group.projectGroupId);
+    data(await target.groups.addProjectsToProjectGroup(1, owner.userId, group.projectGroupId, { projectIds: [14] }));
+    deliver(source);
+    assert.equal(source.store.readProject(1, 14).projectGroupName, '테스트 그룹');
+    const denied = t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    assert.equal((await source.groups.removeProjectFromProjectGroup(1, owner.userId, group.projectGroupId, 14)).errorCode,
+        'INTERNAL_SERVER_ERROR');
+    denied.mock.restore();
+    assert.equal(source.store.readProject(1, 14).projectGroupId, group.projectGroupId);
+    data(await source.groups.updateWorkspaceProjectGroup(1, owner.userId, group.projectGroupId, {
+        name: '변경된 그룹', status: 'ACTIVE'
+    }));
+    deliver(target);
+    for (const id of [14, 15]) assert.equal(target.store.readProject(1, id).projectGroupName, '변경된 그룹');
+});
+
+test('그룹과 제작 단계를 동시에 변경하면 저장 실패 시 둘 다 유지하고 재시도 시 한 번만 반영한다', async t => {
+    const source = await openTab(t);
+    const target = await openTab(t);
+    const deliver = captureChanges(t);
+    const current = source.store.readProject(1, 12);
+    const save = () => source.projects.updateWorkspaceProject(1, 12, { ...current, status: 'REVIEW', projectGroupId: null }, owner);
+    const failed = t.mock.method(window.localStorage, 'setItem', () => { throw new Error('Storage full'); });
+    assert.equal((await save()).errorCode, 'INTERNAL_SERVER_ERROR');
+    failed.mock.restore();
+    assert.deepEqual(source.store.readProject(1, 12), current);
+    data(await save());
+    deliver(target);
+    for (const tab of [source, target]) {
+        const project = tab.store.readProject(1, 12);
+        assert.equal(project.projectGroupId, null);
+        assert.equal(project.archivedAt, null);
+        assert.equal(project.status, 'REVIEW');
+        assert.equal(project.statusHistory.length, current.statusHistory.length + 1);
     }
 });
 

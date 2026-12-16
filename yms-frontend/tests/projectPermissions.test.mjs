@@ -630,6 +630,35 @@ async function releaseOwnershipAndDepart(tab, status, deleteLast = false) {
 }
 
 for (const status of ['REMOVED', 'LEFT']) {
+    for (const action of ['보관', '삭제']) {
+        test(`대표 이전 뒤 새 대표를 ${action}하면 이탈(${status}) 후 연 탭의 재가입으로 다시 활성화되지 않는다`, async t => {
+            const { target } = await openLateWorkspaceTab(t, async source => {
+                data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
+                data(await source.projects.deleteWorkspaceProject(1, 11, owner, {
+                    primaryProjectReassignments: [{ videoContentId: 101, newPrimaryProjectId: 12 }]
+                }));
+                if (action === '보관') data(await source.projects.setWorkspaceProjectArchived(1, 12, true, owner));
+                else data(await source.projects.deleteWorkspaceProject(1, 12, owner));
+                data(await source.projects.deleteWorkspaceProject(1, 15, owner));
+                if (status === 'REMOVED') data(await source.workspaces.removeWorkspaceMember(1, 101, coOwner.userId, 'OWNER'));
+                else data(await source.workspaces.leaveWorkspace(1, owner.userId));
+            });
+            assert.equal(data(target.workspaces.activateMockWorkspaceMember(1, returningOwner)).ownedProjectCount, 0);
+            const result = await target.projects.getWorkspaceProject(1, 12, coOwner);
+            if (action === '보관') {
+                const project = data(result);
+                assert.ok(project.archivedAt);
+                assert.equal(project.videoContents[0].primaryProjectId, 12);
+                assert.equal(project.videoContents[0].primaryProjectHistory.length, 2);
+            } else assert.equal(result.errorCode, 'PROJECT_NOT_FOUND');
+            denied(await target.members.addProjectMembers(1, 12, { workspaceMemberIds: [101], permissionLevel: 'EDIT' }, coOwner));
+            denied(await target.tasks.createProjectTask(1, 12, {
+                taskTypeId: 1, assigneeProjectMemberId: projectStore.getProjectMemberId(12, 104), workerAmount: '12345.00'
+            }, coOwner));
+            data(await target.workspaces.leaveWorkspace(1, owner.userId));
+        });
+    }
+
     test(`보관 해제 직후 대표를 이전하고 삭제한 프로젝트는 이탈(${status}) 후 연 탭의 재가입과 재탈퇴를 막지 않는다`, async t => {
         const { target, task } = await openLateWorkspaceTab(t, async source => {
             data(await source.projects.setWorkspaceProjectArchived(1, 12, false, owner));
