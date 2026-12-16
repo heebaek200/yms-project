@@ -13,13 +13,38 @@ install -m 600 release.env.example /etc/yms/release.env
 
 3. `prod.env`에 호스트명만 프로토콜 없이 입력하고 DB 앱·관리자 비밀번호를 서로 다르게 설정합니다. [연동 설정](design/배포%20설계.md#실행-환경과-설정)을 채우고 특수문자가 있는 값은 작은따옴표로 감쌉니다. HMAC 키는 최초에만 `openssl rand -base64 32`로 생성합니다. 기존 볼륨의 DB 암호는 환경 파일 수정으로 변경되지 않습니다.
 
+## GHCR 최초 등록
+
+1. 로컬 Docker에서 패키지 소유자 계정으로 `docker login ghcr.io -u heebaek200`을 실행합니다. 비밀번호 프롬프트에 최초 등록 전용 `write:packages` 토큰(classic)을 입력합니다.
+2. Windows PowerShell에서 아래 명령으로 초기 등록용 이미지를 만듭니다. 빌드 입력은 표준 입력의 Dockerfile뿐입니다.
+
+```powershell
+@'
+FROM scratch
+COPY <<EOF /bootstrap.txt
+GHCR initialization
+EOF
+'@ | docker build --network=none --provenance=false --sbom=false -t yms-ghcr-bootstrap:local -
+```
+
+3. 빌드 성공 후 아래 명령을 패키지별로 실행합니다. 첫 패키지의 Private 표시를 확인한 뒤 `$package`를 `yms-backend`로 바꿔 반복합니다. Public으로 표시되거나 확인할 수 없으면 중단합니다.
+
+```powershell
+$package = 'yms-frontend'
+$target = "ghcr.io/heebaek200/${package}:bootstrap"
+docker tag yms-ghcr-bootstrap:local $target
+if ($LASTEXITCODE -eq 0) { docker push $target }
+```
+
+4. 각 패키지의 **Package settings → Manage Actions access**에서 `heebaek200/yms-project`에 Write를 부여합니다. 두 패키지의 Private 표시를 다시 확인하고 `docker logout ghcr.io` 후 최초 등록용 토큰을 폐기합니다. `bootstrap` 태그는 배포에 사용하지 않습니다.
+
 ## 이미지 게시
 
 저장소의 Actions permissions에서 `heebaek200` 소유 액션과 재사용 워크플로, GitHub 공식 액션만 허용합니다. Workflow permissions 기본값은 코드와 패키지 읽기로 제한하고 PR 생성·승인은 허용하지 않습니다.
 
 1. GitHub Actions에서 [Publish YMS images](../.github/workflows/release.yml)를 선택하고 `main`에서 실행합니다. 게시 작업에만 `GITHUB_TOKEN`의 `packages: write` 권한을 부여합니다.
 2. 실행이 성공하면 Summary의 `release.env` 블록 전체를 커밋별로 보관합니다. 실패한 실행의 태그는 배포에 사용하지 않습니다.
-3. 최초 게시 후 [두 패키지](../deploy/release.env.example)의 공개 범위가 모두 Private인지 확인합니다.
+3. 패키지 조회가 실패하면 [두 패키지](../deploy/release.env.example)의 이름, Private 표시와 Actions 접근 권한을 확인합니다. 최초 등록은 로컬에서만 수행합니다.
 
 ## EC2 이미지 다운로드 인증
 
