@@ -27,42 +27,41 @@ install -m 600 release.env.example /etc/yms/release.env
 
 ## 배포
 
-`deploy/`에서 실행합니다. 재배포 전 기존 `release.env`를 별도 이름으로 보존하고 현재 스키마 버전과 백업 복원 가능 여부를 확인합니다. 배포할 실행의 설정 블록을 `/etc/yms/release.env`에 저장합니다.
+`deploy/`에서 실행합니다. 재배포 전 기존 `release.env`를 커밋별로 보존하고 아래의 배포 직전 백업을 확보합니다. 배포할 실행의 설정 블록을 `/etc/yms/release.env`에 저장합니다.
 
 ```bash
-dc() {
-  sudo docker compose --env-file /etc/yms/prod.env --env-file /etc/yms/release.env "$@"
-}
-dc config -q && dc pull api web && dc up -d --wait --wait-timeout 240
-dc ps
-dc exec -T api wget -qO- http://127.0.0.1:8080/actuator/health/readiness
-dc exec -T db sh -c 'MYSQL_PWD="$MYSQL_PASSWORD" mysql -u "$MYSQL_USER" yms -e "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank DESC LIMIT 1"'
+bash deploy.sh deploy
 ```
 
-- readiness가 `UP`, 최신 마이그레이션이 성공이고 호스트에 공개된 포트가 80·443인지 확인합니다.
+- 종료 코드 0과 `deploy 성공`을 확인합니다. 설정 검사, 다운로드, 기동, 두 컨테이너의 다이제스트 대조, readiness, 최신 마이그레이션 확인 중 실패하면 공개 검증을 중지하고 실행 중인 버전을 확인합니다.
+- 호스트에 공개된 앱 포트가 80·443인지 확인합니다.
 - HTTP 하위 화면이 HTTPS로 전환되고 새로고침 후에도 표시되는지 확인합니다. `/api/auth/policy`는 JSON 200, `/actuator`와 `/actuator/health`는 404, 브라우저의 `/ws` 연결은 101이어야 합니다.
-- 검증 환경에서 가짜 쿼리와 토큰을 넣은 인증 요청 후 `dc logs web api`에서 해당 값이 검색되지 않아야 합니다. `dc up -d --force-recreate --wait` 전후 동일한 업무 레코드와 인증서 지문을 확인합니다. 볼륨 삭제 옵션을 사용하지 않습니다.
+- CI의 [기동 검사](../deploy/smoke.sh)에서 인증 요청의 가짜 쿼리와 토큰이 로그에 남지 않는지 확인합니다. 검증 환경에서 컨테이너 재생성 전후 동일한 업무 레코드와 인증서 지문을 확인합니다. 운영 볼륨은 삭제하지 않습니다.
 
 ## 백업과 시험 복원
 
 운영 DB와 분리된 무료 보관 위치가 확보된 경우에만 운영 계정의 crontab에 등록합니다. 아래는 전용 마운트 지점이 `/mnt/yms-backup`, 코드가 `/opt/yms`인 예입니다. 운영 계정만 접근할 수 있게 하고 스키마 변경과 겹치지 않게 합니다.
 
 ```cron
-0 3 * * * mountpoint -q /mnt/yms-backup && bash /opt/yms/deploy/backup.sh /mnt/yms-backup
+0 3 * * * mountpoint -q /mnt/yms-backup && bash /opt/yms/deploy/backup.sh /mnt/yms-backup daily
 ```
 
-등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행해 비대화식 실행과 당일 파일 생성을 확인합니다. 시험 복원은 외부 포트를 열지 않은 별도 MySQL 8.4 컨테이너에서 수행합니다. 아래는 해당 컨테이너 이름이 `yms-restore`이고 빈 DB `yms_restore`를 준비한 경우입니다.
+등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행합니다. `daily`는 UTC 날짜별 첫 성공본을 보존하고 최근 7일분만 유지합니다. 배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 출력 경로와 기존 릴리스 커밋을 함께 보관합니다. 배포 백업은 자동 삭제하지 않으므로 복구 필요성이 끝나면 운영자가 정리합니다.
 
 ```bash
-set -o pipefail
-gzip -dc "$BACKUP" | sudo docker exec -i yms-restore sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot yms_restore'
-sudo docker exec yms-restore sh -c 'MYSQL_PWD="$MYSQL_ROOT_PASSWORD" mysql -uroot yms_restore -e "SELECT COUNT(*) FROM users; SELECT COUNT(*) FROM video_performances;"'
+mountpoint -q /mnt/yms-backup && bash backup.sh /mnt/yms-backup release
 ```
 
-백업 시점의 사용자 수와 업무 레코드를 대조하고 지표 테이블은 0건인지 확인합니다.
+시험 복원은 운영 DB와 분리된 Docker 검증 호스트에서 실행합니다. GHCR 읽기 인증 후 `BACKUP`과 `PREVIOUS_ENV`에 덤프와 이전 릴리스 설정의 절대 경로를, `USER_ID`에 백업 시점에 존재한 사용자 ID를 지정합니다.
+
+```bash
+bash deploy.sh restore-test "$BACKUP" "$PREVIOUS_ENV" "$USER_ID"
+```
+
+무작위 이름의 Compose 프로젝트에서 외부 포트와 외부 통신 없이 별도 MySQL에 복원합니다. 지표 0건, 이전 API 기동 전후 같은 사용자 1건, 두 이미지의 다이제스트와 readiness를 확인하고 시험 컨테이너와 볼륨을 정리합니다. 종료 코드 0과 `restore-test 성공`을 확인합니다.
 
 ## 이전 릴리스 복구
 
-1. 장애 시 쓰기를 중지하고 현재 DB를 보존합니다. 현재 DB 사본에 이전 API를 연결해 Flyway 검증, Hibernate 검증, readiness와 기존 데이터 조회를 확인합니다.
+1. 장애 시 쓰기를 중지하고 현재 DB를 새 `release` 덤프로 보존합니다. 이 덤프와 이전 릴리스 설정으로 `restore-test`를 실행해 변경된 스키마의 Flyway·Hibernate 호환성을 확인합니다.
 2. 호환되면 이전 두 이미지의 설정을 `release.env`로 복원하고 배포 절차를 반복합니다. 검증 환경에서 같은 순서로 복구를 시험합니다.
 3. 호환되지 않으면 이전 API를 운영 DB에 연결하지 않습니다. 새 스키마와 호환되는 수정본을 우선 적용합니다. DB 복구가 필요하면 별도 DB에 배포 전 백업을 복원하고 이후 변경분의 처리와 전환 승인을 확인한 뒤 전환합니다.

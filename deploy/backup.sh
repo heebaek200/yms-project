@@ -1,10 +1,19 @@
 #!/usr/bin/env bash
-# 운영 계정만 읽을 수 있는 디렉터리에 UTC 날짜별 덤프를 원자적으로 게시한다.
+# 정기 백업과 배포 전 복구 지점을 분리하고 완성된 덤프만 공개한다.
 set -euo pipefail
 umask 077
 dir=${1:?백업 디렉터리를 지정하세요}
+mode=${2:-release}
+[[ $mode == daily || $mode == release ]] || { echo 'daily 또는 release를 지정하세요.' >&2; exit 1; }
 cd "$(dirname "$0")"
 [[ $dir = /* && -d $dir ]] || exit 1
+day=$(date -u +%F)
+daily="$dir/yms-$day.sql.gz"
+if [[ $mode == daily && -s $daily ]]; then
+  gzip -t "$daily"
+  echo "$daily"
+  exit 0
+fi
 tmp=$(mktemp "$dir/.yms.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 
@@ -16,7 +25,16 @@ sudo -n docker compose --env-file /etc/yms/prod.env --env-file /etc/yms/release.
   mysqldump "$@" --ignore-table=yms.video_performances yms
 ' | gzip > "$tmp"
 gzip -t "$tmp"
-mv -f -- "$tmp" "$dir/yms-$(date -u +%F).sql.gz"
+if [[ $mode == release ]]; then
+  target="$dir/yms-release-$(date -u +%FT%H%M%SZ)-${tmp##*.}.sql.gz"
+else
+  target=$daily
+fi
+# 같은 날 두 프로세스가 동시에 완료해도 기존 복구 지점을 덮어쓰지 않는다.
+mv -nT -- "$tmp" "$target"
+[[ ! -e $tmp ]] || { echo "백업 파일이 이미 존재합니다: $target" >&2; exit 1; }
+echo "$target"
+if [[ $mode == release ]]; then exit 0; fi
 
 # 실패한 날에는 기존 사본을 지우지 않고 최근 성공한 7일분을 유지한다.
 export LC_ALL=C

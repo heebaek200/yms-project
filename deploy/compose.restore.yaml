@@ -1,0 +1,7 @@
+# 복원용 DB와 이전 이미지 두 개만 통신한다. 호스트 포트와 운영 볼륨을 공유하지 않는다.
+services:
+  web:
+    ports: !reset []
+networks:
+  default:
+    internal: true
