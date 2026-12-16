@@ -305,6 +305,7 @@ function WorkspaceOnboardingPage() {
             if (!response.success) {
                 // 사전 조회 이후 경쟁 변경이 생기면 최신 영향을 다시 열어 해결 경로를 제공합니다.
                 if (response.errorCode === 'LAST_OWNER_REQUIRED'
+                    || response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED'
                     || response.errorCode === 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED') {
                     const impactResponse = await getWorkspaceMemberDepartureImpact(
                         departureWorkspace.workspaceId,

@@ -10,6 +10,7 @@ import {
 import { getWorkspaces } from '../api/workspaces/workspaces';
 import {
     invalidateMockWorkspaceMembership,
+    subscribeMockWorkspaceMembershipChanges,
     subscribeMockWorkspaceRoleChanges
 } from '../api/workspaces/members';
 import { useAuth } from './AuthContext';
@@ -172,6 +173,27 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             return;
         }
 
+        const removeWorkspaceAccess = (workspaceId: number) => {
+            removeInvalidWorkspaceSelection(user.userId, workspaceId);
+            workspacesRef.current = workspacesRef.current.filter(workspace => workspace.workspaceId !== workspaceId);
+            setWorkspaces(workspaces => workspaces.filter(workspace => workspace.workspaceId !== workspaceId));
+            setCurrentWorkspaceId(currentId => currentId === workspaceId ? null : currentId);
+        };
+        /** 다른 탭의 재가입은 목록만 복구하고 현재 탭의 선택이나 작업 화면은 전환하지 않습니다. */
+        const restoreWorkspaceAccess = async (workspaceId: number) => {
+            const response = await getWorkspaces(user.userId).catch(() => null);
+            if (previousUserIdRef.current !== user.userId) return;
+            if (!response) {
+                setErrorMessage('제작팀 목록을 불러오지 못했습니다.');
+                return;
+            }
+            const restored = response.data.find(item => item.workspaceId === workspaceId);
+            if (!restored) return;
+            const updated = [...workspacesRef.current.filter(item => item.workspaceId !== workspaceId), restored];
+            workspacesRef.current = updated;
+            setWorkspaces(updated);
+        };
+        const unsubscribe = subscribeMockWorkspaceMembershipChanges(user.userId, removeWorkspaceAccess, restoreWorkspaceAccess);
         const handleWorkspaceInvalidation = (event: StorageEvent) => {
             if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) {
                 return;
@@ -185,26 +207,16 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 return;
             }
 
-            removeInvalidWorkspaceSelection(
-                user.userId,
-                invalidation.workspaceId
-            );
             // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
-            invalidateMockWorkspaceMembership(invalidation.workspaceId, user.userId);
-            workspacesRef.current = workspacesRef.current.filter(
-                workspace => workspace.workspaceId !== invalidation.workspaceId
-            );
-            setWorkspaces(workspaces => workspaces.filter(
-                workspace => workspace.workspaceId !== invalidation.workspaceId
-            ));
-            setCurrentWorkspaceId(currentId => (
-                currentId === invalidation.workspaceId ? null : currentId
-            ));
+            if (invalidateMockWorkspaceMembership(
+                invalidation.workspaceId, user.userId, invalidation.projectChanges, invalidation.invalidatedAt
+            )) removeWorkspaceAccess(invalidation.workspaceId);
         };
 
         window.addEventListener('storage', handleWorkspaceInvalidation);
 
         return () => {
+            unsubscribe();
             window.removeEventListener('storage', handleWorkspaceInvalidation);
         };
     }, [user]);

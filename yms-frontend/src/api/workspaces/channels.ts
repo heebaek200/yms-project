@@ -4,7 +4,7 @@ import type {
     WorkspaceChannel,
     WorkspaceChannelListItem
 } from '../../types/workspaceSettings';
-import type { WorkspaceRole } from '../../types/workspace';
+import { findActiveWorkspaceMemberByUserId, workspaceAdminError } from './members';
 import type { ApiResponse } from '../types';
 import {
     readDeletedProjectFinance,
@@ -226,11 +226,13 @@ export function readWorkspaceChannels(workspaceId: number): WorkspaceChannel[] {
 /** 현재 제작팀의 Channel을 활성 상태와 검색어 기준으로 조회합니다. */
 export async function getWorkspaceChannels(
     workspaceId: number,
-    context: { workspaceRole: WorkspaceRole },
+    userId: number,
     request: ChannelListRequest = {}
 ): Promise<ChannelListResponse> {
     // TODO: GET /api/workspaces/{workspaceId}/channels 호출로 교체합니다.
     await waitForMockResponse();
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, userId);
+    if (!actor) return { success: false, errorCode: 'FORBIDDEN_WORKSPACE_ACCESS', message: '현재 제작팀에 접근할 권한이 없습니다.', errors: null };
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -252,7 +254,7 @@ export async function getWorkspaceChannels(
         .filter(channel => !keyword || channel.name.toLocaleLowerCase().includes(keyword))
         .map(channel => {
             const { longFormRate, shortFormRate, ...publicChannel } = channel;
-            return context.workspaceRole === 'MEMBER'
+            return actor.workspaceRole === 'MEMBER'
                 ? publicChannel
                 : { ...publicChannel, longFormRate, shortFormRate };
         });
@@ -266,10 +268,13 @@ export async function getWorkspaceChannels(
  */
 export async function createWorkspaceChannel(
     workspaceId: number,
+    userId: number,
     request: SaveChannelRequest
 ): Promise<ChannelMutationResponse> {
     // TODO: POST /api/workspaces/{workspaceId}/channels 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -320,11 +325,14 @@ export async function createWorkspaceChannel(
  */
 export async function updateWorkspaceChannel(
     workspaceId: number,
+    userId: number,
     channelId: number,
     request: UpdateChannelRequest
 ): Promise<ChannelMutationResponse> {
     // TODO: PATCH /api/workspaces/{workspaceId}/channels/{channelId} 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -388,10 +396,13 @@ export async function updateWorkspaceChannel(
  */
 export async function deleteWorkspaceChannel(
     workspaceId: number,
+    userId: number,
     channelId: number
 ): Promise<ChannelDeleteResponse> {
     // TODO: DELETE /api/workspaces/{workspaceId}/channels/{channelId} 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {

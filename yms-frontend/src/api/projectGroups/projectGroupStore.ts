@@ -3,7 +3,7 @@ import type {
     ProjectGroupProject,
     ProjectGroupStatus
 } from '../../types/projectGroup';
-import { readProjects, setProjectGroup } from '../projects/projectStore';
+import { findSyncedProject, readGroupAssignments, readProjects, setProjectGroup, type ProjectIdentity } from '../projects/projectStore';
 import { readFinancialEntries } from '../finance/financialStore';
 
 export type StoredProjectGroup = {
@@ -126,44 +126,67 @@ export function readUngroupedProjects(
         }));
 }
 
-/** 검증된 새 ProjectGroup을 저장하고 생성된 식별자를 포함한 복사본을 반환합니다. */
-export function insertProjectGroup(
-    group: Omit<ProjectGroupRecord, 'projectGroupId'>
-): StoredProjectGroup {
-    const createdGroup = { ...group, projectGroupId: nextProjectGroupId };
+/** 재무 데이터 없이 그룹 기본 정보와 일괄 배정 대상을 하나의 변경으로 전달합니다. */
+export type MockGroupChange = { changedAt: string } & (
+    | { action: 'SAVE'; group: ProjectGroupRecord; projects: ProjectIdentity[] }
+    | { action: 'ASSIGN'; projectGroupId: number | null; projects: ProjectIdentity[] }
+    | { action: 'DELETE'; projectGroupId: number }
+);
 
-    nextProjectGroupId += 1;
-    projectGroups = [...projectGroups, createdGroup];
-    return cloneProjectGroup(createdGroup);
+/** 동기화에 실패하면 그룹이나 번호를 남기지 않도록 발행 전에 생성 정보만 준비합니다. */
+export function prepareProjectGroup(group: Omit<ProjectGroupRecord, 'projectGroupId'>): ProjectGroupRecord {
+    return { ...group, projectGroupId: nextProjectGroupId };
 }
 
-/** 기존 ProjectGroup의 기본 정보를 교체하고 연결·재무 이력은 그대로 유지합니다. */
-export function replaceProjectGroup({ directExpenses: _expenses, directRevenues: _revenues, ...group }: StoredProjectGroup) {
-    projectGroups = projectGroups.map(item => (
-        item.projectGroupId === group.projectGroupId ? group : item
-    ));
-}
+const groupChanges = new Map<number, string>();
 
-/** 아무 업무 데이터에도 연결되지 않은 ProjectGroup을 저장소에서 제거합니다. */
-export function removeProjectGroup(projectGroupId: number) {
-    projectGroups = projectGroups.filter(
-        group => group.projectGroupId !== projectGroupId
-    );
-}
-
-/** 지정 Project들을 한 ProjectGroup에 연결하여 다음 조회와 집계에 반영합니다. */
-export function attachProjects(
-    projectGroupId: number,
-    projectIds: readonly number[]
-) {
-    const group = projectGroups.find(item => item.projectGroupId === projectGroupId);
-    setProjectGroup(projectIds, projectGroupId, group?.name ?? null);
-}
-
-/** Project 자체 데이터는 유지하고 ProjectGroup 연결만 제거합니다. */
-export function detachProject(projectGroupId: number, projectId: number) {
-    const project = readProjects().find(item => item.projectId === projectId);
-    if (project?.projectGroupId === projectGroupId) {
-        setProjectGroup([projectId], null);
+/** 재가입한 멤버의 대표 변경 판정에 필요한 그룹 기본 정보와 최종 배정만 전달합니다. */
+export function readRejoinedGroupChanges(workspaceId: number): MockGroupChange[] {
+    const changes: MockGroupChange[] = [];
+    for (const group of projectGroups) {
+        const changedAt = groupChanges.get(group.projectGroupId);
+        if (group.workspaceId === workspaceId && changedAt) changes.push({ action: 'SAVE', group, projects: [], changedAt });
     }
+    return [...changes, ...readGroupAssignments(workspaceId)];
+}
+
+/** 대상과 그룹을 모두 검증하고, 발행에 성공한 뒤에만 실행할 변경을 반환합니다. */
+export function planGroupChange(workspaceId: number, change: MockGroupChange, source: 'local' | 'remote') {
+    if (!change || !Number.isFinite(Date.parse(change.changedAt))) return null;
+    const id = change.action === 'SAVE' ? change.group?.projectGroupId : change.projectGroupId;
+    if (id !== null && (!Number.isSafeInteger(id) || id <= 0)) return null;
+    const current = projectGroups.find(item => item.projectGroupId === id);
+    if (current && current.workspaceId !== workspaceId) return null;
+    if (change.action === 'DELETE') {
+        if (id === null || !current || (groupChanges.get(id) ?? '') >= change.changedAt) return null;
+        return () => {
+            projectGroups = projectGroups.filter(item => item !== current);
+            groupChanges.set(id, change.changedAt);
+        };
+    }
+    if (!Array.isArray(change.projects)) return null;
+    const ids: number[] = [];
+    for (const ref of change.projects) {
+        const project = ref && findSyncedProject(workspaceId, ref);
+        if (!project) return null;
+        ids.push(project.projectId);
+    }
+    if (change.action === 'ASSIGN') {
+        if (id !== null && !current) return null;
+        return () => setProjectGroup(ids, id, current?.name ?? null, change.changedAt, source);
+    }
+    if (change.action !== 'SAVE' || id === null) return null;
+    const group = change.group;
+    if (group.workspaceId !== workspaceId || (groupChanges.get(id) ?? '') >= change.changedAt
+        || (current && group.createdAt !== current.createdAt) || !Number.isFinite(Date.parse(group.createdAt))
+        || typeof group.name !== 'string' || !group.name.trim() || group.name.length > 150
+        || !['PLANNING', 'ACTIVE', 'COMPLETED', 'CANCELLED'].includes(group.status)
+        || ![group.startDate, group.endDate, group.description].every(value => value === null || typeof value === 'string')) return null;
+    if (current && current.name !== group.name) ids.push(...readProjectsByGroup(id).map(project => project.projectId));
+    return () => {
+        groupChanges.set(id, change.changedAt);
+        nextProjectGroupId = Math.max(nextProjectGroupId, id + 1);
+        projectGroups = current ? projectGroups.map(item => item === current ? group : item) : [...projectGroups, group];
+        setProjectGroup(ids, id, group.name, change.changedAt, source);
+    };
 }

@@ -16,7 +16,8 @@ import { normalizeMoneyInput, sumMoney } from '../../utils/decimal';
 import type { ApiFailureResponse, ApiResponse } from '../types';
 import { isTaskSettled } from '../settlements/settlementStore';
 import { appendTaskNotification } from '../notifications/notifications';
-import { findActiveWorkspaceMemberByUserId, readWorkspaceMembers } from '../workspaces/members';
+import { readWorkspaceMembers } from '../workspaces/members';
+import { resolveProjectAccess } from './projectAccess';
 import { readWorkspaceTaskTypes } from '../workspaces/taskTypes';
 import {
     getProjectMemberId,
@@ -62,27 +63,16 @@ function failure(errorCode: string, message: string, field?: string, value?: str
     };
 }
 
-/** 현재 사용자의 활성 Workspace Member와 Project Member를 함께 찾습니다. */
-function findActor(project: ProjectDetail, context: ProjectTaskRequestContext) {
-    const workspaceMember = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    const projectMember = workspaceMember
-        ? project.members.find(member => member.workspaceMemberId === workspaceMember.workspaceMemberId) ?? null
-        : null;
-    return { workspaceMember, projectMember };
-}
+type TaskAccess = {
+    project: ProjectDetail;
+    workspaceMemberId: number;
+    canSeeAllAmounts: boolean;
+    canManage: boolean;
+};
 
-/** Workspace 관리자 또는 활성 Project 참여자만 작업을 조회할 수 있습니다. */
-function canView(project: ProjectDetail, context: ProjectTaskRequestContext): boolean {
-    if (context.workspaceRole !== 'MEMBER') return true;
-    return findActor(project, context).projectMember?.active === true;
-}
-
-/** 보관되지 않은 Project의 Owner·EDIT 참여자·Workspace 관리자에게 동일한 작업 관리 권한을 줍니다. */
-function canManage(project: ProjectDetail, context: ProjectTaskRequestContext): boolean {
-    if (project.archivedAt) return false;
-    if (context.workspaceRole !== 'MEMBER') return true;
-    const { projectMember } = findActor(project, context);
-    return projectMember?.active === true && projectMember.permission === 'EDIT';
+/** 목록·상세·변경 이력 모두 보관 여부와 무관하게 동일한 금액 공개 범위를 적용합니다. */
+function canSeeAmount(access: TaskAccess, task: StoredProjectTask): boolean {
+    return access.canSeeAllAmounts || access.workspaceMemberId === task.assigneeWorkspaceMemberId;
 }
 
 /** 작업 담당자가 현재도 ACTIVE EDIT 참여자인지 판정하고 이력 보존용 문제 상태를 반환합니다. */
@@ -132,11 +122,10 @@ function toHistoryChangedField(
 }
 
 /** 내부 작업 모델을 이름·권한·금액 마스킹이 적용된 사용자 응답으로 변환합니다. */
-function toResponse(project: ProjectDetail, task: StoredProjectTask, context: ProjectTaskRequestContext): ProjectTask {
+function toResponse(access: TaskAccess, task: StoredProjectTask): ProjectTask {
+    const { project, canManage: manager } = access;
     const workspaceMember = readWorkspaceMembers(project.workspaceId).find(item => item.workspaceMemberId === task.assigneeWorkspaceMemberId);
     const taskType = readWorkspaceTaskTypes(project.workspaceId).find(item => item.taskTypeId === task.taskTypeId);
-    const manager = canManage(project, context);
-    const ownTask = workspaceMember?.userId === context.userId;
     const latestRejection = readProjectTaskHistories(task.taskId).find(history => history.eventType === 'REJECTED');
     const assigneeIssue = getAssigneeIssue(project, task);
 
@@ -148,7 +137,7 @@ function toResponse(project: ProjectDetail, task: StoredProjectTask, context: Pr
         taskTypeName: taskType?.name ?? '삭제된 작업 종류',
         assigneeUserId: workspaceMember?.userId ?? 0,
         assigneeName: workspaceMember?.name ?? '참여 종료 멤버',
-        ...(manager || ownTask ? { workerAmount } : {}),
+        ...(canSeeAmount(access, task) ? { workerAmount } : {}),
         assigneeIssue,
         latestRejectionReason: latestRejection?.rejectionReason ?? null,
         canEdit: manager && task.deletedAt === null && !settled && (task.status === 'WAITING' || task.status === 'PROGRESS'),
@@ -159,11 +148,17 @@ function toResponse(project: ProjectDetail, task: StoredProjectTask, context: Pr
 }
 
 /** Project와 조회 권한을 한 번에 검증해 이후 API가 동일한 경계를 사용하게 합니다. */
-function resolveProject(workspaceId: number, projectId: number, context: ProjectTaskRequestContext): ProjectDetail | ApiFailureResponse {
+function resolveProject(workspaceId: number, projectId: number, context: ProjectTaskRequestContext): TaskAccess | ApiFailureResponse {
     const project = readProject(workspaceId, projectId);
     if (!project) return failure('PROJECT_NOT_FOUND', '프로젝트를 찾을 수 없습니다.');
-    if (!canView(project, context)) return failure('PROJECT_ACCESS_DENIED', '이 프로젝트를 확인할 권한이 없습니다.');
-    return project;
+    const access = resolveProjectAccess(project, context.userId);
+    if (!access) return failure('PROJECT_ACCESS_DENIED', '이 프로젝트를 확인할 권한이 없습니다.');
+    return {
+        project,
+        workspaceMemberId: access.workspaceMemberId,
+        canSeeAllAmounts: access.canEdit,
+        canManage: access.canEdit && project.archivedAt === null
+    };
 }
 
 /** 생성·수정 입력을 검증하고 서버 저장 형식으로 정규화합니다. */
@@ -254,12 +249,10 @@ function compareTasks(left: StoredProjectTask, right: StoredProjectTask, deletio
 /** URL 필터와 직접 진입 anchor를 적용한 작업 목록을 페이지 단위로 반환합니다. */
 export async function getProjectTasks(workspaceId: number, projectId: number, request: ProjectTaskListRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTaskListPage>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
-    const project = resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
     const deletionState = request.deletedState ?? 'ACTIVE';
     const keyword = request.keyword?.trim().toLocaleLowerCase() ?? '';
-    const actor = findActor(project, context).workspaceMember;
     let items = readStoredProjectTasks(workspaceId, projectId).filter(task => deletionState === 'DELETED' ? task.deletedAt !== null : task.deletedAt === null);
     const anchored = request.anchorTaskId ? items.find(task => task.taskId === request.anchorTaskId) : null;
     let filtersOverridden = false;
@@ -272,7 +265,7 @@ export async function getProjectTasks(workspaceId: number, projectId: number, re
             && (!request.taskTypeId || task.taskTypeId === request.taskTypeId)
             && (!request.assigneeProjectMemberId || task.assigneeProjectMemberId === request.assigneeProjectMemberId)
             && (!request.status || request.status === 'ALL' || task.status === request.status)
-            && (!request.mineOnly || actor?.workspaceMemberId === task.assigneeWorkspaceMemberId);
+            && (!request.mineOnly || access.workspaceMemberId === task.assigneeWorkspaceMemberId);
     });
 
     if (anchored && !items.some(task => task.taskId === anchored.taskId)) {
@@ -289,7 +282,7 @@ export async function getProjectTasks(workspaceId: number, projectId: number, re
     const pageItems = items.slice((safePage - 1) * size, safePage * size);
 
     return { success: true, data: {
-        items: pageItems.map(task => toResponse(project, task, context)),
+        items: pageItems.map(task => toResponse(access, task)),
         page: safePage,
         pageSize: size,
         totalCount: items.length,
@@ -302,48 +295,50 @@ export async function getProjectTasks(workspaceId: number, projectId: number, re
 /** 직접 링크와 알림 이동에서 필터에 가려지기 전 작업 한 건을 먼저 조회합니다. */
 export async function getProjectTask(workspaceId: number, projectId: number, taskId: number, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTask>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
     const task = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!task) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    return { success: true, data: toResponse(resolved, task, context) };
+    return { success: true, data: toResponse(access, task) };
 }
 
 /** 새 작업을 대기 상태로 생성하고 Project 집계를 즉시 갱신합니다. */
 export async function createProjectTask(workspaceId: number, projectId: number, request: SaveProjectTaskRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTaskMutationData>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
-    if (!canManage(resolved, context)) return failure('TASK_MANAGEMENT_FORBIDDEN', '작업을 생성할 권한이 없습니다.');
-    const validated = validateInput(resolved, request);
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
+    const { project } = access;
+    if (!access.canManage) return failure('TASK_MANAGEMENT_FORBIDDEN', '작업을 생성할 권한이 없습니다.');
+    const validated = validateInput(project, request);
     if ('success' in validated) return validated;
     const now = new Date().toISOString();
     const task = insertStoredProjectTask({ ...validated, workspaceId, projectId, status: 'WAITING', completedAt: null, version: 1, createdAt: now, deletedAt: null, deletedByName: null });
     appendProjectTaskHistory(task.taskId, { eventType: 'CREATED', toStatus: 'WAITING', processedByName: context.userName, processedAt: now });
     const assignee = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === task.assigneeWorkspaceMemberId);
-    notifyTask(resolved, task, context, assignee?.userId, `${readWorkspaceTaskTypes(workspaceId).find(type => type.taskTypeId === task.taskTypeId)?.name ?? '작업'} 담당자로 배정되었습니다.`);
-    synchronizeAggregates(resolved);
-    return { success: true, message: '작업을 추가했습니다.', data: { task: toResponse(readProject(workspaceId, projectId)!, task, context), dueDateWarning: Boolean(task.endDate && resolved.dueDate && task.endDate > resolved.dueDate), suggestProjectUpload: false } };
+    notifyTask(project, task, context, assignee?.userId, `${readWorkspaceTaskTypes(workspaceId).find(type => type.taskTypeId === task.taskTypeId)?.name ?? '작업'} 담당자로 배정되었습니다.`);
+    synchronizeAggregates(project);
+    return { success: true, message: '작업을 추가했습니다.', data: { task: toResponse(access, task), dueDateWarning: Boolean(task.endDate && project.dueDate && task.endDate > project.dueDate), suggestProjectUpload: false } };
 }
 
 /** 대기·진행 중 작업의 일반 필드만 수정하고 실제 변경 필드를 감사 이력에 남깁니다. */
 export async function updateProjectTask(workspaceId: number, projectId: number, taskId: number, request: UpdateProjectTaskRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTaskMutationData>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
+    const { project } = access;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
     if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 수정할 수 없습니다.');
-    if (!canManage(resolved, context) || current.deletedAt || !['WAITING', 'PROGRESS'].includes(current.status)) return failure('TASK_EDIT_NOT_ALLOWED', '현재 상태에서는 작업 정보를 수정할 수 없습니다.');
+    if (!access.canManage || current.deletedAt || !['WAITING', 'PROGRESS'].includes(current.status)) return failure('TASK_EDIT_NOT_ALLOWED', '현재 상태에서는 작업 정보를 수정할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
-    const validated = validateInput(resolved, request, current.taskTypeId);
+    const validated = validateInput(project, request, current.taskTypeId);
     if ('success' in validated) return validated;
     const labels: Record<keyof typeof validated, string> = { taskTypeId: '작업 종류', assigneeProjectMemberId: '담당자', assigneeWorkspaceMemberId: '담당자', content: '작업 내용', startDate: '시작일', endDate: '종료일', workerAmount: '작업 금액' };
     const changedFields = (Object.keys(validated) as (keyof typeof validated)[])
         .filter(field => field !== 'assigneeWorkspaceMemberId' && String(current[field]) !== String(validated[field]))
         .map(field => ({ field, label: labels[field], previousValue: current[field] === null ? null : String(current[field]), nextValue: validated[field] === null ? null : String(validated[field]) })) as TaskChangedField[];
     if (changedFields.length === 0) {
-        return { success: true, message: '변경된 내용이 없습니다.', data: { task: toResponse(resolved, current, context), dueDateWarning: Boolean(current.endDate && resolved.dueDate && current.endDate > resolved.dueDate), suggestProjectUpload: false } };
+        return { success: true, message: '변경된 내용이 없습니다.', data: { task: toResponse(access, current), dueDateWarning: Boolean(current.endDate && project.dueDate && current.endDate > project.dueDate), suggestProjectUpload: false } };
     }
     const updated = { ...current, ...validated, version: current.version + 1 };
     replaceStoredProjectTask(updated);
@@ -352,11 +347,11 @@ export async function updateProjectTask(workspaceId: number, projectId: number, 
         const members = readWorkspaceMembers(workspaceId);
         const previousAssignee = members.find(member => member.workspaceMemberId === current.assigneeWorkspaceMemberId);
         const nextAssignee = members.find(member => member.workspaceMemberId === updated.assigneeWorkspaceMemberId);
-        notifyTask(resolved, updated, context, previousAssignee?.userId, '작업 담당자에서 해제되었습니다.');
-        notifyTask(resolved, updated, context, nextAssignee?.userId, '작업 담당자로 새로 배정되었습니다.');
+        notifyTask(project, updated, context, previousAssignee?.userId, '작업 담당자에서 해제되었습니다.');
+        notifyTask(project, updated, context, nextAssignee?.userId, '작업 담당자로 새로 배정되었습니다.');
     }
-    synchronizeAggregates(resolved);
-    return { success: true, message: '작업 정보를 수정했습니다.', data: { task: toResponse(readProject(workspaceId, projectId)!, updated, context), dueDateWarning: Boolean(updated.endDate && resolved.dueDate && updated.endDate > resolved.dueDate), suggestProjectUpload: false } };
+    synchronizeAggregates(project);
+    return { success: true, message: '작업 정보를 수정했습니다.', data: { task: toResponse(access, updated), dueDateWarning: Boolean(updated.endDate && project.dueDate && updated.endDate > project.dueDate), suggestProjectUpload: false } };
 }
 
 const NEXT_STATUSES: Record<TaskStatus, TaskStatus[]> = { WAITING: ['PROGRESS'], PROGRESS: ['REVIEW'], REVIEW: ['PROGRESS', 'COMPLETED'], COMPLETED: ['REVIEW'] };
@@ -364,14 +359,15 @@ const NEXT_STATUSES: Record<TaskStatus, TaskStatus[]> = { WAITING: ['PROGRESS'],
 /** 인접 상태 전이만 허용하고 반려 사유·완료 시각·마지막 작업 안내를 함께 처리합니다. */
 export async function changeProjectTaskStatus(workspaceId: number, projectId: number, taskId: number, request: ChangeProjectTaskStatusRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTaskMutationData>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
+    const { project } = access;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
     if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 상태를 변경할 수 없습니다.');
-    if (!canManage(resolved, context) || current.deletedAt) return failure('TASK_STATUS_CHANGE_FORBIDDEN', '작업 상태를 변경할 권한이 없습니다.');
+    if (!access.canManage || current.deletedAt) return failure('TASK_STATUS_CHANGE_FORBIDDEN', '작업 상태를 변경할 권한이 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
-    if (getAssigneeIssue(resolved, current) !== 'NONE') return failure('TASK_ASSIGNEE_REASSIGNMENT_REQUIRED', '담당자를 현재 ACTIVE EDIT 참여자로 다시 지정해 주세요.');
+    if (getAssigneeIssue(project, current) !== 'NONE') return failure('TASK_ASSIGNEE_REASSIGNMENT_REQUIRED', '담당자를 현재 ACTIVE EDIT 참여자로 다시 지정해 주세요.');
     if (!NEXT_STATUSES[current.status].includes(request.status)) return failure('INVALID_TASK_STATUS_TRANSITION', '현재 상태에서 선택한 상태로 바로 변경할 수 없습니다.');
     const rejectionReason = request.rejectionReason?.trim() || null;
     if (current.status === 'REVIEW' && request.status === 'PROGRESS' && (!rejectionReason || rejectionReason.length > 500)) return failure('INVALID_REJECTION_REASON', '반려 사유를 1자 이상 500자 이하로 입력해 주세요.', 'rejectionReason', request.rejectionReason);
@@ -381,70 +377,72 @@ export async function changeProjectTaskStatus(workspaceId: number, projectId: nu
     appendProjectTaskHistory(taskId, { eventType: rejectionReason ? 'REJECTED' : 'STATUS_CHANGED', fromStatus: current.status, toStatus: request.status, rejectionReason, processedByName: context.userName, processedAt: now });
     const assignee = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === updated.assigneeWorkspaceMemberId);
     if (current.status === 'PROGRESS' && request.status === 'REVIEW') {
-        const owner = resolved.members.find(member => member.workspaceMemberId === resolved.ownerWorkspaceMemberId);
-        notifyTask(resolved, updated, context, owner?.userId, '작업 검수를 요청했습니다.');
+        const owner = project.members.find(member => member.workspaceMemberId === project.ownerWorkspaceMemberId);
+        notifyTask(project, updated, context, owner?.userId, '작업 검수를 요청했습니다.');
     } else if (rejectionReason) {
-        notifyTask(resolved, updated, context, assignee?.userId, `작업이 반려되었습니다. 사유: ${rejectionReason}`);
+        notifyTask(project, updated, context, assignee?.userId, `작업이 반려되었습니다. 사유: ${rejectionReason}`);
     } else if (request.status === 'COMPLETED') {
-        notifyTask(resolved, updated, context, assignee?.userId, '작업이 완료되었습니다.');
+        notifyTask(project, updated, context, assignee?.userId, '작업이 완료되었습니다.');
     }
-    synchronizeAggregates(resolved);
+    synchronizeAggregates(project);
     const active = readStoredProjectTasks(workspaceId, projectId).filter(task => task.deletedAt === null);
-    const suggestProjectUpload = request.status === 'COMPLETED' && active.length > 0 && active.every(task => task.status === 'COMPLETED') && !['UPLOADED', 'CANCELLED'].includes(resolved.status);
-    return { success: true, message: request.status === 'PROGRESS' && rejectionReason ? '작업을 반려했습니다.' : '작업 상태를 변경했습니다.', data: { task: toResponse(readProject(workspaceId, projectId)!, updated, context), dueDateWarning: false, suggestProjectUpload } };
+    const suggestProjectUpload = request.status === 'COMPLETED' && active.length > 0 && active.every(task => task.status === 'COMPLETED') && !['UPLOADED', 'CANCELLED'].includes(project.status);
+    return { success: true, message: request.status === 'PROGRESS' && rejectionReason ? '작업을 반려했습니다.' : '작업 상태를 변경했습니다.', data: { task: toResponse(access, updated), dueDateWarning: false, suggestProjectUpload } };
 }
 
 /** 확인된 정산 작업은 보호하고 그 외 작업을 논리 삭제합니다. */
 export async function deleteProjectTask(workspaceId: number, projectId: number, taskId: number, request: VersionedProjectTaskRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTask>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
+    const { project } = access;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
     if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 삭제할 수 없습니다.');
-    if (!canManage(resolved, context) || current.deletedAt) return failure('TASK_DELETE_FORBIDDEN', '작업을 삭제할 수 없습니다.');
+    if (!access.canManage || current.deletedAt) return failure('TASK_DELETE_FORBIDDEN', '작업을 삭제할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     const now = new Date().toISOString();
     const updated = { ...current, deletedAt: now, deletedByName: context.userName, version: current.version + 1 };
     replaceStoredProjectTask(updated);
     appendProjectTaskHistory(taskId, { eventType: 'DELETED', processedByName: context.userName, processedAt: now });
     const assignee = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === updated.assigneeWorkspaceMemberId);
-    notifyTask(resolved, updated, context, assignee?.userId, '작업이 삭제되었습니다.');
-    synchronizeAggregates(resolved);
-    return { success: true, message: '작업을 삭제했습니다.', data: toResponse(readProject(workspaceId, projectId)!, updated, context) };
+    notifyTask(project, updated, context, assignee?.userId, '작업이 삭제되었습니다.');
+    synchronizeAggregates(project);
+    return { success: true, message: '작업을 삭제했습니다.', data: toResponse(access, updated) };
 }
 
 /** 삭제 목록의 작업을 같은 ID와 이력으로 복원해 활성 집계에 다시 포함합니다. */
 export async function restoreProjectTask(workspaceId: number, projectId: number, taskId: number, request: VersionedProjectTaskRequest, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTask>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
+    const { project } = access;
     const current = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!current) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
     if (isTaskSettled(workspaceId, current.taskId)) return failure('TASK_ALREADY_SETTLED', '정산이 확정된 작업은 복원할 수 없습니다.');
-    if (!canManage(resolved, context) || !current.deletedAt) return failure('TASK_RESTORE_FORBIDDEN', '작업을 복원할 수 없습니다.');
+    if (!access.canManage || !current.deletedAt) return failure('TASK_RESTORE_FORBIDDEN', '작업을 복원할 수 없습니다.');
     if (current.version !== request.expectedVersion) return failure('TASK_VERSION_CONFLICT', '다른 사용자가 먼저 변경했습니다. 최신 내용을 다시 확인해 주세요.');
     const now = new Date().toISOString();
     const updated = { ...current, deletedAt: null, deletedByName: null, version: current.version + 1 };
     replaceStoredProjectTask(updated);
     appendProjectTaskHistory(taskId, { eventType: 'RESTORED', processedByName: context.userName, processedAt: now });
     const assignee = readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === updated.assigneeWorkspaceMemberId);
-    notifyTask(resolved, updated, context, assignee?.userId, '작업이 복원되었습니다.');
-    synchronizeAggregates(resolved);
-    return { success: true, message: '작업을 복원했습니다.', data: toResponse(readProject(workspaceId, projectId)!, updated, context) };
+    notifyTask(project, updated, context, assignee?.userId, '작업이 복원되었습니다.');
+    synchronizeAggregates(project);
+    return { success: true, message: '작업을 복원했습니다.', data: toResponse(access, updated) };
 }
 
 /** 조회 가능한 작업의 생성·수정·상태·삭제·복원 이력을 최신순으로 반환합니다. */
 export async function getProjectTaskHistories(workspaceId: number, projectId: number, taskId: number, context: ProjectTaskRequestContext): Promise<ApiResponse<ProjectTaskHistory[]>> {
     await waitForMockResponse();
-    const resolved = resolveProject(workspaceId, projectId, context);
-    if (!('projectId' in resolved)) return resolved;
+    const access = resolveProject(workspaceId, projectId, context);
+    if (!('project' in access)) return access;
     const task = readStoredProjectTask(workspaceId, projectId, taskId);
     if (!task) return failure('TASK_NOT_FOUND', '작업을 찾을 수 없습니다.');
-    const canSeeAmount = toResponse(resolved, task, context).workerAmount !== undefined;
+    const showAmount = canSeeAmount(access, task);
     const histories = readProjectTaskHistories(taskId).map(history => ({
         ...history,
-        changedFields: (canSeeAmount
+        changedFields: (showAmount
             ? history.changedFields
             : history.changedFields.filter(field => field.field !== 'workerAmount'))
             .map(field => toHistoryChangedField(workspaceId, projectId, field))

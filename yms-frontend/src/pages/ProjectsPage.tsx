@@ -3,6 +3,8 @@ import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams 
 import { getWorkspaceChannels } from '../api/workspaces/channels';
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
+import { resolveProjectAccess } from '../api/projects/projectAccess';
+import { activePrimaryProjectIds, readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/projects/projects';
 import {
     changeVideoContentPrimaryProject,
@@ -12,12 +14,14 @@ import {
     deleteProjectVideoContent,
     disconnectVideoContentProject,
     getVideoContentProjectCandidates,
+    readPrimaryProjectCandidates,
     removeYouTubePublication,
     restoreYouTubePublication,
     syncYouTubePublication,
     updateVideoContent,
     updateYouTubePublication,
-    updateYouTubePublicationRevenue
+    updateYouTubePublicationRevenue,
+    type YouTubeContext
 } from '../api/projects/youtube';
 import CompositionSafeSearchInput from '../components/common/CompositionSafeSearchInput';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
@@ -28,9 +32,10 @@ import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
+import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { createProjectFormGuard } from '../navigation/projectFormGuard';
-import { projectListDestination, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
-import { registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
+import { projectListDestination, projectListGroupCorrection, projectListPageCorrection, projectListScrollTop, readProjectListState, rememberProjectListPosition } from '../navigation/projectListHistory';
+import { navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
 import type { DefaultRateChangeConfirmation, DuplicateYouTubeVideoLocation, PrimaryProjectChangeReasonType, ProjectAccessRole, ProjectDetailResponse, ProjectListItemResponse, ProjectRevenueOption, ProjectVideoType, VideoContentProjectCandidate, VideoContentResponse, YouTubePublicationResponse, YouTubeRemovalReason } from '../types/project';
 import type { ProjectStatus } from '../types/projectGroup';
 import type { WorkspaceChannelListItem } from '../types/workspaceSettings';
@@ -65,10 +70,23 @@ type YouTubeModalState =
     | { kind: 'PUBLICATION_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse | null; youtubeVideo: string; channelId: string; publishedAt: string; revenueOption: ProjectRevenueOption; customRate: string; confirmation: DefaultRateChangeConfirmation | null; duplicateLocation: DuplicateYouTubeVideoLocation | null } & YouTubeFormErrors
     | { kind: 'REVENUE_FORM'; content: VideoContentResponse; publication: YouTubePublicationResponse; revenueOption: ProjectRevenueOption; customRate: string } & YouTubeFormErrors
     | { kind: 'CONNECTIONS'; content: VideoContentResponse; connectedProjects: VideoContentProjectCandidate[]; candidates: VideoContentProjectCandidate[]; keyword: string; appliedKeyword: string; page: number; totalPages: number; requestId: number; readOnly: boolean; loading: boolean; error: string | null }
-    | { kind: 'PRIMARY_FORM'; content: VideoContentResponse; candidates: VideoContentProjectCandidate[]; projectId: string; reasonType: PrimaryProjectChangeReasonType; reason: string; needsPerformanceConfirmation: boolean; error: string | null }
+    | { kind: 'PRIMARY_FORM'; content: Pick<VideoContentResponse, 'videoContentId' | 'version'>; candidates: VideoContentProjectCandidate[]; projectId: string; reasonType: PrimaryProjectChangeReasonType; reason: string; needsPerformanceConfirmation: boolean; error: string | null }
     | { kind: 'CONTENT_DELETE'; content: VideoContentResponse; error: string | null }
     | { kind: 'CONTENT_HISTORY'; content: VideoContentResponse }
     | { kind: 'PUBLICATION_HISTORY'; publication: YouTubePublicationResponse };
+
+/** 권한·그룹·보관 변경 후에도 직접 작성한 사유는 남기고 유효하지 않은 대상과 이전 확인만 비웁니다. */
+function refreshPrimaryForm(
+    state: Extract<YouTubeModalState, { kind: 'PRIMARY_FORM' }>,
+    workspaceId: number, projectId: number, context: YouTubeContext, resetConfirmation: boolean
+) {
+    const candidates = readPrimaryProjectCandidates(workspaceId, projectId, state.content.videoContentId, context);
+    if (!candidates) return null;
+    const selected = candidates.some(item => String(item.projectId) === state.projectId);
+    if (selected && !resetConfirmation) return { ...state, candidates };
+    return { ...state, candidates, projectId: selected ? state.projectId : '', needsPerformanceConfirmation: false, error: null };
+}
+
 const STATUS_LABEL = PROJECT_STATUS_LABELS;
 const EMPTY_FORM: FormValues = { title: '', content: '', channelId: '', projectGroupId: '', videoType: '', status: 'PLANNING', dueDate: '', plannedUploadDate: '' };
 
@@ -126,9 +144,18 @@ function ProjectsPage() {
     const navigate = useNavigate();
     const { user } = useAuth();
     const { currentWorkspace } = useWorkspace();
-    const [projectList, setProjectList] = useState<{ items: ProjectListItemResponse[]; totalPages: number; scrollTop?: number } | null>(null);
+    const [projectList, setProjectList] = useState<{
+        items: ProjectListItemResponse[];
+        totalPages: number;
+        scrollTop?: number;
+        correction?: { requestKey: string; search: string };
+    } | null>(null);
     const [detail, setDetail] = useState<ProjectDetailResponse | null>(null);
-    const [channelList, setChannelList] = useState<{ workspaceId: number; items: WorkspaceChannelListItem[] }>();
+    const [channelList, setChannelList] = useState<{
+        workspaceId: number;
+        items: WorkspaceChannelListItem[];
+        error?: ApiFailureResponse;
+    }>();
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<{ message: string; retryable?: boolean } | null>(null);
     const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -150,10 +177,15 @@ function ProjectsPage() {
     const isAdmin = currentWorkspace?.myRole === 'OWNER' || currentWorkspace?.myRole === 'ADMIN';
     const context = useMemo(() => ({ userId: user?.userId ?? 0, userName: user?.name ?? '', workspaceRole: currentWorkspace?.myRole ?? 'MEMBER' as const }), [currentWorkspace?.myRole, user]);
     // 새 제작팀의 응답을 기다리는 동안 이전 팀의 채널을 필터나 생성 폼에서 선택할 수 없게 합니다.
-    const channels = useMemo(() => channelList && channelList.workspaceId === currentWorkspace?.workspaceId
-        ? channelList.items : [], [channelList, currentWorkspace?.workspaceId]);
+    const currentChannels = channelList?.workspaceId === currentWorkspace?.workspaceId ? channelList : undefined;
+    const channels = useMemo(() => currentChannels?.items ?? [], [currentChannels]);
     const groups = currentWorkspace ? getProjectGroupOptions(currentWorkspace.workspaceId, context) : [];
+    const groupCorrection = currentWorkspace && projectId === null ? projectListGroupCorrection(params, groups) : null;
     const viewContextKey = `${context.userId}:${currentWorkspace?.workspaceId ?? 'none'}:${projectId ?? 'list'}:${params.toString()}:${location.key}`;
+    // 다른 필터나 이전 역할의 페이지 수로 새 조회를 보정하지 않습니다.
+    const listRequestKey = `${viewContextKey}:${context.workspaceRole}`;
+    const listCorrection = groupCorrection ?? (projectList?.correction?.requestKey === listRequestKey
+        ? projectList.correction.search : null);
     const dirty = modalOpen && JSON.stringify(form) !== JSON.stringify(initialForm);
     const savingForm = modalOpen && submitting;
     const formGuard = useMemo(() => createProjectFormGuard({ dirty, saving: savingForm }), [dirty, savingForm]);
@@ -165,38 +197,77 @@ function ProjectsPage() {
         activeWorkspaceIdRef.current = currentWorkspace?.workspaceId ?? null;
     }, [currentWorkspace?.workspaceId, viewContextKey]);
 
+    useWorkspaceAdminLoss(() => {
+        // 소유권 이전 직후 상세를 다시 읽는 동안에도 실제 EDIT가 유지되면 미저장 입력과 저장 요청을 보존합니다.
+        const project = currentWorkspace && projectId !== null && readProject(currentWorkspace.workspaceId, projectId);
+        const canEdit = project && resolveProjectAccess(project, context.userId)?.canEdit;
+        latestReadRequestIdRef.current += 1;
+        latestConnectionRequestIdRef.current += 1;
+        setProjectList(null);
+        setDetail(null);
+        setFeedback(null);
+        if (editingProject && !canEdit) {
+            setModalOpen(false);
+            setEditingProject(null);
+            setForm(EMPTY_FORM);
+            setInitialForm(EMPTY_FORM);
+            setErrors({});
+            setSubmitting(false);
+        } else if (modalOpen) {
+            const projectGroupId = String(editingProject && project ? project.projectGroupId ?? '' : '');
+            setForm(values => ({ ...values, projectGroupId }));
+            setInitialForm(values => ({ ...values, projectGroupId }));
+            setErrors(current => ({ ...current, projectGroupId: undefined }));
+        }
+
+        // 일반 멤버에게도 허용되는 대표 변경은 새 권한으로 후보를 다시 구성합니다.
+        setYoutubeModal(state => {
+            if (!canEdit || !project) return null;
+            if (state?.kind === 'PRIMARY_FORM') {
+                return refreshPrimaryForm(state, project.workspaceId, project.projectId, context, true);
+            }
+            if (state?.kind !== 'CONTENT_FORM' && state?.kind !== 'PUBLICATION_FORM') return null;
+            return {
+                ...state, revenueOption: 'DEFAULT', customRate: '', confirmation: null, duplicateLocation: null,
+                fieldErrors: { ...state.fieldErrors, customRevenuePerView: undefined }
+            };
+        });
+    });
+
     /** 현재 제작팀의 활성 채널을 필터와 폼에 공급합니다. */
     const loadChannels = useCallback(async () => {
         if (!currentWorkspace) return;
         const workspaceId = currentWorkspace.workspaceId;
         const requestId = ++latestChannelRequestIdRef.current;
-        const response = await getWorkspaceChannels(workspaceId, { workspaceRole: currentWorkspace.myRole }, { activeOnly: true });
+        setChannelList(undefined);
+        const response = await getWorkspaceChannels(workspaceId, context.userId, { activeOnly: true }).catch(toApiFailureResponse);
         if (requestId !== latestChannelRequestIdRef.current || activeWorkspaceIdRef.current !== workspaceId) return;
-        setChannelList({ workspaceId, items: response.success ? response.data : [] });
-    }, [currentWorkspace]);
+        setChannelList(response.success
+            ? { workspaceId, items: response.data }
+            : { workspaceId, items: [], error: response });
+    }, [currentWorkspace, context.userId]);
 
     /** query string을 AND 조건으로 전달해 프로젝트 목록을 조회합니다. */
     const loadList = useCallback(async () => {
-        if (!currentWorkspace || projectId !== null) return;
+        if (!currentWorkspace || projectId !== null || groupCorrection !== null) return;
         const requestId = ++latestReadRequestIdRef.current;
         setDetail(null);
         setLoading(true); setError(null);
         const response = await getWorkspaceProjects(currentWorkspace.workspaceId, { view: params.get('view') === 'archived' ? 'archived' : 'active', status: (params.get('status') as ProjectStatus | 'ALL') ?? 'ALL', channelId: Number(params.get('channelId')) || null, projectGroupId: Number(params.get('projectGroupId')) || null, participation: params.get('participation') === 'MINE' ? 'MINE' : 'ALL', keyword: params.get('keyword') ?? '', page: Number(params.get('page')) || 1 }, context).catch(toApiFailureResponse);
         if (requestId !== latestReadRequestIdRef.current || activeViewContextRef.current !== viewContextKey) return;
         if (response.success) {
-            const { items, page, totalPages } = response.data;
-            const scrollTop = projectListScrollTop(location.state, context.userId, currentWorkspace.workspaceId, params);
-            // 상세에서 삭제·보관해 마지막 페이지가 사라진 경우에만 이전 페이지로 복귀합니다.
-            if (scrollTop !== undefined && page > totalPages) {
-                const next = new URLSearchParams(params);
-                if (totalPages === 1) next.delete('page'); else next.set('page', String(totalPages));
-                setParams(next, { replace: true });
+            const { items, totalPages } = response.data;
+            const search = projectListPageCorrection(params, totalPages);
+            if (search !== null) {
+                // 새 페이지를 받을 때까지 로딩을 유지해 빈 목록과 이전 스크롤 위치를 표시하지 않습니다.
+                setProjectList({ items, totalPages, correction: { requestKey: listRequestKey, search } });
                 return;
             }
+            const scrollTop = projectListScrollTop(location.state, context.userId, currentWorkspace.workspaceId, params);
             setProjectList({ items, totalPages, scrollTop });
         } else setError({ message: response.message, retryable: isRetryableReadError(response.errorCode) });
         setLoading(false);
-    }, [context, currentWorkspace, location.state, params, projectId, setParams, viewContextKey]);
+    }, [context, currentWorkspace, groupCorrection, listRequestKey, location.state, params, projectId, viewContextKey]);
 
     // 로딩 중에는 문서 높이가 짧으므로 요청한 목록 카드가 렌더링된 직후 한 번만 복원합니다.
     useLayoutEffect(() => {
@@ -215,6 +286,97 @@ function ProjectsPage() {
         setLoading(false);
     }, [context, currentWorkspace, projectId]);
 
+    // 다른 탭의 원본에는 권한별 금액 가림이 적용되지 않았으므로 화면에는 다시 조회한 응답만 사용합니다.
+    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
+        const changed = after ?? before;
+        if (source !== 'remote' || !changed || changed.workspaceId !== currentWorkspace?.workspaceId) return;
+        if (projectId === null) {
+            void loadList();
+            return;
+        }
+        const groupChanged = !!before && !!after && (before.projectGroupId !== after.projectGroupId
+            || before.projectGroupName !== after.projectGroupName);
+        if (changed.projectId !== projectId) {
+            // 공유 영상의 이력·연결 후보는 현재 프로젝트 밖의 참여 권한에도 의존합니다.
+            const previous = before && resolveProjectAccess(before, context.userId);
+            const next = after && resolveProjectAccess(after, context.userId);
+            if (!groupChanged && previous?.canEdit === next?.canEdit && Boolean(before?.archivedAt) === Boolean(after?.archivedAt)) return;
+            const videos = readProject(changed.workspaceId, projectId)?.videoContents ?? [];
+            const linked = videos.some(content => content.connectedProjectIds.includes(changed.projectId));
+            // 무관한 프로젝트가 새로 보이게 된 경우에는 기존 후보와 이력의 공개 범위가 줄지 않습니다.
+            if (!linked && !previous) return;
+            if (linked) latestConnectionRequestIdRef.current += 1;
+            setYoutubeModal(state => {
+                if (state?.kind === 'PRIMARY_FORM') {
+                    const video = videos.find(item => item.videoContentId === state.content.videoContentId);
+                    if (!video?.connectedProjectIds.includes(changed.projectId)) return state;
+                    const reset = groupChanged && (video.primaryProjectId === changed.projectId || Number(state.projectId) === changed.projectId);
+                    return refreshPrimaryForm(state, changed.workspaceId, projectId, context, reset);
+                }
+                if (state?.kind === 'CONTENT_HISTORY') return null;
+                if (state?.kind === 'CONNECTIONS') {
+                    return state.loading || state.connectedProjects.some(item => item.projectId === changed.projectId)
+                        || state.candidates.some(item => item.projectId === changed.projectId) ? null : state;
+                }
+                if (state?.kind === 'CONTENT_FORM' || state?.kind === 'PUBLICATION_FORM') {
+                    return state.duplicateLocation?.canAccess && state.duplicateLocation.projectId === changed.projectId
+                        ? { ...state, duplicateLocation: null } : state;
+                }
+                return state;
+            });
+            // 후보의 보관 여부만 바뀌면 상세 본문과 저장 중인 요청은 그대로 두고 선택지만 갱신합니다.
+            if (!groupChanged && previous?.canEdit === next?.canEdit && !videos.some(content => content.primaryProjectId === changed.projectId)) return;
+            setDetail(null);
+            void loadDetail();
+            return;
+        }
+        const canEdit = after && resolveProjectAccess(after, context.userId)?.canEdit;
+        setFeedback(null);
+        if (!canEdit) {
+            setModalOpen(false);
+            setEditingProject(null);
+            setForm(EMPTY_FORM);
+            setInitialForm(EMPTY_FORM);
+            setErrors({});
+            setSubmitting(false);
+        } else if (editingProject && before && after) {
+            // 직접 바꾸지 않은 값만 동기화해 다른 탭의 그룹 이동을 기본 정보 저장으로 되돌리지 않습니다.
+            if (before.status !== after.status) {
+                setForm(current => current.status === initialForm.status ? { ...current, status: after.status } : current);
+                setInitialForm(current => ({ ...current, status: after.status }));
+            }
+            if (groupChanged) {
+                const projectGroupId = String(after.projectGroupId ?? '');
+                setForm(current => current.projectGroupId === initialForm.projectGroupId ? { ...current, projectGroupId } : current);
+                setInitialForm(current => ({ ...current, projectGroupId }));
+                setEditingProject(current => current && { ...current, projectGroupId: after.projectGroupId, projectGroupName: after.projectGroupName });
+            }
+        }
+        if (!canEdit || before?.archivedAt !== after?.archivedAt) {
+            latestConnectionRequestIdRef.current += 1;
+            setYoutubeModal(null);
+            setYoutubeSubmitting(false);
+        } else {
+            // 편집 권한을 유지해도 연결이 해제된 영상의 게시물이나 이전 대표 이력을 표시하지 않습니다.
+            setYoutubeModal(state => {
+                if (!state) return state;
+                if (state.kind === 'PUBLICATION_HISTORY') {
+                    return after.videoContents.some(video => video.publications.some(item =>
+                        item.publicationId === state.publication.publicationId)) ? state : null;
+                }
+                if (!state.content) return state;
+                const current = after.videoContents.find(video => video.videoContentId === state.content?.videoContentId);
+                if (!current || (state.kind === 'CONTENT_HISTORY' && current.version !== state.content.version)) return null;
+                if (groupChanged && state.kind === 'PRIMARY_FORM') {
+                    return refreshPrimaryForm(state, changed.workspaceId, projectId, context, true);
+                }
+                return state;
+            });
+        }
+        setDetail(null);
+        void loadDetail();
+    }), [context, currentWorkspace?.workspaceId, editingProject, initialForm.projectGroupId, initialForm.status, loadDetail, loadList, projectId]);
+
     useEffect(() => { void loadChannels(); }, [loadChannels]);
     useEffect(() => { if (projectId === null) void loadList(); else if (Number.isInteger(projectId)) void loadDetail(); else { latestReadRequestIdRef.current += 1; setLoading(false); setError({ message: '올바르지 않은 프로젝트 주소입니다.' }); } }, [loadDetail, loadList, projectId]);
     useEffect(() => { setDetail(null); setProjectList(null); setFeedback(null); setModalOpen(false); setEditingProject(null); }, [currentWorkspace?.workspaceId]);
@@ -228,6 +390,11 @@ function ProjectsPage() {
         setInitialForm(current => current.channelId ? current : { ...current, channelId });
     }, [channels, editingProject, modalOpen]);
     useEffect(() => { allowNavigation.current = false; }, [location.pathname]);
+    useEffect(() => {
+        // 생성 폼을 떠나지 않는 필터 정리입니다. 저장 중에 URL을 교체하면 원래 요청의 결과가 무시됩니다.
+        if (listCorrection === null || savingForm || allowNavigation.current) return;
+        navigateAfterConfirmation(() => setParams(listCorrection, { replace: true, state: location.state }));
+    }, [listCorrection, location.state, savingForm, setParams]);
     useLayoutEffect(() => {
         if (!formGuard) return;
         const unregister = registerUnsavedChangesGuard(formGuard.confirmDeparture);
@@ -340,7 +507,7 @@ function ProjectsPage() {
     /** 입력값을 API 요청으로 변환해 생성 또는 수정을 수행합니다. */
     const submit = async (event: React.SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
-        if (submitting) return;
+        if (submitting || !channels.length) return;
         const submittedForm = event.currentTarget;
         if (!currentWorkspace || !form.videoType) { setErrors(current => ({ ...current, videoType: '기본 콘텐츠 유형을 선택해 주세요.' })); return; }
         let confirmContentPerformanceMove = false;
@@ -356,6 +523,7 @@ function ProjectsPage() {
         }
         setSubmitting(true); setErrors({});
         const base: SaveProjectRequest = { title: form.title, content: form.content, channelId: Number(form.channelId), projectGroupId: form.projectGroupId ? Number(form.projectGroupId) : null, videoType: form.videoType, status: form.status, dueDate: form.dueDate, plannedUploadDate: form.plannedUploadDate };
+        const readRequestId = latestReadRequestIdRef.current;
         const response = await (editingProject
             ? updateWorkspaceProject(currentWorkspace.workspaceId, editingProject.projectId, { ...base, confirmContentPerformanceMove }, context)
             : createWorkspaceProject(currentWorkspace.workspaceId, base, context)
@@ -374,12 +542,19 @@ function ProjectsPage() {
         }
         setModalOpen(false); setEditingProject(null); setFeedback({ type: 'success', message: response.message ?? '프로젝트를 저장했습니다.' });
         if (editingProject) {
-            setDetail(response.data);
+            // EDIT 권한이 유지돼도 저장 중 소유자가 바뀌었다면 이전 상세 응답을 그대로 노출하지 않습니다.
+            if (readRequestId === latestReadRequestIdRef.current) setDetail(response.data);
+            else void loadDetail();
         } else {
             // 저장된 생성 폼이 뒤로가기로 다시 열리지 않도록 현재 이력을 상세 화면으로 교체합니다.
             allowNavigation.current = true;
             navigate(`/projects/${response.data.projectId}`, { replace: true, state: readProjectListState(location.state) });
         }
+    };
+
+    /** 변경을 시작한 뒤 다른 탭에서 다시 조회한 상세나 삭제 상태를 이전 응답으로 덮지 않습니다. */
+    const applyDetailChange = (updated: ProjectDetailResponse) => {
+        setDetail(current => current === detail ? updated : current);
     };
 
     /** 보관 또는 복원 결과를 상세에 반영합니다. */
@@ -389,7 +564,7 @@ function ProjectsPage() {
         const next = detail.archivedAt === null;
         if (!window.confirm(next ? '이 프로젝트를 보관할까요?' : '이 프로젝트를 활성 목록으로 복원할까요?')) return;
         const response = await setWorkspaceProjectArchived(currentWorkspace.workspaceId, detail.projectId, next, context);
-        if (response.success) { setDetail(response.data); setFeedback({ type: 'success', message: response.message ?? '' }); } else setFeedback({ type: 'error', message: response.message });
+        if (response.success) { applyDetailChange(response.data); setFeedback({ type: 'success', message: response.message ?? '' }); } else setFeedback({ type: 'error', message: response.message });
     };
 
     /** 논리 삭제 안내를 확인한 뒤 목록으로 돌아갑니다. */
@@ -397,7 +572,7 @@ function ProjectsPage() {
         if (!currentWorkspace || !detail) return;
         const primaryProjectReassignments: Array<{ videoContentId: number; newPrimaryProjectId: number }> = [];
         for (const content of detail.videoContents.filter(item => item.primaryProjectId === detail.projectId)) {
-            const candidates = content.connectedProjectIds.filter(candidateId => candidateId !== detail.projectId);
+            const candidates = activePrimaryProjectIds(detail.workspaceId, detail.projectId, content.connectedProjectIds);
             if (candidates.length === 1) {
                 if (!window.confirm(`${content.title} 콘텐츠의 성과 집계 프로젝트를 #${candidates[0]}로 이전하고 삭제할까요?`)) return;
                 primaryProjectReassignments.push({ videoContentId: content.videoContentId, newPrimaryProjectId: candidates[0] });
@@ -437,7 +612,7 @@ function ProjectsPage() {
             context
         );
         setSubmitting(false);
-        if (response.success) setDetail(response.data);
+        if (response.success) applyDetailChange(response.data);
         setFeedback({ type: response.success ? 'success' : 'error', message: response.message ?? '' });
         return response.success;
     };
@@ -458,6 +633,7 @@ function ProjectsPage() {
     /** 확인 토큰 재시도를 포함해 결과물 제목·유형을 저장합니다. */
     const submitContentForm = async () => {
         if (!currentWorkspace || !detail || youtubeModal?.kind !== 'CONTENT_FORM') return;
+        if (!youtubeModal.content && youtubeModal.youtubeVideo.trim() && !channels.length) return;
         setYoutubeSubmitting(true);
         const response = youtubeModal.content
             ? await updateVideoContent(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { title: youtubeModal.title, videoType: youtubeModal.videoType, expectedVersion: youtubeModal.content.version, defaultRateChangeConfirmationToken: youtubeModal.confirmation?.confirmationToken }, context)
@@ -474,7 +650,7 @@ function ProjectsPage() {
             }, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
+            applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode === 'DEFAULT_REVENUE_RATE_CHANGE_CONFIRMATION_REQUIRED' && isDefaultRateChangeConfirmation(response.data)) {
             const confirmation = response.data;
             setYoutubeModal(current => current?.kind === 'CONTENT_FORM' ? { ...current, confirmation, duplicateLocation: null, error: null } : current);
@@ -498,6 +674,7 @@ function ProjectsPage() {
     /** 게시물 등록·수정을 처리하고 DEFAULT 단가 영향은 같은 모달에서 재확인합니다. */
     const submitPublicationForm = async () => {
         if (!currentWorkspace || !detail || youtubeModal?.kind !== 'PUBLICATION_FORM') return;
+        if (!channels.length) return;
         const channelId = Number(youtubeModal.channelId);
         const current = youtubeModal.content.publications.find(item => item.publicationId !== youtubeModal.publication?.publicationId && item.channelId === channelId && item.lifecycleStatus === 'CURRENT');
         const publishedAt = youtubeModal.publishedAt ? new Date(youtubeModal.publishedAt).toISOString() : null;
@@ -507,7 +684,7 @@ function ProjectsPage() {
             : await createYouTubePublication(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { channelId, youtubeVideo: youtubeModal.youtubeVideo, publishedAt, revenueOption: youtubeModal.revenueOption, customRevenuePerView: youtubeModal.customRate || null, supersedesPublicationId: current?.publicationId ?? null, supersedesPublicationVersion: current?.version ?? null }, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
+            applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' });
         } else if (response.errorCode === 'DEFAULT_REVENUE_RATE_CHANGE_CONFIRMATION_REQUIRED' && isDefaultRateChangeConfirmation(response.data)) {
             const confirmation = response.data;
             setYoutubeModal(value => value?.kind === 'PUBLICATION_FORM' ? { ...value, confirmation, duplicateLocation: null, fieldErrors: {}, error: null } : value);
@@ -530,7 +707,7 @@ function ProjectsPage() {
         setYoutubeSubmitting(true);
         const response = await updateYouTubePublicationRevenue(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, youtubeModal.publication.publicationId, { revenueOption: youtubeModal.revenueOption, customRevenuePerView: youtubeModal.customRate || null, expectedVersion: youtubeModal.publication.version }, context);
         setYoutubeSubmitting(false);
-        if (response.success) { setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
+        if (response.success) { applyDetailChange(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
         else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
         else {
             const errors = youtubeFormErrors(response, ['customRevenuePerView']);
@@ -563,13 +740,23 @@ function ProjectsPage() {
     /** 한 건씩 Project 연결을 추가하거나 해제하고 최신 version으로 모달을 갱신합니다. */
     const mutateConnection = async (candidate: VideoContentProjectCandidate) => {
         if (!currentWorkspace || !detail || youtubeModal?.kind !== 'CONNECTIONS') return;
+        const requestId = latestConnectionRequestIdRef.current;
+        const detailRequestId = latestReadRequestIdRef.current;
         setYoutubeSubmitting(true);
         const response = candidate.connected
             ? await disconnectVideoContentProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, candidate.projectId, youtubeModal.content.version, context)
             : await connectVideoContentProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, candidate.projectId, youtubeModal.content.version, context);
         setYoutubeSubmitting(false);
+        if (activeViewContextRef.current !== viewContextKey) return;
+        if (requestId !== latestConnectionRequestIdRef.current || detailRequestId !== latestReadRequestIdRef.current) {
+            // 후보 변경으로 닫힌 창을 다시 열지 않습니다. 완료된 저장 결과는 최신 권한·버전으로 다시 읽습니다.
+            setFeedback({ type: response.success ? 'success' : 'error', message: response.message ?? '' });
+            setYoutubeModal(current => current?.kind === 'CONNECTIONS' && current.requestId === youtubeModal.requestId ? null : current);
+            await loadDetail();
+            return;
+        }
         if (response.success) {
-            setDetail(response.data);
+            applyDetailChange(response.data);
             const content = response.data.videoContents.find(item => item.videoContentId === youtubeModal.content.videoContentId);
             if (content) await loadConnectionCandidates(content, youtubeModal.appliedKeyword, youtubeModal.page);
             else setYoutubeModal(null);
@@ -581,24 +768,39 @@ function ProjectsPage() {
     };
 
     /** 대표 Project 변경 모달에 연결 Project 이름과 그룹을 준비합니다. */
-    const openPrimaryForm = async (content: VideoContentResponse) => {
+    const openPrimaryForm = (content: VideoContentResponse) => {
         if (!currentWorkspace || !detail) return;
-        const response = await getVideoContentProjectCandidates(currentWorkspace.workspaceId, detail.projectId, content.videoContentId, { size: 1 }, context);
-        if (!response.success) { setFeedback({ type: 'error', message: response.message }); return; }
-        const candidates = response.data.connectedProjects.filter(item => !item.primary && item.canManage);
-        setYoutubeModal({ kind: 'PRIMARY_FORM', content, candidates, projectId: String(candidates[0]?.projectId ?? ''), reasonType: 'MERGED', reason: '', needsPerformanceConfirmation: false, error: null });
+        const candidates = readPrimaryProjectCandidates(currentWorkspace.workspaceId, detail.projectId, content.videoContentId, context);
+        if (!candidates) {
+            setFeedback({ type: 'error', message: '현재 성과 집계 프로젝트를 변경할 수 없습니다.' });
+            return;
+        }
+        const { videoContentId, version } = content;
+        setYoutubeModal({ kind: 'PRIMARY_FORM', content: { videoContentId, version }, candidates, projectId: String(candidates[0]?.projectId ?? ''), reasonType: 'MERGED', reason: '', needsPerformanceConfirmation: false, error: null });
     };
 
     /** 사유와 성과 이동 확인을 포함해 대표 Project를 변경합니다. */
     const submitPrimaryForm = async () => {
         if (!currentWorkspace || !detail || youtubeModal?.kind !== 'PRIMARY_FORM') return;
+        const detailRequestId = latestReadRequestIdRef.current;
         setYoutubeSubmitting(true);
         const response = await changeVideoContentPrimaryProject(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, { newPrimaryProjectId: Number(youtubeModal.projectId), changeReasonType: youtubeModal.reasonType, changeReason: youtubeModal.reason || null, expectedVersion: youtubeModal.content.version, confirmContentPerformanceMove: youtubeModal.needsPerformanceConfirmation }, context);
         setYoutubeSubmitting(false);
-        if (response.success) { setDetail(response.data); setYoutubeModal(null); setFeedback({ type: 'success', message: response.message ?? '' }); }
-        else if (response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED') setYoutubeModal({ ...youtubeModal, needsPerformanceConfirmation: true, error: response.message });
-        else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
-        else setYoutubeModal({ ...youtubeModal, error: response.message });
+        if (activeViewContextRef.current !== viewContextKey) return;
+        if (response.success) {
+            if (detailRequestId === latestReadRequestIdRef.current) applyDetailChange(response.data);
+            else void loadDetail();
+            setYoutubeModal(null);
+            setFeedback({ type: 'success', message: response.message ?? '' });
+        } else if (response.errorCode.includes('VERSION_CONFLICT')) await handleYouTubeConflict(response.message);
+        else {
+            // 후보 목록이 바뀌어도 같은 영상·선택에 대한 응답은 현재 입력에 반영합니다.
+            setYoutubeModal(state => {
+                if (state?.kind !== 'PRIMARY_FORM' || state.content !== youtubeModal.content || state.projectId !== youtubeModal.projectId) return state;
+                return { ...state, error: response.message,
+                    needsPerformanceConfirmation: response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED' };
+            });
+        }
     };
 
     /** 확인 모달에서 게시·공유 이력이 없는 영상의 물리 삭제를 요청합니다. */
@@ -608,7 +810,7 @@ function ProjectsPage() {
         const response = await deleteProjectVideoContent(currentWorkspace.workspaceId, detail.projectId, youtubeModal.content.videoContentId, youtubeModal.content.version, context);
         setYoutubeSubmitting(false);
         if (response.success) {
-            setDetail(response.data);
+            applyDetailChange(response.data);
             setYoutubeModal(null);
             setFeedback({ type: 'success', message: response.message ?? '영상을 삭제했습니다.' });
         } else if (response.errorCode === 'VIDEO_CONTENT_VERSION_CONFLICT') {
@@ -634,7 +836,7 @@ function ProjectsPage() {
             if (!window.confirm(message)) return;
             response = await removeYouTubePublication(...base, reason, publication.version, context);
         }
-        if (response.success) setDetail(response.data);
+        if (response.success) applyDetailChange(response.data);
         else if (response.errorCode.includes('VERSION_CONFLICT')) { await handleYouTubeConflict(response.message); return; }
         setFeedback({ type: response.success ? 'success' : 'error', message: response.message ?? '' });
     };
@@ -651,12 +853,22 @@ function ProjectsPage() {
     const activeMember = detail?.members.find(member => member.userId === user?.userId && member.active);
     const canEdit = isAdmin || activeMember?.permission === 'EDIT';
     const canManage = isAdmin || activeMember?.isOwner === true;
+    const channelNotice = currentChannels?.error
+        ? <FeedbackMessage type="error" message={currentChannels.error.message}
+            onRetry={isRetryableReadError(currentChannels.error.errorCode) ? loadChannels : undefined} />
+        : currentChannels && channels.length === 0
+            ? <FeedbackMessage type="info" message="사용 중인 채널이 없습니다." />
+            : null;
     return <section className="project-area-page">
+        {!modalOpen && !youtubeModal && projectId === null && channelNotice}
         {projectId === null
             ? <><ProjectAreaTabs /><ProjectList projects={projectList?.items ?? []} channels={channels} groups={groups} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadList : undefined} params={params} totalPages={projectList?.totalPages ?? 1} onFilter={setFilter} onResetFilters={() => setParams(new URLSearchParams(), { replace: true })} onCreate={requestCreateForm} /></>
-            : <ProjectDetailView detail={detail} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadDetail : undefined} feedback={feedback} canSeeRevenue={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
-        {modalOpen && <ModalDialog closeDisabled={submitting} titleId="project-form-title" title={editingProject ? '프로젝트 수정' : '새 프로젝트'} description={editingProject ? '프로젝트 기본 정보와 일정을 수정합니다.' : '영상 제작 과정의 기본 정보와 시작 상태를 설정합니다.'} onRequestClose={closeForm}><ProjectForm formRef={formRef} values={form} errors={errors} channels={channels} groups={groups} edit={editingProject !== null} admin={isAdmin} submitting={submitting} onChange={change} onSubmit={submit} onCancel={closeForm} /></ModalDialog>}
-        {youtubeModal && <YouTubeManagementModal state={youtubeModal} channels={channels} canSeeRevenue={isAdmin} submitting={youtubeSubmitting} onChange={setYoutubeModal} onClose={() => setYoutubeModal(null)} onOpenDuplicateLocation={openDuplicateLocation} onSubmitContent={() => void submitContentForm()} onSubmitContentDeletion={() => void submitContentDeletion()} onSubmitPublication={() => void submitPublicationForm()} onSubmitRevenue={() => void submitRevenueForm()} onSearchConnections={(keyword, page) => youtubeModal.kind === 'CONNECTIONS' && void loadConnectionCandidates(youtubeModal.content, keyword, page)} onMutateConnection={candidate => void mutateConnection(candidate)} onSubmitPrimary={() => void submitPrimaryForm()} />}
+            : <ProjectDetailView detail={detail} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadDetail : undefined} feedback={feedback} isWorkspaceManager={isAdmin} canEdit={canEdit} canManage={canManage} statusSubmitting={submitting} onStatusChange={changeProjectStatus} onEdit={() => detail && openForm(detail)} onArchive={() => void archive()} onDelete={() => void remove()} onAddVideoContent={() => openContentForm()} onEditVideoContent={openContentForm} onDeleteVideoContent={content => setYoutubeModal({ kind: 'CONTENT_DELETE', content, error: null })} onManageConnections={content => void loadConnectionCandidates(content)} onChangePrimaryProject={content => void openPrimaryForm(content)} onShowContentHistory={content => setYoutubeModal({ kind: 'CONTENT_HISTORY', content })} onAddPublication={content => openPublicationForm(content)} onEditPublication={openPublicationForm} onEditRevenue={openRevenueForm} onShowPublicationHistory={publication => setYoutubeModal({ kind: 'PUBLICATION_HISTORY', publication })} onPublicationAction={(content, publication, action) => void mutatePublication(content, publication, action)} />}
+        {modalOpen && <ModalDialog closeDisabled={submitting} titleId="project-form-title" title={editingProject ? '프로젝트 수정' : '새 프로젝트'} description={editingProject ? '프로젝트 기본 정보와 일정을 수정합니다.' : '영상 제작 과정의 기본 정보와 시작 상태를 설정합니다.'} onRequestClose={closeForm}>
+            {channelNotice}
+            <ProjectForm formRef={formRef} values={form} errors={errors} channels={channels} groups={groups} edit={editingProject !== null} admin={isAdmin} submitting={submitting} onChange={change} onSubmit={submit} onCancel={closeForm} />
+        </ModalDialog>}
+        {youtubeModal && <YouTubeManagementModal state={youtubeModal} channelNotice={channelNotice} channels={channels} canSeeRevenue={isAdmin} submitting={youtubeSubmitting} onChange={setYoutubeModal} onClose={() => setYoutubeModal(null)} onOpenDuplicateLocation={openDuplicateLocation} onSubmitContent={() => void submitContentForm()} onSubmitContentDeletion={() => void submitContentDeletion()} onSubmitPublication={() => void submitPublicationForm()} onSubmitRevenue={() => void submitRevenueForm()} onSearchConnections={(keyword, page) => youtubeModal.kind === 'CONNECTIONS' && void loadConnectionCandidates(youtubeModal.content, keyword, page)} onMutateConnection={candidate => void mutateConnection(candidate)} onSubmitPrimary={() => void submitPrimaryForm()} />}
     </section>;
 }
 
@@ -878,7 +1090,7 @@ type ProjectDetailViewProps = {
     error: string | null;
     onRetry?: () => void;
     feedback: Feedback | null;
-    canSeeRevenue: boolean;
+    isWorkspaceManager: boolean;
     canEdit: boolean;
     canManage: boolean;
     statusSubmitting: boolean;
@@ -964,7 +1176,8 @@ function PublicationTimeline({ content, publications, canEdit, canSeeRevenue, on
 }
 
 /** URL 탭에 따라 프로젝트 기본 정보와 영상 결과물을 분리해 표시합니다. */
-function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRevenue, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
+function ProjectDetailView({ detail, loading, error, onRetry, feedback, isWorkspaceManager, canEdit, canManage, statusSubmitting, onStatusChange, onEdit, onArchive, onDelete, onAddVideoContent, onEditVideoContent, onDeleteVideoContent, onManageConnections, onChangePrimaryProject, onShowContentHistory, onAddPublication, onEditPublication, onEditRevenue, onShowPublicationHistory, onPublicationAction }: ProjectDetailViewProps) {
+    const canSeeRevenue = isWorkspaceManager;
     const location = useLocation();
     const [searchParams] = useSearchParams();
     const [selectedStatus, setSelectedStatus] = useState<ProjectStatus>(detail?.status ?? 'PLANNING');
@@ -1043,10 +1256,36 @@ function ProjectDetailView({ detail, loading, error, onRetry, feedback, canSeeRe
                 <header className="project-section__header"><div><h2>콘텐츠와 YouTube 동영상</h2><p>게시 전 콘텐츠와 실제 YouTube 동영상을 한곳에서 관리합니다.</p></div>{canEditContent && <button className="project-button project-button--primary" onClick={onAddVideoContent}>콘텐츠 추가</button>}</header>
                 {detail.archivedAt && <p className="project-content-readonly">보관된 프로젝트에서는 콘텐츠와 동영상을 조회할 수 있습니다. 변경하려면 프로젝트를 복원해 주세요.</p>}
                 {detail.videoContents.length === 0 ? <div className="project-state"><strong>아직 등록된 콘텐츠가 없습니다.</strong><p>{canEditContent ? '콘텐츠를 추가하면서 YouTube 동영상도 함께 연결할 수 있습니다.' : '콘텐츠가 등록되면 이곳에서 확인할 수 있습니다.'}</p></div> : detail.videoContents.map(content => {
+                    const multipleLinks = content.connectedProjectCount > 1;
+                    // 관리자는 모든 비삭제 프로젝트를 조회할 수 있습니다. 일반 멤버에게는 숨겨진 대표와 삭제된 대표를 구분해 노출하지 않습니다.
+                    const historical = content.primaryProjectId === null && isWorkspaceManager;
+                    const archivedPrimary = content.primaryProjectId !== null && readProject(detail.workspaceId, content.primaryProjectId)?.archivedAt;
+                    const canChangePrimary = historical || (content.primaryProjectId !== null && !archivedPrimary && content.connectedProjectIds.length > 1);
                     const byChannel = [...content.publications.reduce((map, publication) => map.set(publication.channelId, [...(map.get(publication.channelId) ?? []), publication]), new Map<number, YouTubePublicationResponse[]>()).values()];
                     return (
                         <article id={`video-content-${content.videoContentId}`} className={`project-video-content${highlightedContentId === content.videoContentId ? ' project-video-content--highlighted' : ''}`} key={content.videoContentId}>
-                            <header><div><span>{content.videoType === 'LONG' ? '롱폼' : '쇼츠'}</span><h3>{content.title}</h3><p>성과 집계 프로젝트 #{content.primaryProjectId} · 연결 프로젝트 {content.connectedProjectIds.length}개</p></div><div className="project-video-content__actions">{content.primaryProjectId === detail.projectId && <strong className="project-primary-badge" title="이 콘텐츠의 성과가 현재 프로젝트와 프로젝트 그룹에 집계됩니다.">성과 집계 대상</strong>}{(detail.archivedAt || canEditContent) && <button className="project-button" onClick={() => onManageConnections(content)}>{detail.archivedAt ? '연결 보기' : '연결 관리'}</button>}{canEditContent && <><button className="project-button project-button--primary" onClick={() => onAddPublication(content)}>YouTube 동영상 추가</button><button className="project-button" onClick={() => onEditVideoContent(content)}>수정</button>{content.connectedProjectIds.length > 1 && <button className="project-button" onClick={() => onChangePrimaryProject(content)}>집계 프로젝트 변경</button>}{content.publications.length === 0 && <span className="project-action-tooltip" title={content.connectedProjectIds.length > 1 ? '다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}><button className="project-button project-button--danger" disabled={content.connectedProjectIds.length > 1} aria-label={content.connectedProjectIds.length > 1 ? '콘텐츠 삭제: 다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined} onClick={() => onDeleteVideoContent(content)}>콘텐츠 삭제</button></span>}</>}<button className="project-button" onClick={() => onShowContentHistory(content)}>집계 변경 이력</button></div></header>
+                            <header>
+                                <div>
+                                    <span>{content.videoType === 'LONG' ? '롱폼' : '쇼츠'}</span>
+                                    <h3>{content.title}</h3>
+                                    <p>성과 집계 프로젝트 {historical ? '삭제됨 (역사적 대표)' : content.primaryProjectId === null ? '비공개' : `#${content.primaryProjectId}`}{archivedPrimary && ' (보관됨)'} · 연결 프로젝트 {content.connectedProjectCount}개</p>
+                                </div>
+                                <div className="project-video-content__actions">
+                                    {content.primaryProjectId === detail.projectId && <strong className="project-primary-badge" title="이 콘텐츠의 성과가 현재 프로젝트와 프로젝트 그룹에 집계됩니다.">성과 집계 대상</strong>}
+                                    {(detail.archivedAt || canEditContent) && <button className="project-button" onClick={() => onManageConnections(content)}>{detail.archivedAt ? '연결 보기' : '연결 관리'}</button>}
+                                    {canEditContent && <>
+                                        <button className="project-button project-button--primary" onClick={() => onAddPublication(content)}>YouTube 동영상 추가</button>
+                                        <button className="project-button" onClick={() => onEditVideoContent(content)}>수정</button>
+                                        {canChangePrimary && <button className="project-button" onClick={() => onChangePrimaryProject(content)}>집계 프로젝트 변경</button>}
+                                        {content.publications.length === 0 && <span className="project-action-tooltip" title={multipleLinks ? '다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}>
+                                            <button className="project-button project-button--danger" disabled={multipleLinks}
+                                                aria-label={multipleLinks ? '콘텐츠 삭제: 다른 프로젝트 연결을 먼저 해제해 주세요.' : undefined}
+                                                onClick={() => onDeleteVideoContent(content)}>콘텐츠 삭제</button>
+                                        </span>}
+                                    </>}
+                                    <button className="project-button" onClick={() => onShowContentHistory(content)}>집계 변경 이력</button>
+                                </div>
+                            </header>
                             <div className="project-performance-grid"><PerformanceSummary title="현재 성과" aggregate={content.currentPerformance} canSeeRevenue={canSeeRevenue} /><PerformanceSummary title="누적 게시 성과" aggregate={content.cumulativePerformance} canSeeRevenue={canSeeRevenue} /></div>
                             {byChannel.length > 0 ? <div className="project-publication-timelines">{byChannel.map(publications => <PublicationTimeline key={publications[0].channelId} content={content} publications={publications} canEdit={canEditContent} canSeeRevenue={canSeeRevenue} onAction={onPublicationAction} onEdit={onEditPublication} onEditRevenue={onEditRevenue} onShowHistory={onShowPublicationHistory} />)}</div> : <p className="project-empty-publication">연결된 YouTube 동영상이 없습니다.</p>}
                         </article>
@@ -1117,6 +1356,7 @@ function ConnectionProjectList({ items, disabled, readOnly = false, onMutate }: 
 
 type YouTubeManagementModalProps = {
     state: YouTubeModalState;
+    channelNotice: React.ReactNode;
     channels: WorkspaceChannelListItem[];
     canSeeRevenue: boolean;
     submitting: boolean;
@@ -1133,7 +1373,7 @@ type YouTubeManagementModalProps = {
 };
 
 /** 영상 결과물·게시물의 입력, 연결과 이력을 목적별 전용 모달로 표시합니다. */
-function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, onChange, onClose, onOpenDuplicateLocation, onSubmitContent, onSubmitContentDeletion, onSubmitPublication, onSubmitRevenue, onSearchConnections, onMutateConnection, onSubmitPrimary }: YouTubeManagementModalProps) {
+function YouTubeManagementModal({ state, channels, channelNotice, canSeeRevenue, submitting, onChange, onClose, onOpenDuplicateLocation, onSubmitContent, onSubmitContentDeletion, onSubmitPublication, onSubmitRevenue, onSearchConnections, onMutateConnection, onSubmitPrimary }: YouTubeManagementModalProps) {
     const title = state.kind === 'CONTENT_FORM' ? state.content ? '콘텐츠 수정' : '콘텐츠 추가'
         : state.kind === 'PUBLICATION_FORM' ? state.publication ? '동영상 정보 수정' : 'YouTube 동영상 추가'
             : state.kind === 'REVENUE_FORM' ? '예상 수익 설정'
@@ -1151,6 +1391,7 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
                         : '저장된 변경 기록을 최신순으로 확인합니다.';
 
     return <ModalDialog closeDisabled={submitting} titleId="youtube-management-modal-title" title={title} description={description} onRequestClose={onClose}>
+        {(state.kind === 'PUBLICATION_FORM' || (state.kind === 'CONTENT_FORM' && !state.content && state.youtubeVideo.trim())) && channelNotice}
         {state.kind === 'CONTENT_FORM' && <form className="project-form youtube-management-form" onSubmit={event => { event.preventDefault(); onSubmitContent(); }} noValidate>
             <label>
                 <span>콘텐츠 제목 <em>필수</em></span>
@@ -1201,7 +1442,7 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
             {state.duplicateLocation && <DuplicateYouTubeVideoNotice duplicate={state.duplicateLocation} onOpen={onOpenDuplicateLocation} />}
             {state.confirmation && <DefaultRateImpactNotice confirmation={state.confirmation} canSeeRevenue={canSeeRevenue} />}
             {state.error && <FeedbackMessage type="error" message={state.error} />}
-            <ProjectModalActions onCancel={onClose} submitLabel={state.confirmation ? '영향 확인 후 저장' : state.content ? '저장' : state.youtubeVideo.trim() ? '콘텐츠와 동영상 추가' : '콘텐츠 추가'} submitting={submitting} />
+            <ProjectModalActions onCancel={onClose} submitLabel={state.confirmation ? '영향 확인 후 저장' : state.content ? '저장' : state.youtubeVideo.trim() ? '콘텐츠와 동영상 추가' : '콘텐츠 추가'} submitting={submitting} submitDisabled={!state.content && Boolean(state.youtubeVideo.trim()) && !channels.length} />
         </form>}
 
         {state.kind === 'PUBLICATION_FORM' && (() => {
@@ -1236,7 +1477,7 @@ function YouTubeManagementModal({ state, channels, canSeeRevenue, submitting, on
                 {state.duplicateLocation && <DuplicateYouTubeVideoNotice duplicate={state.duplicateLocation} onOpen={onOpenDuplicateLocation} />}
                 {state.confirmation && <DefaultRateImpactNotice confirmation={state.confirmation} canSeeRevenue={canSeeRevenue} />}
                 {state.error && <FeedbackMessage type="error" message={state.error} />}
-                <ProjectModalActions onCancel={onClose} submitLabel={state.confirmation ? '영향 확인 후 저장' : state.publication ? '저장' : '등록'} submitting={submitting} />
+                <ProjectModalActions onCancel={onClose} submitLabel={state.confirmation ? '영향 확인 후 저장' : state.publication ? '저장' : '등록'} submitting={submitting} submitDisabled={!channels.length} />
             </form>;
         })()}
 
@@ -1451,7 +1692,7 @@ function ProjectForm({ formRef, values, errors, channels, groups, edit, admin, s
             </div>
             <div className="project-form__actions">
                 <button type="button" className="project-button" disabled={submitting} onClick={onCancel}>취소</button>
-                <button className="project-button project-button--primary" disabled={submitting}>{submitting ? '저장 중...' : '저장'}</button>
+                <button className="project-button project-button--primary" disabled={submitting || !channels.length}>{submitting ? '저장 중...' : '저장'}</button>
             </div>
         </form>
     );

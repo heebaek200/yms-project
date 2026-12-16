@@ -14,10 +14,81 @@ const {
 } = await vite.ssrLoadModule('/src/navigation/unsavedChangesGuard.ts');
 const {
     projectListDestination,
+    projectListGroupCorrection,
+    projectListPageCorrection,
     projectListScrollTop,
     readProjectListState,
     rememberProjectListPosition
 } = await vite.ssrLoadModule('/src/navigation/projectListHistory.ts');
+
+test('관리 권한을 잃으면 더 이상 선택할 수 없는 그룹과 페이지를 제거하고 참여 중인 그룹은 유지한다', async t => {
+    const { getProjectGroupOptions, getWorkspaceProjects } = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+    const { updateWorkspaceMemberRole } = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
+    const owner = { userId: 24601, userName: '테스트 사용자', workspaceRole: 'OWNER' };
+    const params = new URLSearchParams('projectGroupId=2&page=2');
+    assert.equal(projectListGroupCorrection(params, getProjectGroupOptions(1, owner)), null);
+    assert.equal((await updateWorkspaceMemberRole(1, 101, 'MEMBER', 24602, 'OWNER')).success, true);
+    t.after(() => updateWorkspaceMemberRole(1, 101, 'OWNER', 24602, 'MEMBER'));
+    const member = { ...owner, workspaceRole: 'MEMBER' };
+    const groups = getProjectGroupOptions(1, member);
+    const corrected = projectListGroupCorrection(params, groups);
+    assert.equal(corrected, '');
+    assert.equal((await getWorkspaceProjects(1, Object.fromEntries(new URLSearchParams(corrected)), member)).data.totalCount, 3);
+    assert.equal(projectListGroupCorrection(new URLSearchParams('projectGroupId=1&page=2'), groups), null);
+    assert.equal(projectListGroupCorrection(new URLSearchParams('page=2'), groups), null);
+});
+
+test('강등 후 유효한 그룹의 마지막 페이지가 사라지면 스크롤 기록 없이도 남은 목록을 표시한다', async t => {
+    const { createWorkspaceProject, getProjectGroupOptions, getWorkspaceProjects } = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+    const { updateWorkspaceMemberRole } = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
+    const owner = { userId: 24601, userName: '테스트 사용자', workspaceRole: 'OWNER' };
+    const other = { userId: 24602, userName: '윤공동', workspaceRole: 'OWNER' };
+    const created = await Promise.all(Array.from({ length: 6 }, (_, index) => createWorkspaceProject(1, {
+        title: `목록 권한 검증 ${index}`, channelId: 1, projectGroupId: 1, videoType: 'LONG', status: 'PLANNING'
+    }, other)));
+    assert.ok(created.every(response => response.success));
+    const params = new URLSearchParams('projectGroupId=1&channelId=1&page=2');
+    const fetchPage = async (search, actor) => (await getWorkspaceProjects(1, {
+        projectGroupId: Number(search.get('projectGroupId')), channelId: Number(search.get('channelId')),
+        page: Number(search.get('page')) || 1
+    }, actor)).data;
+    assert.equal(projectListPageCorrection(params, (await fetchPage(params, owner)).totalPages), null);
+
+    assert.equal((await updateWorkspaceMemberRole(1, 101, 'MEMBER', 24602, 'OWNER')).success, true);
+    t.after(() => updateWorkspaceMemberRole(1, 101, 'OWNER', 24602, 'MEMBER'));
+    const member = { ...owner, workspaceRole: 'MEMBER' };
+    assert.equal(projectListGroupCorrection(params, getProjectGroupOptions(1, member)), null);
+    const page = await fetchPage(params, member);
+    assert.equal(page.items.length, 0);
+    const corrected = projectListPageCorrection(params, page.totalPages);
+    assert.equal(corrected, 'projectGroupId=1&channelId=1');
+    const restored = await fetchPage(new URLSearchParams(corrected), member);
+    assert.deepEqual(restored.items.map(item => item.projectId), [11]);
+});
+
+test('페이지 보정은 작성 중인 생성 폼과 필터를 유지하고 같은 이력을 교체한다', async t => {
+    const search = 'projectGroupId=1&keyword=video&page=4&create=true';
+    const router = createMemoryRouter([{ path: '*' }], { initialEntries: ['/dashboard', `/projects?${search}`] });
+    t.after(() => router.dispose());
+    const guard = createProjectFormGuard({ dirty: true, saving: false });
+    router.getBlocker('project', guard.shouldBlock);
+    const params = new URLSearchParams(router.state.location.search);
+    const corrected = projectListPageCorrection(params, 2);
+    navigateAfterConfirmation(() => router.navigate(`?${corrected}`, { replace: true }));
+    assert.equal(router.state.location.search, '?projectGroupId=1&keyword=video&page=2&create=true');
+    assert.equal(params.toString(), search);
+    router.deleteBlocker('project');
+    await router.navigate(-1);
+    assert.equal(router.state.location.pathname, '/dashboard');
+});
+
+test('그룹 필터 정리는 다른 조건과 생성 폼을 유지하고 원래 이력의 검색 조건을 변경하지 않는다', () => {
+    const retained = 'view=archived&status=UPLOADED&channelId=1&participation=MINE&keyword=video&create=true';
+    const search = `${retained}&projectGroupId=2&page=3`;
+    const params = new URLSearchParams(search);
+    assert.equal(projectListGroupCorrection(params, []), retained);
+    assert.equal(params.toString(), search);
+});
 
 test('생성 저장 중 뒤로가기와 제작팀 전환을 막고 저장된 상세에서 원래 필터 목록으로 복귀한다', async t => {
     const list = '/projects?view=active&channelId=1';

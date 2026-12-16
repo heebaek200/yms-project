@@ -1,6 +1,7 @@
 import type { AuthUser } from '../../types/auth';
 import type { WorkspaceSummary } from '../../types/workspace';
 import { activateMockWorkspaceMember, findActiveWorkspaceMemberByUserId } from './members';
+import { waitForMembershipReplay } from './workspaceReplay';
 import type {
     ApiResponse,
     ApiSuccessResponse
@@ -47,6 +48,7 @@ let nextWorkspaceId = Math.max(...mockWorkspaces.map(workspace => workspace.work
  */
 export async function getWorkspaces(userId: number): Promise<WorkspaceListResponse> {
     await new Promise(resolve => setTimeout(resolve, 200));
+    await waitForMembershipReplay(userId);
 
     return {
         success: true,

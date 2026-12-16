@@ -6,14 +6,38 @@ import type {
     WorkspaceMember,
     WorkspaceMemberStatus
 } from '../../types/workspaceSettings';
-import type { ApiResponse, ApiSuccessResponse } from '../types';
+import type { ApiFailureResponse, ApiResponse, ApiSuccessResponse } from '../types';
 import { normalizeAccountEmail } from '../auth/mockAccounts';
+import { planGroupChange, readRejoinedGroupChanges, type MockGroupChange } from '../projectGroups/projectGroupStore';
 import {
+    applyProjectParticipation,
+    applyVideoLink,
     countOwnedProjects,
     deactivateProjectMemberships,
-    readWorkspaceDepartureProjectImpact
+    findSyncedProject,
+    getProjectMemberId,
+    hasProjectCreation,
+    hasValidTransferredOwners,
+    insertProject,
+    readDepartureProjectChanges,
+    readProjectMemberHistories,
+    readProject,
+    readWorkspaceDepartureProjectImpact,
+    syncDepartureProjectChanges,
+    syncProjectState,
+    validProjectState,
+    validProjectSnapshot,
+    type MockDepartureProjectChange,
+    type MockOwnedProjectDeletion,
+    type MockParticipationChange,
+    type MockProjectCreation,
+    type MockProjectState,
+    type MockVideoLink,
+    type MockOwnerTransfer
 } from '../projects/projectStore';
 import { withWorkspaceMutation } from './workspaceMutationQueue';
+import { isRestoringMembership, trackMembershipReplay } from './workspaceReplay';
+import { receiveVideoUpdate, type MockVideoUpdate } from '../projects/videoContentChanges';
 import { workspaceListPage, type WorkspaceListPage } from './workspaceListPage';
 
 type StoredWorkspaceMember = Omit<WorkspaceMember, 'ownedProjectCount'>;
@@ -147,6 +171,10 @@ let mockMembers: Record<number, StoredWorkspaceMember[]> = {
 };
 
 let nextWorkspaceMemberId = 702;
+// 공개 응답의 최초 가입일을 유지하면서 재가입 전 신호를 걸러냅니다.
+const reactivatedAt = new WeakMap<StoredWorkspaceMember, number>();
+// 비활성 계정에는 이탈 당시 자신이 소유했던 프로젝트의 처리 결과만 복구합니다.
+const departureChanges = new WeakMap<StoredWorkspaceMember, MockDepartureProjectChange[]>();
 
 /** 전달받은 제작팀의 Mock 멤버 배열을 초기화 없이 안전하게 반환합니다. */
 function getMemberStore(workspaceId: number) {
@@ -176,10 +204,23 @@ export function findActiveWorkspaceMemberByUserId(
     workspaceId: number,
     userId: number
 ): WorkspaceMember | null {
+    if (isRestoringMembership(userId)) return null;
     const member = getMemberStore(workspaceId).find(item => (
         item.userId === userId && item.status === 'ACTIVE'
     ));
     return member ? toWorkspaceMember(workspaceId, member) : null;
+}
+
+/** 관리자 전용 요청을 처리하기 직전에 현재 제작팀 소속과 관리 권한을 검사합니다. */
+export function workspaceAdminError(workspaceId: number, userId: number): ApiFailureResponse | null {
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, userId);
+    if (actor?.workspaceRole === 'OWNER' || actor?.workspaceRole === 'ADMIN') return null;
+    return {
+        success: false,
+        errorCode: actor ? 'FORBIDDEN_WORKSPACE_ADMIN' : 'FORBIDDEN_WORKSPACE_ACCESS',
+        message: actor ? '제작팀 소유자 또는 관리자만 이용할 수 있습니다.' : '현재 제작팀에 접근할 권한이 없습니다.',
+        errors: null
+    };
 }
 
 /** Project Member 후보와 응답 조합에서 최신 Workspace 멤버를 지연 없이 복사해 사용합니다. */
@@ -187,12 +228,17 @@ export function readWorkspaceMembers(workspaceId: number): WorkspaceMember[] {
     return getMemberStore(workspaceId).map(member => toWorkspaceMember(workspaceId, member));
 }
 
-/** 다른 탭에서 확인된 제작팀 접근 상실을 해당 사용자 멤버십에 반영합니다. */
-export function invalidateMockWorkspaceMembership(workspaceId: number, userId: number) {
+/** 다른 탭에서 확인된 제작팀 접근 상실을 반영하고 재가입으로 기존 프로젝트 권한이 복구되지 않게 합니다. */
+export function invalidateMockWorkspaceMembership(
+    workspaceId: number, userId: number, projectChanges?: MockDepartureProjectChange[], invalidatedAt = Date.now()
+) {
     const member = getMemberStore(workspaceId).find(item => item.userId === userId && item.status === 'ACTIVE');
-    if (!member) return;
-    member.status = 'REMOVED';
-    member.leftAt = new Date().toISOString();
+    if (!member || !Number.isFinite(new Date(invalidatedAt).getTime()) || invalidatedAt <= (reactivatedAt.get(member) ?? 0)) return false;
+    if (Array.isArray(projectChanges) && projectChanges.length > 0) {
+        syncDepartureProjectChanges(workspaceId, member.workspaceMemberId, readWorkspaceMembers(workspaceId), projectChanges);
+    }
+    endMembership(workspaceId, member, 'REMOVED', new Date(invalidatedAt).toISOString());
+    return true;
 }
 
 /** 프로필 설정 변경을 해당 계정의 기존 제작팀 멤버 정보에 반영합니다. */
@@ -321,13 +367,22 @@ export function activateMockWorkspaceMember(
     }
 
     if (existingMember) {
+        if (!existingMember.leftAt) return invalidTransferredOwner;
+        // 이탈 사실을 못 받은 탭도 이전 참여를 종료한 뒤 새 가입 기간을 시작할 수 있게 합니다.
+        const changedAt = new Date().toISOString();
+        const rejoin: RejoinChange = {
+            kind: 'REJOINED', workspaceId, workspaceMemberId: existingMember.workspaceMemberId,
+            actorUserId: user.userId, userId: user.userId, joinedAt: existingMember.joinedAt,
+            leftAt: existingMember.leftAt, changedAt, projectChanges: departureChanges.get(existingMember) ?? []
+        };
+        const failure = publishMockWorkspaceMembershipChange(rejoin);
+        if (failure) return failure;
         // 같은 계정의 최신 프로필을 반영하되 최초 참여일과 기존 작업 연결 행은 유지합니다.
         existingMember.userId = user.userId;
         existingMember.name = user.name;
         existingMember.professionalRoles = [...user.roles];
-        existingMember.workspaceRole = workspaceRole;
-        existingMember.status = 'ACTIVE';
-        existingMember.leftAt = null;
+        reactivateMember(existingMember, changedAt);
+        for (const refresh of rejoinListeners) refresh(rejoin);
 
         return {
             success: true,
@@ -358,12 +413,383 @@ export function activateMockWorkspaceMember(
     };
 }
 
+/** 초대 수락은 이전 제작팀 역할을 승계하지 않으며 이후의 명시적인 역할 변경만 허용합니다. */
+function reactivateMember(member: StoredWorkspaceMember, changedAt: string) {
+    member.workspaceRole = 'MEMBER';
+    member.status = 'ACTIVE';
+    member.leftAt = null;
+    reactivatedAt.set(member, Date.parse(changedAt));
+    departureChanges.delete(member);
+}
+
 const ROLE_CHANGE_KEY = 'yms-mock-workspace-role-change';
-type RoleChange = Pick<WorkspaceMember, 'userId' | 'workspaceMemberId' | 'workspaceRole'> & {
+const MEMBERSHIP_CHANGE_KEY = 'yms-mock-workspace-membership-change';
+type MembershipChange = {
     workspaceId: number;
     actorUserId: number;
+    workspaceMemberId: number;
+    userId: number;
+    joinedAt: string;
+} & (
+    | { kind: 'ROLE'; workspaceRole: WorkspaceRole; changedAt: string }
+    | { kind: 'REMOVED'; leftAt: string; projectChanges: MockDepartureProjectChange[] }
+    | { kind: 'REJOINED'; leftAt: string; changedAt: string; projectChanges: MockDepartureProjectChange[] }
+    | { kind: 'CREATED'; project: MockProjectCreation }
+    | { kind: 'DELETED'; deletion: MockOwnedProjectDeletion }
+    | { kind: 'STATE'; state: MockProjectState }
+    | { kind: 'GROUP'; change: MockGroupChange; state?: MockProjectState }
+    | { kind: 'PARTICIPATION'; change: MockParticipationChange }
+    | { kind: 'VIDEO_LINK'; change: MockVideoLink }
+    | { kind: 'VIDEO_UPDATE'; change: MockVideoUpdate }
+    | { kind: 'TRANSFERRED'; transfer: MockOwnerTransfer; project?: MockProjectCreation }
+);
+
+/** 활성 가입 기간과 현재 관리 권한을 확인하고 일괄 추가 중 일부만 반영되는 것을 방지합니다. */
+function receiveParticipation(workspaceId: number, actor: StoredWorkspaceMember, change: MockParticipationChange) {
+    if (!change?.project || !Array.isArray(change.participants) || !change.participants.length
+        || !['ADD', 'PERMISSION', 'REMOVE'].includes(change.action) || !['VIEW', 'EDIT'].includes(change.permission)
+        || !(Date.parse(change.changedAt) > (reactivatedAt.get(actor) ?? 0))) return;
+    const project = findSyncedProject(workspaceId, change.project);
+    if (!project || project.archivedAt
+        || (actor.workspaceRole === 'MEMBER' && actor.workspaceMemberId !== project.ownerWorkspaceMemberId)) return;
+    const participants: StoredWorkspaceMember[] = [];
+    for (const ref of change.participants) {
+        const member = mockMembers[workspaceId].find(item => item.workspaceMemberId === ref?.workspaceMemberId
+            && item.userId === ref.userId && item.joinedAt === ref.joinedAt && item.status === 'ACTIVE');
+        if (!member || participants.includes(member) || member.workspaceMemberId === project.ownerWorkspaceMemberId
+            || Date.parse(change.changedAt) <= (reactivatedAt.get(member) ?? 0)) return;
+        const current = project.members.find(item => item.workspaceMemberId === member.workspaceMemberId);
+        if (change.action === 'ADD' ? current?.active : !current?.active) return;
+        const id = getProjectMemberId(project.projectId, member.workspaceMemberId);
+        const last = readProjectMemberHistories(id).at(-1);
+        if (last && Date.parse(last.changedAt) >= Date.parse(change.changedAt)) return;
+        participants.push(member);
+    }
+    applyProjectParticipation(project, change, participants, actor, 'remote');
+}
+
+// 열린 탭에서만 누락된 변경을 복구합니다. 마지막 탭을 닫으면 Mock 데이터와 함께 폐기합니다.
+const workspaceSignals = new Map<string, number>();
+type RejoinChange = Extract<MembershipChange, { kind: 'REJOINED' }>;
+const rejoinListeners = new Set<(change: RejoinChange) => void>();
+
+/** 다른 탭에 확정할 변경을 먼저 알립니다. 저장에 실패하면 송신 탭도 변경을 확정하지 않습니다. */
+export function publishMockWorkspaceMembershipChange(change: MembershipChange): ApiFailureResponse | null {
+    if (typeof window === 'undefined') return null;
+    try {
+        const raw = JSON.stringify(change);
+        const key = change.kind === 'ROLE' ? ROLE_CHANGE_KEY : MEMBERSHIP_CHANGE_KEY;
+        window.localStorage.setItem(key, raw);
+        window.localStorage.removeItem(key);
+        workspaceSignals.set(raw, change.workspaceId);
+        return null;
+    } catch {
+        return { success: false, errorCode: 'INTERNAL_SERVER_ERROR', message: '제작팀 변경을 동기화하지 못했습니다. 다시 시도해 주세요.', errors: null };
+    }
+}
+
+type AccessLoss = Pick<StoredWorkspaceMember, 'workspaceMemberId' | 'joinedAt' | 'status' | 'leftAt'> & {
+    workspaceId: number;
+    projectChanges: MockDepartureProjectChange[];
 };
+
+/** 이탈 이후의 제작팀 변경은 전달하지 않고 이탈 시점에 확정한 소유권 처리만 함께 보냅니다. */
+function readAccessLosses(userId: number): AccessLoss[] {
+    return Object.entries(mockMembers).flatMap(([id, members]) => {
+        const member = members.find(item => item.userId === userId);
+        if (!member || member.status === 'ACTIVE' || !member.leftAt) return [];
+        const { workspaceMemberId, joinedAt, status, leftAt } = member;
+        return [{ workspaceId: Number(id), workspaceMemberId, joinedAt, status, leftAt,
+            projectChanges: departureChanges.get(member) ?? [] }];
+    });
+}
+
+/** 초기 데이터의 소속만 종료하고 재가입 뒤 도착한 과거 응답은 무시합니다. */
+function restoreAccessLoss(userId: number, loss: AccessLoss) {
+    if (!loss?.leftAt || (loss.status !== 'REMOVED' && loss.status !== 'LEFT')) return false;
+    const member = mockMembers[loss.workspaceId]?.find(item => item.userId === userId
+        && item.workspaceMemberId === loss.workspaceMemberId && item.joinedAt === loss.joinedAt);
+    if (!member || !(Date.parse(loss.leftAt) > (reactivatedAt.get(member) ?? 0))
+        || (member.leftAt && Date.parse(member.leftAt) >= Date.parse(loss.leftAt))) return false;
+    const wasActive = member.status === 'ACTIVE';
+    if (Array.isArray(loss.projectChanges)) {
+        syncDepartureProjectChanges(loss.workspaceId, member.workspaceMemberId, readWorkspaceMembers(loss.workspaceId), loss.projectChanges);
+    }
+    endMembership(loss.workspaceId, member, loss.status, loss.leftAt);
+    return wasActive;
+}
+
+/** 비활성 기간에는 보내지 않았던 후속 대표 상태와 그룹 배정을 재가입이 확인된 탭에만 전달합니다. */
+function readRejoinedProjects(userId: number) {
+    return Object.entries(mockMembers).flatMap(([id, members]) => {
+        const member = members.find(item => item.userId === userId && item.status === 'ACTIVE');
+        const since = member && reactivatedAt.get(member);
+        if (!since) return [];
+        const workspaceId = Number(id);
+        return [{
+            workspaceId, since, projects: readDepartureProjectChanges(workspaceId, userId),
+            groups: readRejoinedGroupChanges(workspaceId)
+        }];
+    });
+}
+
+/** 다른 가입 기간의 응답이나 이미 처리한 이전·삭제·그룹 변경을 반복 적용하지 않습니다. */
+function syncRejoinedProjects(userId: number, snapshot: ReturnType<typeof readRejoinedProjects>[number]) {
+    const member = mockMembers[snapshot?.workspaceId]?.find(item => item.userId === userId && item.status === 'ACTIVE');
+    if (!member || !snapshot.since || reactivatedAt.get(member) !== snapshot.since
+        || !Array.isArray(snapshot.projects) || !Array.isArray(snapshot.groups)) return;
+    const { workspaceId } = snapshot;
+    syncDepartureProjectChanges(workspaceId, member.workspaceMemberId, readWorkspaceMembers(workspaceId), snapshot.projects);
+    for (const group of snapshot.groups) planGroupChange(workspaceId, group, 'remote')?.();
+}
+
+/** 이전 참여는 종료하되, 재가입 이후의 이탈이나 더 최근 가입 기간을 과거 신호로 덮지 않습니다. */
+function receiveRejoin(target: StoredWorkspaceMember, change: RejoinChange) {
+    const { workspaceId, workspaceMemberId, leftAt, changedAt } = change;
+    const joined = Date.parse(changedAt);
+    const left = Date.parse(leftAt);
+    // 선택 해제 알림은 실제 탈퇴보다 늦게 발행되므로 탈퇴 시각끼리 일치할 필요는 없습니다.
+    if (change.actorUserId !== target.userId || !Array.isArray(change.projectChanges)
+        || !(joined >= left && left > (reactivatedAt.get(target) ?? 0))
+        || (target.leftAt && Date.parse(target.leftAt) > joined)) return false;
+    syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), change.projectChanges);
+    if (target.status === 'ACTIVE') deactivateProjectMemberships(workspaceId, workspaceMemberId, 'SYSTEM', null, leftAt);
+    reactivateMember(target, changedAt);
+    return true;
+}
+
+/** 다른 탭에서 확정된 멤버 권한과 프로젝트 변경을 발행 순서대로 한 번씩 반영합니다. */
+export function subscribeMockWorkspaceMembershipChanges(
+    userId: number, onRemoved: (workspaceId: number) => void, onRejoined?: (workspaceId: number) => void
+) {
+    const channel = window.BroadcastChannel && new window.BroadcastChannel(MEMBERSHIP_CHANGE_KEY);
+    const nextRequestId = () => crypto.getRandomValues(new Uint32Array(4)).join('-');
+    let requestId = nextRequestId();
+    const requestReplay = (rejoin?: RejoinChange) => channel?.postMessage({ kind: 'REQUEST', requestId, userId, rejoin });
+    const replay = channel && trackMembershipReplay(userId, requestReplay);
+    const refreshAfterRejoin = (change: RejoinChange) => {
+        if (change.userId !== userId) return;
+        requestId = nextRequestId();
+        replay?.restart();
+        requestReplay(change);
+    };
+    const pendingDeletes = new Set<string>();
+    const apply = (raw: string, replayedLosses?: Set<number>) => {
+        if (workspaceSignals.has(raw)) return;
+        let change: MembershipChange;
+        try {
+            change = JSON.parse(raw);
+        } catch {
+            return;
+        }
+        if (!Number.isSafeInteger(change?.workspaceId) || change.workspaceId <= 0) return;
+        const { workspaceId, workspaceMemberId } = change;
+        const members = mockMembers[workspaceId];
+        const ownRejoin = change.kind === 'REJOINED' && change.userId === userId;
+        if (!members || (!ownRejoin && !members.some(item => item.userId === userId && item.status === 'ACTIVE'))) return;
+
+        if (change.kind === 'ROLE') {
+            receiveRoleChange(userId, change, raw);
+            return;
+        }
+        const target = members.find(item => item.workspaceMemberId === workspaceMemberId && item.userId === change.userId);
+        // 같은 번호의 신규 멤버와 재가입 전 멤버에게 보낸 알림을 각각 구분합니다.
+        if (!target || target.joinedAt !== change.joinedAt) return;
+        if (change.kind === 'REJOINED') {
+            if (!receiveRejoin(target, change)) return;
+            workspaceSignals.set(raw, workspaceId);
+            if (ownRejoin && !replayedLosses) {
+                refreshAfterRejoin(change);
+                onRejoined?.(workspaceId);
+            }
+            return;
+        }
+        const actor = members.find(item => item.userId === change.actorUserId && item.status === 'ACTIVE');
+        if (!actor || target.status !== 'ACTIVE') return;
+        if (change.kind === 'DELETED') {
+            const deletion = change.deletion;
+            if (deletion?.kind !== 'DELETED' || deletion.ownerAtDeletion !== workspaceMemberId
+                || (actor !== target && actor.workspaceRole === 'MEMBER')) return;
+            syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), [deletion]);
+            if (findSyncedProject(workspaceId, deletion)) {
+                // 대표 변경 알림이 누락되면 삭제를 처리 완료로 기록하지 않고 선행 변경을 한 번 요청합니다.
+                if (!pendingDeletes.has(raw)) {
+                    pendingDeletes.add(raw);
+                    requestReplay();
+                }
+                return;
+            }
+            pendingDeletes.delete(raw);
+            workspaceSignals.set(raw, workspaceId);
+            return;
+        }
+        const activeSince = reactivatedAt.get(target) ?? 0;
+        if (change.kind === 'GROUP') {
+            if (actor !== target || actor.workspaceRole === 'MEMBER' || !(Date.parse(change.change?.changedAt) > activeSince)) return;
+            // 프로젝트 수정에서 그룹과 제작 상태를 함께 변경하면 두 값을 같은 알림으로 저장합니다.
+            if (change.state && (!validProjectState(change.state) || change.state.updatedAt !== change.change.changedAt
+                || change.change.action !== 'ASSIGN' || change.change.projects?.length !== 1
+                || change.change.projects[0]?.projectId !== change.state.projectId
+                || change.change.projects[0]?.creationId !== change.state.creationId)) return;
+            const applyGroup = planGroupChange(workspaceId, change.change, 'remote');
+            if (!applyGroup) return;
+            applyGroup();
+            if (change.state) syncProjectState(workspaceId, change.state, actor);
+            workspaceSignals.set(raw, workspaceId);
+            return;
+        }
+        if (change.kind === 'VIDEO_UPDATE') {
+            // 선행 연결을 복구한 뒤 같은 대표 변경을 다시 받을 수 있어야 합니다.
+            if (actor === target && Date.parse(change.change?.changedAt) > activeSince
+                && receiveVideoUpdate(workspaceId, actor, change.change)) {
+                workspaceSignals.set(raw, workspaceId);
+            }
+            return;
+        }
+        if (change.kind === 'VIDEO_LINK') {
+            const link = change.change;
+            if (actor !== target || !link?.anchor || !link.target) return;
+            const anchor = findSyncedProject(workspaceId, link.anchor);
+            const destination = findSyncedProject(workspaceId, link.target);
+            if (!anchor || !destination || anchor.archivedAt || destination.archivedAt) return;
+            if (actor.workspaceRole === 'MEMBER') {
+                const canEdit = (id: number) => {
+                    const project = readProject(workspaceId, id);
+                    return project && !project.archivedAt && project.members.some(item => item.active
+                        && item.workspaceMemberId === actor.workspaceMemberId && item.permission === 'EDIT');
+                };
+                const content = anchor.videoContents.find(item => item.videoContentId === link.videoContentId);
+                if (!anchor.members.some(item => item.active && item.workspaceMemberId === actor.workspaceMemberId)
+                    || !canEdit(destination.projectId) || !content?.connectedProjectIds.some(canEdit)) return;
+            }
+            applyVideoLink(anchor, destination, link, 'remote');
+            workspaceSignals.set(raw, workspaceId);
+            return;
+        }
+        workspaceSignals.set(raw, workspaceId);
+        if (change.kind === 'PARTICIPATION') {
+            if (actor === target) receiveParticipation(workspaceId, actor, change.change);
+            return;
+        }
+        if (change.kind === 'CREATED') {
+            const project = change.project;
+            if (actor !== target || !validProjectSnapshot(project) || hasProjectCreation(project.creationId)
+                || Date.parse(project.createdAt) <= activeSince
+                || (project.projectGroupId !== null && actor.workspaceRole === 'MEMBER')
+                || !['LONG', 'SHORTS'].includes(project.videoType) || !['PLANNING', 'EDITING'].includes(project.status)) return;
+            insertProject(workspaceId, project, target, undefined, 'remote');
+            return;
+        }
+        if (change.kind === 'STATE') {
+            if (actor === target && Date.parse(change.state?.updatedAt) > activeSince) {
+                syncProjectState(workspaceId, change.state, actor);
+            }
+            return;
+        }
+        if (change.kind === 'TRANSFERRED') {
+            const transfer = change.transfer;
+            if (transfer?.kind !== 'TRANSFERRED' || !validProjectState(transfer) || !Array.isArray(transfer.transfers)) return;
+            // 현재 요청의 처리 권한은 마지막 이전에만 적용합니다. 이전 단계의 처리자는 이미 역할이 바뀌었을 수 있습니다.
+            const last = transfer.transfers.at(-1);
+            if (!last || last.changedByWorkspaceMemberId !== actor.workspaceMemberId
+                || last.fromProjectMemberId !== getProjectMemberId(transfer.projectId, workspaceMemberId)
+                || !(Date.parse(last.changedAt) > activeSince)
+                || (actor !== target && actor.workspaceRole === 'MEMBER')) return;
+            const owner = members.find(item => item.userId === transfer.ownerUserId && item.status === 'ACTIVE');
+            if (!owner || Date.parse(last.changedAt) <= (reactivatedAt.get(owner) ?? 0)
+                || last.toProjectMemberId !== getProjectMemberId(transfer.projectId, owner.workspaceMemberId)) return;
+            if (transfer.creationId && !hasProjectCreation(transfer.creationId)) {
+                const initial = members.find(item => getProjectMemberId(transfer.projectId, item.workspaceMemberId)
+                    === transfer.transfers[0]?.fromProjectMemberId);
+                const { project } = change;
+                if (!initial || !project || !validProjectSnapshot(project) || project.creationId !== transfer.creationId
+                    || project.createdAt !== transfer.createdAt) return;
+                insertProject(workspaceId, project, initial, transfer, 'remote');
+            }
+            syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), [transfer]);
+            return;
+        }
+        if (change.kind !== 'REMOVED' || !Array.isArray(change.projectChanges)
+            || typeof change.leftAt !== 'string' || !(Date.parse(change.leftAt) > activeSince)
+            || !canRemoveMember(actor, target)) return;
+
+        syncDepartureProjectChanges(workspaceId, workspaceMemberId, readWorkspaceMembers(workspaceId), change.projectChanges);
+        if (countOwnedProjects(workspaceId, workspaceMemberId)) return;
+        endMembership(workspaceId, target, 'REMOVED', change.leftAt, actor);
+        if (target.userId === userId) {
+            if (replayedLosses) replayedLosses.add(workspaceId);
+            else onRemoved(workspaceId);
+        }
+    };
+    const receive = (event: StorageEvent) => {
+        if ((event.key !== MEMBERSHIP_CHANGE_KEY && event.key !== ROLE_CHANGE_KEY) || !event.newValue) return;
+        apply(event.newValue);
+        for (const pending of pendingDeletes) if (pending !== event.newValue) apply(pending);
+    };
+    window.addEventListener('storage', receive);
+
+    // storage는 구독 전 알림을 재생하지 않습니다. 늦게 연 탭은 먼저 열린 탭에 같은 제작팀의 확정 순서를 요청합니다.
+    if (channel) {
+        rejoinListeners.add(refreshAfterRejoin);
+        channel.onmessage = ({ data }) => {
+            if (data?.kind === 'REQUEST' && typeof data.requestId === 'string') {
+                // BroadcastChannel 요청이 storage보다 먼저 와도 동일한 재가입 검증을 거친 뒤 응답합니다.
+                if (data.rejoin?.kind === 'REJOINED' && data.rejoin.userId === data.userId) apply(JSON.stringify(data.rejoin));
+                const losses = readAccessLosses(data.userId);
+                const events = [...workspaceSignals].filter(([, id]) =>
+                    mockMembers[id]?.some(member => member.status === 'ACTIVE' && member.userId === data.userId)
+                ).map(([raw]) => raw);
+                channel.postMessage({ kind: 'REPLAY', requestId: data.requestId, peerId: replay?.tabId,
+                    userId: data.userId, losses, events, rejoined: readRejoinedProjects(data.userId) });
+            } else if (data?.kind === 'REPLAY' && data.requestId === requestId && data.userId === userId
+                && Array.isArray(data.events) && Array.isArray(data.losses)) {
+                // 과거 제외 뒤 복구된 멤버의 현재 팀 선택은 지우지 않습니다.
+                const lost = new Set<number>();
+                for (const loss of data.losses) if (restoreAccessLoss(userId, loss)) lost.add(loss.workspaceId);
+                for (const raw of data.events) if (typeof raw === 'string') apply(raw, lost);
+                if (Array.isArray(data.rejoined)) {
+                    for (const item of data.rejoined) syncRejoinedProjects(userId, item);
+                }
+                for (const id of lost) {
+                    if (!mockMembers[id].some(item => item.userId === userId && item.status === 'ACTIVE')) onRemoved(id);
+                }
+                for (const pending of pendingDeletes) apply(pending);
+                replay?.confirm(data.peerId);
+            }
+        };
+        requestReplay();
+    }
+    return () => {
+        rejoinListeners.delete(refreshAfterRejoin);
+        replay?.close();
+        channel?.close();
+        window.removeEventListener('storage', receive);
+    };
+}
+
+type RoleChange = Extract<MembershipChange, { kind: 'ROLE' }>;
 const roleListeners = new Set<(change: RoleChange) => void>();
+const roleChangedAt = new WeakMap<StoredWorkspaceMember, number>();
+
+/** 실시간 알림과 새 탭 복구에 같은 소유자·가입 기간 검사를 적용합니다. */
+function receiveRoleChange(userId: number, change: RoleChange, raw: string) {
+    if (workspaceSignals.has(raw) || change?.kind !== 'ROLE'
+        || !Number.isSafeInteger(change.workspaceId) || change.workspaceId <= 0
+        || !['OWNER', 'ADMIN', 'MEMBER'].includes(change.workspaceRole)) return;
+    const { workspaceId, workspaceMemberId, workspaceRole, actorUserId } = change;
+    const members = mockMembers[workspaceId];
+    if (!members?.some(item => item.userId === userId && item.status === 'ACTIVE')) return;
+    const member = members.find(item => item.userId === change.userId && item.workspaceMemberId === workspaceMemberId);
+    const changedAt = Date.parse(change.changedAt);
+    if (!member || member.joinedAt !== change.joinedAt
+        || !(changedAt > Math.max(reactivatedAt.get(member) ?? 0, roleChangedAt.get(member) ?? 0))) return;
+    const previous = member.workspaceRole;
+    const result = applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'remote');
+    if (!result.success) return;
+    roleChangedAt.set(member, changedAt);
+    workspaceSignals.set(raw, workspaceId);
+    if (previous !== workspaceRole) for (const notify of roleListeners) notify(change);
+}
 
 /**
  * 로그인 사용자의 역할 변경을 현재 탭과 이미 열린 다른 탭에서 구독합니다.
@@ -386,19 +812,7 @@ export function subscribeMockWorkspaceRoleChanges(
             return;
         }
 
-        if (!Number.isSafeInteger(change?.workspaceId) || change.workspaceId <= 0
-            || !['OWNER', 'ADMIN', 'MEMBER'].includes(change.workspaceRole)) return;
-
-        // 마지막 소유자 판정에는 같은 제작팀의 다른 멤버 변경도 필요합니다. 화면 권한은 본인만 갱신합니다.
-        const { workspaceId, workspaceMemberId, workspaceRole, actorUserId } = change;
-        const members = mockMembers[workspaceId];
-        if (!members?.some(item => item.userId === userId && item.status === 'ACTIVE')) return;
-        const member = members.find(item => item.userId === change.userId);
-        if (!member || member.workspaceMemberId !== workspaceMemberId
-            || member.workspaceRole === workspaceRole) return;
-
-        const result = applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'remote');
-        if (result.success) notify(change);
+        receiveRoleChange(userId, change, event.newValue);
     };
 
     roleListeners.add(notify);
@@ -428,9 +842,8 @@ export async function updateWorkspaceMemberRole(
     actorUserId: number,
     reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    return applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local', reviewedRole);
+    return withWorkspaceMutation(workspaceId, 300, () =>
+        applyWorkspaceMemberRole(workspaceId, workspaceMemberId, workspaceRole, actorUserId, 'local', reviewedRole));
 }
 
 /** OWNER만 멤버 권한을 바꾸며 마지막 ACTIVE OWNER의 강등을 차단합니다. */
@@ -486,25 +899,18 @@ function applyWorkspaceMemberRole(
         };
     }
 
-    const change = { workspaceId, workspaceMemberId, workspaceRole, actorUserId, userId: target.userId };
-    if (source === 'local' && typeof window !== 'undefined') {
-        // 신호 발행에 실패하면 현재 탭만 권한이 바뀐 채 성공으로 처리되지 않도록 합니다.
-        try {
-            window.localStorage.setItem(ROLE_CHANGE_KEY, JSON.stringify(change));
-            window.localStorage.removeItem(ROLE_CHANGE_KEY);
-        } catch {
-            return {
-                success: false,
-                errorCode: 'INTERNAL_SERVER_ERROR',
-                message: '제작팀 권한을 동기화하지 못했습니다. 다시 시도해 주세요.',
-                errors: null
-            };
-        }
-    }
-
-    target.workspaceRole = workspaceRole;
     if (source === 'local') {
+        const change: RoleChange = {
+            kind: 'ROLE', workspaceId, workspaceMemberId, workspaceRole, actorUserId, userId: target.userId,
+            joinedAt: target.joinedAt, changedAt: new Date().toISOString()
+        };
+        const failure = publishMockWorkspaceMembershipChange(change);
+        if (failure) return failure;
+        roleChangedAt.set(target, Date.parse(change.changedAt));
+        target.workspaceRole = workspaceRole;
         for (const notify of roleListeners) notify(change);
+    } else {
+        target.workspaceRole = workspaceRole;
     }
 
     return {
@@ -512,6 +918,22 @@ function applyWorkspaceMemberRole(
         message: `${target.name} 님의 권한을 변경했습니다.`,
         data: toWorkspaceMember(workspaceId, target)
     };
+}
+
+/** 송수신 탭에서 동일한 자기 제외 금지와 관리자별 대상 범위를 적용합니다. */
+function canRemoveMember(actor: StoredWorkspaceMember, target: StoredWorkspaceMember) {
+    return actor !== target && (actor.workspaceRole === 'OWNER'
+        || (actor.workspaceRole === 'ADMIN' && target.workspaceRole === 'MEMBER'));
+}
+
+/** 이탈 당시 소유권 처리 결과를 보존하고 같은 시각에 프로젝트 참여도 종료합니다. */
+function endMembership(
+    workspaceId: number, target: StoredWorkspaceMember, status: 'LEFT' | 'REMOVED', leftAt: string, actor?: StoredWorkspaceMember
+) {
+    departureChanges.set(target, readDepartureProjectChanges(workspaceId, target.userId));
+    target.status = status;
+    target.leftAt = leftAt;
+    deactivateProjectMemberships(workspaceId, target.workspaceMemberId, actor?.name, actor?.workspaceMemberId, leftAt);
 }
 
 /**
@@ -525,8 +947,7 @@ export async function removeWorkspaceMember(
     actorUserId: number,
     reviewedRole?: WorkspaceRole
 ): Promise<WorkspaceMemberResponse> {
-    await new Promise(resolve => setTimeout(resolve, 300));
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, 300, () => {
         const members = getMemberStore(workspaceId);
         const actor = members.find(member => member.userId === actorUserId);
         const target = members.find(member => member.workspaceMemberId === workspaceMemberId);
@@ -536,12 +957,17 @@ export async function removeWorkspaceMember(
         if (!target || target.status !== 'ACTIVE') return { success: false, errorCode: 'WORKSPACE_MEMBER_NOT_ACTIVE', message: '활동 중인 멤버를 찾을 수 없습니다.', errors: null };
         if (target.userId === actorUserId) return { success: false, errorCode: 'SELF_REMOVE_NOT_ALLOWED', message: '자기 자신은 제작팀에서 제외할 수 없습니다.', errors: null };
         if (reviewedRole !== undefined && target.workspaceRole !== reviewedRole) return roleChanged;
-        if (actor.workspaceRole === 'ADMIN' && target.workspaceRole !== 'MEMBER') return { success: false, errorCode: 'ADMIN_TARGET_FORBIDDEN', message: '관리자는 일반 멤버만 제외할 수 있습니다.', errors: null };
+        if (!canRemoveMember(actor, target)) return { success: false, errorCode: 'ADMIN_TARGET_FORBIDDEN', message: '관리자는 일반 멤버만 제외할 수 있습니다.', errors: null };
         if (countOwnedProjects(workspaceId, target.workspaceMemberId) > 0) return { success: false, errorCode: 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED', message: '소유 중인 프로젝트의 소유자를 먼저 변경해 주세요.', errors: null };
 
-        target.status = 'REMOVED';
-        target.leftAt = new Date().toISOString();
-        deactivateProjectMemberships(workspaceId, target.workspaceMemberId, actor.name, actor.workspaceMemberId);
+        if (!hasValidTransferredOwners(workspaceId, workspaceMemberId, members)) return invalidTransferredOwner;
+        const leftAt = new Date().toISOString();
+        const failure = publishMockWorkspaceMembershipChange({
+            kind: 'REMOVED', workspaceId, workspaceMemberId, actorUserId, userId: target.userId,
+            joinedAt: target.joinedAt, leftAt, projectChanges: readDepartureProjectChanges(workspaceId, target.userId)
+        });
+        if (failure) return failure;
+        endMembership(workspaceId, target, 'REMOVED', leftAt, actor);
         return { success: true, message: `${target.name} 님을 제작팀에서 제외했습니다.`, data: toWorkspaceMember(workspaceId, target) };
     });
 }
@@ -619,14 +1045,17 @@ export async function getWorkspaceMemberDepartureImpact(
     return { success: true, data: createDepartureImpact(workspaceId, target) };
 }
 
+const invalidTransferredOwner: ApiFailureResponse = {
+    success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED',
+    message: '이전한 프로젝트의 소유자 상태가 변경되었습니다. 참여자를 확인한 뒤 다시 시도해 주세요.', errors: null
+};
+
 /** 현재 사용자가 제작팀을 나가며 마지막 OWNER와 Project 소유권을 최종 재검증합니다. */
 export async function leaveWorkspace(
     workspaceId: number,
     actorUserId: number
 ): Promise<WorkspaceMemberResponse> {
-    await new Promise(resolve => setTimeout(resolve, 300));
-
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, 300, () => {
         const members = getMemberStore(workspaceId);
         const target = members.find(member => (
             member.userId === actorUserId && member.status === 'ACTIVE'
@@ -643,16 +1072,10 @@ export async function leaveWorkspace(
         if (impact.ownedProjects.length > 0) {
             return { success: false, errorCode: 'PROJECT_OWNERSHIP_TRANSFER_REQUIRED', message: '소유 중인 프로젝트의 소유자를 먼저 변경해 주세요.', errors: null };
         }
+        if (!hasValidTransferredOwners(workspaceId, target.workspaceMemberId, members)) return invalidTransferredOwner;
 
         // 이탈 이력을 보존하고 연결된 Project 참여도 동일한 멤버 ID로 종료합니다.
-        target.status = 'LEFT';
-        target.leftAt = new Date().toISOString();
-        deactivateProjectMemberships(
-            workspaceId,
-            target.workspaceMemberId,
-            target.name,
-            target.workspaceMemberId
-        );
+        endMembership(workspaceId, target, 'LEFT', new Date().toISOString(), target);
 
         return {
             success: true,

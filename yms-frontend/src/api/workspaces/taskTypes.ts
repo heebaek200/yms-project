@@ -1,6 +1,7 @@
 import type { WorkspaceTaskType } from '../../types/workspaceSettings';
 import type { ApiResponse } from '../types';
 import { isTaskTypeReferenced } from '../projects/projectTaskStore';
+import { findActiveWorkspaceMemberByUserId, workspaceAdminError } from './members';
 
 export type TaskTypeListRequest = {
     activeOnly?: boolean;
@@ -84,10 +85,14 @@ function findDuplicateTaskType(
 /** 현재 제작팀의 Task Type을 활성 상태 기준으로 조회합니다. */
 export async function getWorkspaceTaskTypes(
     workspaceId: number,
+    userId: number,
     request: TaskTypeListRequest = {}
 ): Promise<TaskTypeListResponse> {
     // TODO: GET /api/workspaces/{workspaceId}/task-types 호출로 교체합니다.
     await waitForMockResponse();
+    if (!findActiveWorkspaceMemberByUserId(workspaceId, userId)) {
+        return { success: false, errorCode: 'FORBIDDEN_WORKSPACE_ACCESS', message: '현재 제작팀에 접근할 권한이 없습니다.', errors: null };
+    }
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -116,10 +121,13 @@ export async function getWorkspaceTaskTypes(
  */
 export async function createWorkspaceTaskType(
     workspaceId: number,
+    userId: number,
     request: SaveTaskTypeRequest
 ): Promise<TaskTypeMutationResponse> {
     // TODO: POST /api/workspaces/{workspaceId}/task-types 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -203,11 +211,14 @@ export async function createWorkspaceTaskType(
  */
 export async function updateWorkspaceTaskType(
     workspaceId: number,
+    userId: number,
     taskTypeId: number,
     request: UpdateTaskTypeRequest
 ): Promise<TaskTypeMutationResponse> {
     // TODO: PATCH /api/workspaces/{workspaceId}/task-types/{taskTypeId} 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -303,10 +314,13 @@ export async function updateWorkspaceTaskType(
  */
 export async function deleteWorkspaceTaskType(
     workspaceId: number,
+    userId: number,
     taskTypeId: number
 ): Promise<TaskTypeDeleteResponse> {
     // TODO: DELETE /api/workspaces/{workspaceId}/task-types/{taskTypeId} 호출로 교체합니다.
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {

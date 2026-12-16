@@ -1,4 +1,6 @@
 import type { ApiResponse } from '../types';
+import { findActiveWorkspaceMemberByUserId, publishMockWorkspaceMembershipChange, workspaceAdminError } from '../workspaces/members';
+import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
 import type {
     ProjectGroupDetail,
     ProjectGroupProject,
@@ -6,15 +8,13 @@ import type {
     ProjectGroupSummary
 } from '../../types/projectGroup';
 import {
-    attachProjects,
-    detachProject,
-    insertProjectGroup,
+    planGroupChange,
+    prepareProjectGroup,
     readProjectGroup,
     readProjectGroups,
     readProjectsByGroup,
     readUngroupedProjects,
-    removeProjectGroup,
-    replaceProjectGroup,
+    type MockGroupChange,
     type StoredProjectGroup
 } from './projectGroupStore';
 import {
@@ -22,7 +22,7 @@ import {
     subtractMoney,
     sumMoney
 } from '../../utils/decimal';
-import { readDeletedProjectFinanceByGroup, readProjects } from '../projects/projectStore';
+import { projectIdentity, readDeletedProjectFinanceByGroup, readProject, readProjects, subscribeProjectChanges } from '../projects/projectStore';
 import { requiresContentPerformanceMoveConfirmation } from '../projects/projectGroupChangePolicy';
 
 export type ProjectGroupListRequest = {
@@ -68,6 +68,24 @@ const STATUS_ORDER: Record<ProjectGroupStatus, number> = {
 };
 
 let mockScenario: ProjectGroupMockScenario = 'SUCCESS';
+
+/** 다른 탭에서 한꺼번에 바뀐 프로젝트의 이전·이후 그룹과 그룹 목록을 각각 한 번만 다시 조회합니다. */
+export function subscribeGroupProjectChanges(workspaceId: number, groupId: number | null, refresh: () => void) {
+    let queued = false;
+    const unsubscribe = subscribeProjectChanges((before, after, source) => {
+        if (queued || source !== 'remote' || (after ?? before)?.workspaceId !== workspaceId) return;
+        if (![before?.projectGroupId, after?.projectGroupId].some(id => id != null && (groupId === null || id === groupId))) return;
+        queued = true;
+        queueMicrotask(() => {
+            if (queued) refresh();
+            queued = false;
+        });
+    });
+    return () => {
+        queued = false;
+        unsubscribe();
+    };
+}
 
 /** 수동 테스트에서 정상·빈 목록·서버 오류 상태를 전환합니다. */
 export function setProjectGroupsMockScenario(
@@ -215,9 +233,12 @@ function validateProjectGroupRequest(
 /** 현재 Workspace의 ProjectGroup을 필터링하고 확정된 상태·날짜 순서로 반환합니다. */
 export async function getWorkspaceProjectGroups(
     workspaceId: number,
+    userId: number,
     request: ProjectGroupListRequest = {}
 ): Promise<ProjectGroupListResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
 
     if (mockScenario === 'SERVER_ERROR') {
         return {
@@ -269,9 +290,12 @@ export async function getWorkspaceProjectGroups(
 /** Workspace 경계를 확인한 뒤 ProjectGroup 상세와 계산된 재무 요약을 반환합니다. */
 export async function getWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number
 ): Promise<ProjectGroupDetailResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -286,12 +310,34 @@ export async function getWorkspaceProjectGroup(
     return { success: true, data: toProjectGroupDetail(group) };
 }
 
+/** 그룹과 연결 대상을 한 번에 발행합니다. 저장 실패 시 그룹 생성과 일괄 배정 모두 취소합니다. */
+function saveGroupChange(workspaceId: number, userId: number, change: MockGroupChange) {
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, userId);
+    if (!actor || actor.workspaceRole === 'MEMBER') return workspaceAdminError(workspaceId, userId);
+    const apply = planGroupChange(workspaceId, change, 'local');
+    if (!apply) return { success: false, errorCode: 'INVALID_RESOURCE_STATE', message: '그룹 정보를 다시 확인해 주세요.', errors: null } as const;
+    const failure = publishMockWorkspaceMembershipChange({
+        kind: 'GROUP', workspaceId, actorUserId: userId, userId,
+        workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, change
+    });
+    if (failure) return failure;
+    apply();
+    return null;
+}
+
 /** 새 ProjectGroup을 PLANNING 상태로 저장하고 선택한 미연결 Project를 함께 연결합니다. */
 export async function createWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     request: SaveProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, 300, () => createGroup(workspaceId, userId, request));
+}
+
+/** 그룹 생성 직전에 선택한 모든 프로젝트의 연결 가능 여부를 검사합니다. */
+function createGroup(workspaceId: number, userId: number, request: SaveProjectGroupRequest): ProjectGroupMutationResponse {
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const validation = validateProjectGroupRequest(workspaceId, request);
 
     if (validation.errors.length > 0) {
@@ -346,28 +392,38 @@ export async function createWorkspaceProjectGroup(
     }
 
     // 모든 연결 대상 검증을 마친 뒤 그룹 생성과 일괄 연결을 연속해서 반영합니다.
-    const group = insertProjectGroup({
+    const group = prepareProjectGroup({
         workspaceId,
         ...validation.normalized,
         status: 'PLANNING',
         createdAt: new Date().toISOString(),
     });
-    attachProjects(group.projectGroupId, requestedProjectIds);
+    const failure = saveGroupChange(workspaceId, userId, {
+        action: 'SAVE', group, projects: requestedProjects.map(projectIdentity), changedAt: group.createdAt
+    });
+    if (failure) return failure;
 
     return {
         success: true,
         message: '프로젝트 그룹을 만들었습니다.',
-        data: toProjectGroupDetail(group)
+        data: toProjectGroupDetail(readProjectGroup(workspaceId, group.projectGroupId)!)
     };
 }
 
 /** ProjectGroup 기본 정보와 상태를 변경하되 연결·재무 이력은 그대로 보존합니다. */
 export async function updateWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     request: UpdateProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, 300, () => updateGroup(workspaceId, userId, projectGroupId, request));
+}
+
+/** 이름 변경은 연결된 프로젝트에도 전파하며 기존 재무 데이터를 전송하지 않습니다. */
+function updateGroup(workspaceId: number, userId: number, projectGroupId: number, request: UpdateProjectGroupRequest): ProjectGroupMutationResponse {
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const currentGroup = readProjectGroup(workspaceId, projectGroupId);
 
     if (!currentGroup) {
@@ -408,7 +464,9 @@ export async function updateWorkspaceProjectGroup(
         ...validation.normalized,
         status: request.status
     };
-    replaceProjectGroup(updatedGroup);
+    const { directExpenses: _expenses, directRevenues: _revenues, ...group } = updatedGroup;
+    const failure = saveGroupChange(workspaceId, userId, { action: 'SAVE', group, projects: [], changedAt: new Date().toISOString() });
+    if (failure) return failure;
 
     return {
         success: true,
@@ -420,9 +478,16 @@ export async function updateWorkspaceProjectGroup(
 /** 활성·삭제 Project 이력과 직접 재무 항목이 모두 없는 빈 ProjectGroup만 삭제합니다. */
 export async function deleteWorkspaceProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number
 ): Promise<ProjectGroupDeleteResponse> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, 300, () => deleteGroup(workspaceId, userId, projectGroupId));
+}
+
+/** 연결·해제와 같은 큐에서 그룹 삭제 가능 여부를 판정합니다. */
+function deleteGroup(workspaceId: number, userId: number, projectGroupId: number): ProjectGroupDeleteResponse {
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -447,7 +512,8 @@ export async function deleteWorkspaceProjectGroup(
         };
     }
 
-    removeProjectGroup(projectGroupId);
+    const failure = saveGroupChange(workspaceId, userId, { action: 'DELETE', projectGroupId, changedAt: new Date().toISOString() });
+    if (failure) return failure;
     return {
         success: true,
         message: '프로젝트 그룹을 삭제했습니다.',
@@ -457,19 +523,29 @@ export async function deleteWorkspaceProjectGroup(
 
 /** ProjectGroup 생성·연결 모달에서 사용할 미연결 Project 목록을 반환합니다. */
 export async function getUngroupedProjects(
-    workspaceId: number
+    workspaceId: number,
+    userId: number
 ): Promise<ProjectListResponse> {
     await waitForMockResponse();
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     return { success: true, data: readUngroupedProjects(workspaceId) };
 }
 
 /** 진행 가능한 ProjectGroup에 아직 그룹이 없는 Project들을 일괄 연결합니다. */
 export async function addProjectsToProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     request: AddProjectsToProjectGroupRequest
 ): Promise<ProjectGroupMutationResponse> {
-    await waitForMockResponse();
+    return withWorkspaceMutation(workspaceId, 300, () => addProjects(workspaceId, userId, projectGroupId, request));
+}
+
+/** 연결과 대표 변경이 겹쳐도 먼저 확정된 그룹을 기준으로 성과 이동을 확인합니다. */
+function addProjects(workspaceId: number, userId: number, projectGroupId: number, request: AddProjectsToProjectGroupRequest): ProjectGroupMutationResponse {
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
     const group = readProjectGroup(workspaceId, projectGroupId);
 
     if (!group) {
@@ -519,7 +595,10 @@ export async function addProjectsToProjectGroup(
     }
 
     // 일괄 대상 전체의 검증이 성공한 뒤 한 번에 연결하여 부분 적용을 방지합니다.
-    attachProjects(projectGroupId, request.projectIds);
+    const failure = saveGroupChange(workspaceId, userId, {
+        action: 'ASSIGN', projectGroupId, projects: requestedProjects.map(projectIdentity), changedAt: new Date().toISOString()
+    });
+    if (failure) return failure;
     const updatedGroup = readProjectGroup(workspaceId, projectGroupId);
     return {
         success: true,
@@ -531,17 +610,24 @@ export async function addProjectsToProjectGroup(
 /** Project 데이터는 유지하면서 현재 ProjectGroup과의 연결만 해제합니다. */
 export async function removeProjectFromProjectGroup(
     workspaceId: number,
+    userId: number,
     projectGroupId: number,
     projectId: number,
     request: ProjectGroupContentMoveConfirmationRequest = {}
 ): Promise<ProjectGroupMutationResponse> {
-    await waitForMockResponse();
-    const group = readProjectGroup(workspaceId, projectGroupId);
-    const project = readProjectsByGroup(projectGroupId).find(
-        item => item.projectId === projectId
-    );
+    return withWorkspaceMutation(workspaceId, 300, () => removeProject(workspaceId, userId, projectGroupId, projectId, request));
+}
 
-    if (!group || !project) {
+/** 해제 시점의 연결과 성과 이전 동의를 검증합니다. */
+function removeProject(
+    workspaceId: number, userId: number, projectGroupId: number, projectId: number, request: ProjectGroupContentMoveConfirmationRequest
+): ProjectGroupMutationResponse {
+    const denied = workspaceAdminError(workspaceId, userId);
+    if (denied) return denied;
+    const group = readProjectGroup(workspaceId, projectGroupId);
+    const project = readProject(workspaceId, projectId);
+
+    if (!group || !project || project.projectGroupId !== projectGroupId) {
         return {
             success: false,
             errorCode: 'PROJECT_NOT_FOUND',
@@ -550,14 +636,8 @@ export async function removeProjectFromProjectGroup(
         };
     }
 
-    const storedProject = readProjects().find(item => (
-        item.workspaceId === workspaceId
-        && item.projectId === projectId
-        && item.projectGroupId === projectGroupId
-    ));
     if (
-        storedProject
-        && requiresContentPerformanceMoveConfirmation([storedProject], null)
+        requiresContentPerformanceMoveConfirmation([project], null)
         && !request.confirmContentPerformanceMove
     ) {
         return {
@@ -568,7 +648,10 @@ export async function removeProjectFromProjectGroup(
         };
     }
 
-    detachProject(projectGroupId, projectId);
+    const failure = saveGroupChange(workspaceId, userId, {
+        action: 'ASSIGN', projectGroupId: null, projects: [projectIdentity(project)], changedAt: new Date().toISOString()
+    });
+    if (failure) return failure;
     return {
         success: true,
         message: '프로젝트 그룹 연결을 해제했습니다.',

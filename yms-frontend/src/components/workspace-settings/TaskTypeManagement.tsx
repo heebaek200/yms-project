@@ -7,6 +7,7 @@ import {
     updateWorkspaceTaskType
 } from '../../api/workspaces/taskTypes';
 import type { WorkspaceTaskType } from '../../types/workspaceSettings';
+import { useAuth } from '../../contexts/AuthContext';
 import FeedbackMessage, { type FeedbackMessageType } from '../common/FeedbackMessage';
 import ModalDialog from '../common/ModalDialog';
 
@@ -28,6 +29,8 @@ function TaskTypeManagement({
     workspaceId,
     onDirtyChange
 }: TaskTypeManagementProps) {
+    const { user } = useAuth();
+    const userId = user?.userId ?? 0;
     const [taskTypes, setTaskTypes] = useState<WorkspaceTaskType[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
@@ -65,6 +68,7 @@ function TaskTypeManagement({
 
             const response = await getWorkspaceTaskTypes(
                 workspaceId,
+                userId,
                 { activeOnly: false }
             );
 
@@ -82,7 +86,7 @@ function TaskTypeManagement({
         } finally {
             setIsLoading(false);
         }
-    }, [workspaceId]);
+    }, [workspaceId, userId]);
 
     useEffect(() => {
         void loadTaskTypes();
@@ -136,10 +140,11 @@ function TaskTypeManagement({
             const response = editingTaskType
                 ? await updateWorkspaceTaskType(
                     workspaceId,
+                    userId,
                     editingTaskType.taskTypeId,
                     { name, active: editingTaskType.active }
                 )
-                : await createWorkspaceTaskType(workspaceId, { name });
+                : await createWorkspaceTaskType(workspaceId, userId, { name });
 
             if (!response.success) {
                 const fieldError = response.errors?.find(error => error.field === 'name');
@@ -197,6 +202,7 @@ function TaskTypeManagement({
 
             const response = await updateWorkspaceTaskType(
                 workspaceId,
+                userId,
                 taskType.taskTypeId,
                 { name: taskType.name, active: nextActive }
             );
@@ -242,6 +248,7 @@ function TaskTypeManagement({
 
             const response = await deleteWorkspaceTaskType(
                 workspaceId,
+                userId,
                 taskType.taskTypeId
             );
 

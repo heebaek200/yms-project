@@ -164,6 +164,7 @@ test('applies group direct finance exactly once and separates it only for Channe
     const byChannel = data(await read({ scopeType: 'PROJECT_GROUP', projectGroupId: 1, channelId: 1, ...dates }));
     assert.equal(byChannel.financial.actualCost, '300000.00');
     assert.equal(byChannel.financial.actualRevenue, '0.00');
+    assert.deepEqual(byChannel.revenueByType, []);
     assert.deepEqual(groupRow(byChannel, 1).directFinancial, { actualCost: '500000.00', actualRevenue: '10000000.00', includedInTotals: false });
 
     const directOnly = data(await read({ scopeType: 'PROJECT_GROUP', projectGroupId: 1, projectStatus: 'CANCELLED', ...dates }));
@@ -171,6 +172,7 @@ test('applies group direct finance exactly once and separates it only for Channe
     assert.equal(directOnly.projectGroups.length, 1);
     assert.equal(directOnly.financial.actualCost, '500000.00');
     assert.equal(directOnly.financial.actualRevenue, '10000000.00');
+    assert.deepEqual(directOnly.revenueByType, [{ revenueType: 'SPONSORSHIP', amount: '10000000.00' }]);
 
     const explicitEmptyChannel = data(await read({ scopeType: 'PROJECT_GROUP', projectGroupId: 1, channelId: 3, ...dates }));
     assert.equal(explicitEmptyChannel.projectGroups.length, 1);
@@ -180,6 +182,28 @@ test('applies group direct finance exactly once and separates it only for Channe
     const noMatchingGroup = data(await read({ scopeType: 'PROJECT_GROUP', projectStatus: 'CANCELLED', ...dates }));
     assert.equal(noMatchingGroup.projectGroups.length, 0);
     assert.equal(noMatchingGroup.financial.actualCost, '0.00');
+});
+
+test('restores group sponsorship once without losing project revenue when the Channel filter is cleared', async () => {
+    const query = {
+        scopeType: 'PROJECT_GROUP', projectGroupId: 1, projectId: 11, projectStatus: 'REVIEW',
+        startDate: '2026-09-01', endDate: '2026-10-31'
+    };
+    const affiliate = { revenueType: 'AFFILIATE', amount: '450000.00' };
+    const sponsorship = { revenueType: 'SPONSORSHIP', amount: '10000000.00' };
+
+    for (const channelId of [1, undefined]) {
+        const result = data(await read({ ...query, channelId }));
+        const group = groupRow(result, 1);
+        const included = channelId === undefined;
+        const expectedRevenue = included ? '10450000.00' : affiliate.amount;
+        assert.equal(result.financial.actualRevenue, expectedRevenue);
+        assert.equal(group.financial.actualRevenue, expectedRevenue);
+        assert.deepEqual(result.revenueByType, included ? [sponsorship, affiliate] : [affiliate]);
+        assert.deepEqual(group.directFinancial, {
+            actualCost: '500000.00', actualRevenue: sponsorship.amount, includedInTotals: included
+        });
+    }
 });
 
 test('reflects SCR-10 create, update and void operations without stale analytics totals', async () => {
@@ -325,11 +349,11 @@ test('keeps deleted Project finance under deletion-time filters without counting
 });
 
 test('resolves current Channel names and protects Project and publication references after regular deletion', async () => {
-    const assignedChannel = data(await channels.createWorkspaceChannel(workspaceId, {
+    const assignedChannel = data(await channels.createWorkspaceChannel(workspaceId, owner, {
         name: '분석 Project Channel 원본', description: '프로젝트 담당 Channel 회귀 검증',
         longFormRate: '1.000000', shortFormRate: '0.100000'
     }));
-    const publicationChannel = data(await channels.createWorkspaceChannel(workspaceId, {
+    const publicationChannel = data(await channels.createWorkspaceChannel(workspaceId, owner, {
         name: '분석 Publication Channel 원본', description: '게시물에만 연결된 Channel 회귀 검증',
         longFormRate: '2.000000', shortFormRate: '0.200000'
     }));
@@ -354,10 +378,10 @@ test('resolves current Channel names and protects Project and publication refere
 
     const assignedNameAtDeletion = '분석 Project Channel 삭제 시점';
     const publicationCurrentName = '분석 Publication Channel 현재';
-    data(await channels.updateWorkspaceChannel(workspaceId, assignedChannel.channelId, {
+    data(await channels.updateWorkspaceChannel(workspaceId, owner, assignedChannel.channelId, {
         ...assignedChannel, name: assignedNameAtDeletion, active: true
     }));
-    data(await channels.updateWorkspaceChannel(workspaceId, publicationChannel.channelId, {
+    data(await channels.updateWorkspaceChannel(workspaceId, owner, publicationChannel.channelId, {
         ...publicationChannel, name: publicationCurrentName, active: true
     }));
 
@@ -368,7 +392,7 @@ test('resolves current Channel names and protects Project and publication refere
         publicationCurrentName
     );
     assert.equal(
-        (await channels.deleteWorkspaceChannel(workspaceId, publicationChannel.channelId)).errorCode,
+        (await channels.deleteWorkspaceChannel(workspaceId, owner, publicationChannel.channelId)).errorCode,
         'CHANNEL_IN_USE'
     );
 
@@ -377,10 +401,10 @@ test('resolves current Channel names and protects Project and publication refere
         createdProject.projectId,
         ownerContext
     ));
-    data(await channels.updateWorkspaceChannel(workspaceId, assignedChannel.channelId, {
+    data(await channels.updateWorkspaceChannel(workspaceId, owner, assignedChannel.channelId, {
         ...assignedChannel, name: '분석 Project Channel 삭제 후', active: true
     }));
-    data(await channels.updateWorkspaceChannel(workspaceId, publicationChannel.channelId, {
+    data(await channels.updateWorkspaceChannel(workspaceId, owner, publicationChannel.channelId, {
         ...publicationChannel, name: '분석 Publication Channel 삭제 후', active: true
     }));
 
@@ -390,11 +414,11 @@ test('resolves current Channel names and protects Project and publication refere
     assert.equal(deletedRow.channelName, assignedNameAtDeletion);
     assert.equal(deleted.publicationSync.length, 0);
     assert.equal(
-        (await channels.deleteWorkspaceChannel(workspaceId, assignedChannel.channelId)).errorCode,
+        (await channels.deleteWorkspaceChannel(workspaceId, owner, assignedChannel.channelId)).errorCode,
         'CHANNEL_IN_USE'
     );
     assert.equal(
-        (await channels.deleteWorkspaceChannel(workspaceId, publicationChannel.channelId)).errorCode,
+        (await channels.deleteWorkspaceChannel(workspaceId, owner, publicationChannel.channelId)).errorCode,
         'CHANNEL_IN_USE'
     );
     const targetData = data(await targets());

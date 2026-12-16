@@ -234,31 +234,12 @@ const router = createBrowserRouter(
                     }
                 />
 
-                {/* SCR-07 프로젝트 목록 예정 Route */}
-                <Route
-                    path="/projects"
-                    element={<ProjectsPage />}
-                />
-
-                <Route
-                    path="/projects/:projectId"
-                    element={<ProjectsPage />}
-                />
-
-                <Route
-                    path="/projects/:projectId/videos"
-                    element={<ProjectsPage />}
-                />
-
-                <Route
-                    path="/projects/:projectId/tasks"
-                    element={<ProjectTasksPage />}
-                />
-
-                <Route
-                    path="/projects/:projectId/members"
-                    element={<ProjectMembersPage />}
-                />
+                {/* SCR-07·08 프로젝트 목록과 협업 화면 */}
+                <Route path="/projects" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId/videos" element={<ProjectsPage />} />
+                <Route path="/projects/:projectId/tasks" element={<ProjectTasksPage />} />
+                <Route path="/projects/:projectId/members" element={<ProjectMembersPage />} />
 
                 {/* SCR-09 메신저 */}
                 <Route

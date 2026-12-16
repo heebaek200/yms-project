@@ -10,19 +10,24 @@ import type {
 import type { ApiResponse } from '../types';
 import {
     findActiveWorkspaceMemberByUserId,
+    publishMockWorkspaceMembershipChange,
     readWorkspaceMembers
 } from '../workspaces/members';
 import { withWorkspaceMutation } from '../workspaces/workspaceMutationQueue';
+import { resolveProjectAccess } from './projectAccess';
 import {
-    appendProjectMemberHistory,
+    applyProjectParticipation,
     appendProjectOwnerHistory,
     getProjectMemberId,
+    projectIdentity,
+    projectOwnerTransferChange,
+    readProjectCreation,
     readProject,
     readProjectMemberHistories,
     readProjectMemberMeta,
     readProjectOwnerHistories,
     replaceProject,
-    saveProjectMemberMeta
+    type MockParticipationChange
 } from './projectStore';
 
 export type ProjectMemberRequestContext = {
@@ -36,25 +41,16 @@ export type AddProjectMembersRequest = {
     permissionLevel: ProjectMemberPermission;
 };
 
-/** 실제 REST 왕복과 동일한 로딩 상태를 검증하도록 조회·변경 전에 짧게 대기합니다. */
-async function waitForMockResponse() {
-    await new Promise(resolve => setTimeout(resolve, 220));
-}
+const MOCK_DELAY_MS = 220;
 
-/** 프로젝트 조회 권한을 활성 참여 또는 Workspace 관리 권한으로 판정합니다. */
-function canViewProject(project: ProjectDetail, context: ProjectMemberRequestContext): boolean {
-    const actor = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    if (!actor) return false;
-    return actor.workspaceRole !== 'MEMBER'
-        || project.members.some(member => member.workspaceMemberId === actor.workspaceMemberId && member.active);
+/** 실제 REST 왕복과 동일한 로딩 상태를 검증하도록 조회 전에 짧게 대기합니다. */
+async function waitForMockResponse() {
+    await new Promise(resolve => setTimeout(resolve, MOCK_DELAY_MS));
 }
 
 /** Project Member 변경 권한을 현재 Owner 또는 Workspace OWNER·ADMIN으로 제한합니다. */
 function canManageMembers(project: ProjectDetail, context: ProjectMemberRequestContext): boolean {
-    const actor = findActiveWorkspaceMemberByUserId(project.workspaceId, context.userId);
-    return actor !== null && (actor.workspaceRole !== 'MEMBER'
-        || project.ownerWorkspaceMemberId === actor.workspaceMemberId
-    );
+    return resolveProjectAccess(project, context.userId)?.canManageProject === true;
 }
 
 /** 현재 Owner가 같은 Project의 ACTIVE EDIT 참여자인 핵심 불변식을 확인합니다. */
@@ -123,7 +119,7 @@ export async function getProjectMembers(
 ): Promise<ApiResponse<ProjectMemberListData>> {
     await waitForMockResponse();
     const project = readProject(workspaceId, projectId);
-    if (!project || !canViewProject(project, context)) {
+    if (!project || !resolveProjectAccess(project, context.userId)) {
         return { success: false, errorCode: 'PROJECT_NOT_FOUND', message: '프로젝트를 찾거나 접근할 수 없습니다.', errors: null };
     }
     return { success: true, data: buildMemberList(project, context) };
@@ -142,6 +138,9 @@ export async function getProjectMemberCandidates(
     }
     if (project.archivedAt) {
         return { success: false, errorCode: 'INVALID_RESOURCE_STATE', message: '보관된 프로젝트에는 참여자를 추가할 수 없습니다.', errors: null };
+    }
+    if (!hasValidOwner(project)) {
+        return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
     }
 
     const activeIds = new Set(project.members.filter(member => member.active).map(member => member.workspaceMemberId));
@@ -163,6 +162,29 @@ export async function getProjectMemberCandidates(
     return { success: true, data: candidates };
 }
 
+/** 알림 저장에 성공한 경우에만 참여자 목록과 이력을 함께 확정합니다. */
+function saveParticipation(
+    project: ProjectDetail, context: ProjectMemberRequestContext, action: MockParticipationChange['action'],
+    ids: number[], permission: ProjectMemberPermission
+): ApiResponse<ProjectDetail> {
+    const { workspaceId } = project;
+    const actor = findActiveWorkspaceMemberByUserId(workspaceId, context.userId);
+    const participants = readWorkspaceMembers(workspaceId).filter(item => ids.includes(item.workspaceMemberId) && item.status === 'ACTIVE');
+    if (!actor || !hasValidOwner(project) || participants.length !== ids.length) {
+        return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '참여자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
+    }
+    const change = {
+        project: projectIdentity(project), action, permission, changedAt: new Date().toISOString(),
+        participants: participants.map(({ workspaceMemberId, userId, joinedAt }) => ({ workspaceMemberId, userId, joinedAt }))
+    };
+    const failure = publishMockWorkspaceMembershipChange({
+        kind: 'PARTICIPATION', workspaceId, actorUserId: actor.userId, userId: actor.userId,
+        workspaceMemberId: actor.workspaceMemberId, joinedAt: actor.joinedAt, change
+    });
+    if (failure) return failure;
+    return { success: true, data: applyProjectParticipation(project, change, participants, actor, 'local') };
+}
+
 /** 복수 후보를 한 권한으로 추가하며 한 명이라도 최신 조건을 벗어나면 전체 요청을 취소합니다. */
 export async function addProjectMembers(
     workspaceId: number,
@@ -170,12 +192,13 @@ export async function addProjectMembers(
     request: AddProjectMembersRequest,
     context: ProjectMemberRequestContext
 ): Promise<ApiResponse<ProjectMemberListData & { restoredIncompleteTaskCount: number }>> {
-    await waitForMockResponse();
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => {
         const project = readProject(workspaceId, projectId);
         const ids = [...new Set(request.workspaceMemberIds)];
         if (!project || !canManageMembers(project, context)) return { success: false, errorCode: 'PROJECT_MEMBER_FORBIDDEN', message: '참여자를 관리할 권한이 없습니다.', errors: null };
         if (project.archivedAt) return { success: false, errorCode: 'INVALID_RESOURCE_STATE', message: '보관된 프로젝트에는 참여자를 추가할 수 없습니다.', errors: null };
+        // 타 탭의 소유권 이전이 반영되지 않은 상태에서 재참여만으로 종전 소유권이 되살아나면 안 됩니다.
+        if (!hasValidOwner(project)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
         if (ids.length === 0 || ids.length !== request.workspaceMemberIds.length) return { success: false, errorCode: 'INVALID_PROJECT_MEMBERS', message: '추가할 참여자를 중복 없이 한 명 이상 선택해 주세요.', errors: null };
 
         const workspaceMembers = readWorkspaceMembers(workspaceId);
@@ -186,52 +209,11 @@ export async function addProjectMembers(
         });
         if (invalidId !== undefined) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '후보 상태가 변경되었습니다. 최신 목록에서 다시 선택해 주세요.', errors: null };
 
-        const now = new Date().toISOString();
-        const actorWorkspaceMemberId = findActiveWorkspaceMemberByUserId(workspaceId, context.userId)?.workspaceMemberId ?? null;
-        let restoredIncompleteTaskCount = 0;
-        const members = project.members.map(member => ({ ...member }));
-        const pendingMemberRecords: Array<{
-            meta: Parameters<typeof saveProjectMemberMeta>[0];
-            history: Parameters<typeof appendProjectMemberHistory>[0];
-        }> = [];
-        ids.forEach(workspaceMemberId => {
-            const workspaceMember = workspaceMembers.find(item => item.workspaceMemberId === workspaceMemberId)!;
-            const existingIndex = members.findIndex(member => member.workspaceMemberId === workspaceMemberId);
-            const projectMemberId = getProjectMemberId(projectId, workspaceMemberId);
-            const previousMeta = readProjectMemberMeta(projectId, workspaceMemberId);
-            const rejoining = existingIndex >= 0;
-            const previousPermission = rejoining ? members[existingIndex].permission : null;
-            if (rejoining) members[existingIndex] = { ...members[existingIndex], active: true, permission: request.permissionLevel };
-            else members.push({ workspaceMemberId, userId: workspaceMember.userId, name: workspaceMember.name, permission: request.permissionLevel, active: true, isOwner: false });
-
-            const incompleteTaskCount = previousMeta?.incompleteTaskCount ?? 0;
-            if (rejoining && request.permissionLevel === 'EDIT') restoredIncompleteTaskCount += incompleteTaskCount;
-            pendingMemberRecords.push({
-                meta: { projectMemberId, projectId, workspaceMemberId, joinedAt: now, leftAt: null, incompleteTaskCount },
-                history: {
-                    projectMemberId,
-                    eventType: rejoining ? 'REJOINED' : 'JOINED',
-                    fromPermission: previousPermission,
-                    toPermission: request.permissionLevel,
-                    fromActive: rejoining ? false : null,
-                    toActive: true,
-                    changeSource: 'PROJECT_MEMBER_MANAGEMENT',
-                    changedByWorkspaceMemberId: actorWorkspaceMemberId,
-                    changedByName: context.userName,
-                    changedAt: now
-                }
-            });
-        });
-
-        const updated = { ...project, members, updatedAt: now };
-        if (!hasValidOwner(updated)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
-
-        // 모든 검증이 끝난 뒤 메타·감사 이력·Project를 연속 반영해 실패 요청의 흔적을 남기지 않습니다.
-        pendingMemberRecords.forEach(record => {
-            saveProjectMemberMeta(record.meta);
-            appendProjectMemberHistory(record.history);
-        });
-        replaceProject(updated);
+        const restoredIncompleteTaskCount = request.permissionLevel === 'EDIT'
+            ? ids.reduce((sum, id) => sum + (readProjectMemberMeta(projectId, id)?.incompleteTaskCount ?? 0), 0) : 0;
+        const result = saveParticipation(project, context, 'ADD', ids, request.permissionLevel);
+        if (!result.success) return result;
+        const updated = result.data;
         return { success: true, message: `${ids.length}명을 프로젝트 참여자로 추가했습니다.`, data: { ...buildMemberList(updated, context), restoredIncompleteTaskCount } };
     });
 }
@@ -244,8 +226,7 @@ export async function updateProjectMemberPermission(
     permissionLevel: ProjectMemberPermission,
     context: ProjectMemberRequestContext
 ): Promise<ApiResponse<ProjectMemberListData>> {
-    await waitForMockResponse();
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => {
         const project = readProject(workspaceId, projectId);
         const target = project?.members.find(member => getProjectMemberId(projectId, member.workspaceMemberId) === projectMemberId);
         if (!project || !target || !canManageMembers(project, context)) return { success: false, errorCode: 'PROJECT_MEMBER_FORBIDDEN', message: '참여자 권한을 변경할 수 없습니다.', errors: null };
@@ -253,12 +234,10 @@ export async function updateProjectMemberPermission(
         if (!target.active) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '현재 참여 중인 멤버가 아닙니다.', errors: null };
         if (target.isOwner && permissionLevel !== 'EDIT') return { success: false, errorCode: 'PROJECT_OWNER_CANNOT_BE_REMOVED', message: '프로젝트 소유자는 VIEW로 변경할 수 없습니다. 소유권을 먼저 이전해 주세요.', errors: null };
 
-        const now = new Date().toISOString();
-        const actorWorkspaceMemberId = findActiveWorkspaceMemberByUserId(workspaceId, context.userId)?.workspaceMemberId ?? null;
-        const updated = { ...project, members: project.members.map(member => member === target ? { ...member, permission: permissionLevel } : member), updatedAt: now };
-        if (!hasValidOwner(updated)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
-        if (target.permission !== permissionLevel) appendProjectMemberHistory({ projectMemberId, eventType: 'PERMISSION_CHANGED', fromPermission: target.permission, toPermission: permissionLevel, fromActive: true, toActive: true, changeSource: 'PROJECT_MEMBER_MANAGEMENT', changedByWorkspaceMemberId: actorWorkspaceMemberId, changedByName: context.userName, changedAt: now });
-        replaceProject(updated);
+        if (target.permission === permissionLevel) return { success: true, message: '이미 선택한 권한입니다.', data: buildMemberList(project, context) };
+        const result = saveParticipation(project, context, 'PERMISSION', [target.workspaceMemberId], permissionLevel);
+        if (!result.success) return result;
+        const updated = result.data;
         return { success: true, message: `${target.name} 님의 권한을 변경했습니다.`, data: buildMemberList(updated, context) };
     });
 }
@@ -270,8 +249,7 @@ export async function removeProjectMember(
     projectMemberId: number,
     context: ProjectMemberRequestContext
 ): Promise<ApiResponse<ProjectMemberListData>> {
-    await waitForMockResponse();
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => {
         const project = readProject(workspaceId, projectId);
         const target = project?.members.find(member => getProjectMemberId(projectId, member.workspaceMemberId) === projectMemberId);
         if (!project || !target || !canManageMembers(project, context)) return { success: false, errorCode: 'PROJECT_MEMBER_FORBIDDEN', message: '참여자를 제외할 수 없습니다.', errors: null };
@@ -279,16 +257,9 @@ export async function removeProjectMember(
         if (!target.active) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '이미 참여 종료된 멤버입니다.', errors: null };
         if (target.isOwner) return { success: false, errorCode: 'PROJECT_OWNER_CANNOT_BE_REMOVED', message: '프로젝트 소유자는 제외할 수 없습니다. 소유권을 먼저 이전해 주세요.', errors: null };
 
-        const now = new Date().toISOString();
-        const actorWorkspaceMemberId = findActiveWorkspaceMemberByUserId(workspaceId, context.userId)?.workspaceMemberId ?? null;
-        const meta = readProjectMemberMeta(projectId, target.workspaceMemberId);
-        const updated = { ...project, members: project.members.map(member => member === target ? { ...member, active: false } : member), updatedAt: now };
-        if (!hasValidOwner(updated)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
-
-        // Owner 불변식까지 확인한 뒤에만 참여 기간과 감사 이력을 확정합니다.
-        if (meta) saveProjectMemberMeta({ ...meta, leftAt: now });
-        appendProjectMemberHistory({ projectMemberId, eventType: 'LEFT', fromPermission: target.permission, toPermission: target.permission, fromActive: true, toActive: false, changeSource: 'PROJECT_MEMBER_MANAGEMENT', changedByWorkspaceMemberId: actorWorkspaceMemberId, changedByName: context.userName, changedAt: now });
-        replaceProject(updated);
+        const result = saveParticipation(project, context, 'REMOVE', [target.workspaceMemberId], target.permission);
+        if (!result.success) return result;
+        const updated = result.data;
         return { success: true, message: `${target.name} 님의 프로젝트 참여를 종료했습니다.`, data: buildMemberList(updated, context) };
     });
 }
@@ -300,13 +271,14 @@ export async function transferProjectOwnership(
     newOwnerProjectMemberId: number,
     context: ProjectMemberRequestContext
 ): Promise<ApiResponse<ProjectMemberListData>> {
-    await waitForMockResponse();
-    return withWorkspaceMutation(workspaceId, () => {
+    return withWorkspaceMutation(workspaceId, MOCK_DELAY_MS, () => {
         const project = readProject(workspaceId, projectId);
         const target = project?.members.find(member => getProjectMemberId(projectId, member.workspaceMemberId) === newOwnerProjectMemberId);
         const previous = project?.members.find(member => member.isOwner);
-        const targetWorkspaceMember = target ? readWorkspaceMembers(workspaceId).find(member => member.workspaceMemberId === target.workspaceMemberId) : null;
         if (!project || !previous || !target || !canManageMembers(project, context)) return { success: false, errorCode: 'PROJECT_OWNER_TRANSFER_FORBIDDEN', message: '프로젝트 소유권을 이전할 수 없습니다.', errors: null };
+        const workspaceMembers = readWorkspaceMembers(workspaceId);
+        const former = workspaceMembers.find(member => member.workspaceMemberId === previous.workspaceMemberId && member.userId === previous.userId);
+        const targetWorkspaceMember = workspaceMembers.find(member => member.workspaceMemberId === target.workspaceMemberId && member.userId === target.userId);
         if (!target.active || target.permission !== 'EDIT' || targetWorkspaceMember?.status !== 'ACTIVE' || target.isOwner) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '소유권은 다른 ACTIVE EDIT 참여자에게만 이전할 수 있습니다.', errors: null };
 
         const now = new Date().toISOString();
@@ -324,7 +296,19 @@ export async function transferProjectOwnership(
         };
         if (!hasValidOwner(updated)) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
         if (!actorWorkspaceMemberId) return { success: false, errorCode: 'PROJECT_OWNER_TRANSFER_FORBIDDEN', message: '프로젝트 소유권을 이전할 권한이 없습니다.', errors: null };
-        appendProjectOwnerHistory({ projectId, fromProjectMemberId: previousProjectMemberId, toProjectMemberId: newOwnerProjectMemberId, changedByWorkspaceMemberId: actorWorkspaceMemberId, changedByName: context.userName, changedAt: now });
+        const history = {
+            projectId, fromProjectMemberId: previousProjectMemberId, toProjectMemberId: newOwnerProjectMemberId,
+            changedByWorkspaceMemberId: actorWorkspaceMemberId, changedByName: context.userName, changedAt: now
+        };
+        const transfer = projectOwnerTransferChange(updated, history);
+        if (!former || !transfer) return { success: false, errorCode: 'PROJECT_MEMBER_STATE_CHANGED', message: '프로젝트 소유자 상태가 변경되었습니다. 다시 시도해 주세요.', errors: null };
+        const failure = publishMockWorkspaceMembershipChange({
+            kind: 'TRANSFERRED', workspaceId, actorUserId: context.userId, workspaceMemberId: former.workspaceMemberId,
+            userId: former.userId, joinedAt: former.joinedAt, transfer,
+            project: readProjectCreation(project)
+        });
+        if (failure) return failure;
+        appendProjectOwnerHistory(history);
         replaceProject(updated);
         return { success: true, message: `${target.name} 님에게 프로젝트 소유권을 이전했습니다.`, data: buildMemberList(updated, context) };
     });

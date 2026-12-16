@@ -28,6 +28,7 @@ import {
     getWorkspaceProjectGroup,
     getWorkspaceProjectGroups,
     removeProjectFromProjectGroup,
+    subscribeGroupProjectChanges,
     updateWorkspaceProjectGroup
 } from '../api/projectGroups/projectGroups';
 import FeedbackMessage, {
@@ -160,6 +161,7 @@ function toFinancialFormValues(
 function ProjectGroupPage() {
     const { currentWorkspace } = useWorkspace();
     const { user } = useAuth();
+    const userId = user?.userId ?? 0;
     const { projectGroupId: rawProjectGroupId } = useParams();
     const navigate = useNavigate();
     const projectGroupId = rawProjectGroupId
@@ -196,7 +198,7 @@ function ProjectGroupPage() {
     const mutationLockRef = useRef(false);
     const isMountedRef = useRef(true);
     const activeViewContextRef = useRef('');
-    const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${projectGroupId ?? 'list'}`;
+    const viewContextKey = `${userId}:${currentWorkspace?.workspaceId ?? 'none'}:${projectGroupId ?? 'list'}`;
 
     const initialGroupForm = useMemo(
         () => detail ? toGroupFormValues(detail) : EMPTY_GROUP_FORM,
@@ -277,6 +279,7 @@ function ProjectGroupPage() {
             setLoadError(null);
             const response = await getWorkspaceProjectGroups(
                 currentWorkspace.workspaceId,
+                userId,
                 {
                     keyword,
                     status: statusFilter,
@@ -320,6 +323,7 @@ function ProjectGroupPage() {
         }
     }, [
         currentWorkspace,
+        userId,
         endDateFilter,
         isCurrentViewContext,
         keyword,
@@ -340,6 +344,7 @@ function ProjectGroupPage() {
             setLoadError(null);
             const response = await getWorkspaceProjectGroup(
                 currentWorkspace.workspaceId,
+                userId,
                 projectGroupId
             );
 
@@ -376,7 +381,7 @@ function ProjectGroupPage() {
                 setIsLoading(false);
             }
         }
-    }, [currentWorkspace, isCurrentViewContext, projectGroupId]);
+    }, [currentWorkspace, isCurrentViewContext, projectGroupId, userId]);
 
     // 목록과 상세 Route가 같은 페이지 컴포넌트를 사용하되 필요한 데이터만 조회합니다.
     useEffect(() => {
@@ -390,6 +395,12 @@ function ProjectGroupPage() {
             setLoadError('올바르지 않은 프로젝트 그룹 주소입니다.');
         }
     }, [loadDetail, loadGroups, projectGroupId]);
+
+    // 원본 금액을 직접 표시하지 않고 현재 권한과 필터로 다시 조회합니다.
+    useEffect(() => {
+        if (!currentWorkspace) return;
+        return subscribeGroupProjectChanges(currentWorkspace.workspaceId, projectGroupId, projectGroupId === null ? loadGroups : loadDetail);
+    }, [currentWorkspace, loadDetail, loadGroups, projectGroupId]);
 
     // 저장 성공 이동에 사용한 일회성 예외는 목적 Route가 반영되는 즉시 해제합니다.
     useEffect(() => {
@@ -475,7 +486,8 @@ function ProjectGroupPage() {
         try {
             setIsProjectsLoading(true);
             const response = await getUngroupedProjects(
-                currentWorkspace.workspaceId
+                currentWorkspace.workspaceId,
+                userId
             );
 
             if (
@@ -615,11 +627,13 @@ function ProjectGroupPage() {
             let response = detail
                 ? await updateWorkspaceProjectGroup(
                     currentWorkspace.workspaceId,
+                    userId,
                     detail.projectGroupId,
                     groupForm
                 )
                 : await createWorkspaceProjectGroup(
                     currentWorkspace.workspaceId,
+                    userId,
                     groupForm
                 );
 
@@ -637,6 +651,7 @@ function ProjectGroupPage() {
                 }
                 response = await createWorkspaceProjectGroup(
                     currentWorkspace.workspaceId,
+                    userId,
                     { ...groupForm, confirmContentPerformanceMove: true }
                 );
             }
@@ -712,6 +727,7 @@ function ProjectGroupPage() {
             setModalError(null);
             let response = await addProjectsToProjectGroup(
                 currentWorkspace.workspaceId,
+                userId,
                 detail.projectGroupId,
                 { projectIds: groupForm.projectIds }
             );
@@ -726,6 +742,7 @@ function ProjectGroupPage() {
                 }
                 response = await addProjectsToProjectGroup(
                     currentWorkspace.workspaceId,
+                    userId,
                     detail.projectGroupId,
                     {
                         projectIds: groupForm.projectIds,
@@ -779,6 +796,7 @@ function ProjectGroupPage() {
         try {
             let response = await removeProjectFromProjectGroup(
                 currentWorkspace.workspaceId,
+                userId,
                 detail.projectGroupId,
                 project.projectId
             );
@@ -792,6 +810,7 @@ function ProjectGroupPage() {
                 }
                 response = await removeProjectFromProjectGroup(
                     currentWorkspace.workspaceId,
+                    userId,
                     detail.projectGroupId,
                     project.projectId,
                     { confirmContentPerformanceMove: true }
@@ -988,6 +1007,7 @@ function ProjectGroupPage() {
         try {
             const response = await deleteWorkspaceProjectGroup(
                 currentWorkspace.workspaceId,
+                userId,
                 detail.projectGroupId
             );
             if (!isCurrentViewContext(requestContextKey)) {
