@@ -67,7 +67,7 @@ bash deploy.sh deploy
 
 ## 백업과 시험 복원
 
-운영 DB와 분리된 무료 보관 위치가 확보된 경우에만 운영 계정의 crontab에 등록합니다. 아래는 전용 마운트 지점이 `/mnt/yms-backup`, 코드가 `/opt/yms`인 예입니다. 운영 계정만 접근할 수 있게 하고 스키마 변경과 겹치지 않게 합니다.
+정기 백업은 [적용 조건](design/배포%20설계.md#릴리스와-운영-상태)을 충족한 뒤 운영 계정의 crontab에 등록합니다. 아래는 전용 마운트 지점이 `/mnt/yms-backup`, 코드가 `/opt/yms`인 예입니다. 운영 계정만 접근할 수 있게 하고 스키마 변경과 겹치지 않게 합니다.
 
 ```cron
 0 3 * * * mountpoint -q /mnt/yms-backup && bash /opt/yms/deploy/backup.sh /mnt/yms-backup daily
@@ -75,11 +75,25 @@ bash deploy.sh deploy
 
 등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행합니다. `daily`는 UTC 날짜별 첫 성공본을 보존합니다. 오늘까지의 유효한 날짜를 가진 `yms-YYYY-MM-DD.sql.gz` 일반 파일만 정리하며 최근 7일분을 유지합니다.
 
-배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 출력 경로와 기존 릴리스 커밋을 함께 보관합니다. 배포 백업은 자동 삭제하지 않으므로 복구 필요성이 끝나면 운영자가 정리합니다.
+배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 전용 마운트가 있으면 아래 명령을 사용합니다.
 
 ```bash
 mountpoint -q /mnt/yms-backup && bash backup.sh /mnt/yms-backup release
 ```
+
+전용 마운트가 없으면 `deploy/`에서 다음 명령으로 EC2에 임시 저장합니다.
+
+```bash
+(
+  set -eu
+  dir=$(mktemp -d "$HOME/yms-release.XXXXXXXX")
+  install -m 600 /etc/yms/release.env "$dir/release.env"
+  dump=$(bash backup.sh "$dir" release)
+  sha256sum "$dump" "$dir/release.env"
+)
+```
+
+덤프와 기존 커밋의 `release.env`를 별도 검증 호스트의 Git 저장소 밖에 보관하고 두 파일의 SHA-256을 원본과 대조합니다. 배포 백업은 자동 삭제하지 않으므로 복구 필요성이 끝나면 운영자가 정리합니다.
 
 시험 복원은 운영 DB와 분리된 Docker 검증 호스트에서 실행합니다. GHCR 읽기 인증 후 `BACKUP`과 `PREVIOUS_ENV`에 덤프와 이전 릴리스 설정의 절대 경로를 지정합니다. `USER_CHECK`에는 백업 시점에 존재한 사용자 ID(양의 정수)를 지정합니다. 백업 당시 사용자가 0명이었을 때만 `empty`를 지정합니다.
 
