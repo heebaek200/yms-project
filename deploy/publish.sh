@@ -31,18 +31,28 @@ check_private "$web"
 check_private "$api"
 if [[ ${1:-} == --check-only ]]; then exit 0; fi
 [[ $# == 0 ]] || exit 2
+[[ ${RELEASE_TAG:?} == "${GITHUB_SHA:?}-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" ]] || {
+  echo '::error::Release tag does not match this workflow attempt' >&2
+  exit 1
+}
 printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
 trap 'rm -rf -- "$tmp"; docker logout ghcr.io' EXIT
 
-# 커밋 태그가 가리키는 원격 매니페스트와 push 결과가 일치해야 한다.
+# 같은 커밋을 다시 게시해도 이전 실행의 이미지 조합을 덮어쓰지 않는다.
 publish() {
-  local ref="$1:$GITHUB_SHA" log="$tmp/push" digest remote
+  local ref="$1:$RELEASE_TAG" log="$tmp/push" digest remote
   check_private "$1"
   docker push "$ref" | tee "$log" >&2
   digest=$(sed -nE 's/.*digest: sha256:([0-9a-f]{64}).*/\1/p' "$log")
-  [[ $digest =~ ^[0-9a-f]{64}$ ]]
+  if [[ ! $digest =~ ^[0-9a-f]{64}$ ]]; then
+    echo "::error::Missing or invalid push digest for $ref" >&2
+    exit 1
+  fi
   remote=$(docker buildx imagetools inspect "$ref" | awk '/^Digest:/ {print $2}')
-  [[ $remote == "sha256:$digest" ]]
+  if [[ $remote != "sha256:$digest" ]]; then
+    echo "::error::Remote digest mismatch for $ref" >&2
+    exit 1
+  fi
   check_private "$1"
   printf '%s' "$digest"
 }
@@ -50,14 +60,18 @@ publish() {
 web_sha=$(publish "$web")
 api_sha=$(publish "$api")
 check_private "$web"
-cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-### release.env
-
-\`\`\`dotenv
+# 운영 환경 파일과 분리하고 검증된 두 이미지의 참조만 산출물에 기록한다.
+release="${RUNNER_TEMP:?}/release.env"
+cat > "$release" <<EOF
 # commit $GITHUB_SHA
+# image tag $RELEASE_TAG
 WEB_IMAGE=$web
 WEB_SHA256=$web_sha
 API_IMAGE=$api
 API_SHA256=$api_sha
-\`\`\`
 EOF
+{
+  printf '### release.env\n\n```dotenv\n'
+  cat "$release"
+  printf '```\n'
+} >> "$GITHUB_STEP_SUMMARY"

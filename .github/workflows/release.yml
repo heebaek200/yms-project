@@ -1,6 +1,10 @@
 name: Publish YMS images
 
 on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       mode:
@@ -16,12 +20,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: yms-release
-  cancel-in-progress: false
+  # 같은 PR의 이전 검증만 취소하고 서로 다른 main 커밋은 독립적으로 게시한다.
+  group: yms-release-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   preflight:
-    if: github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -37,37 +42,50 @@ jobs:
         run: bash deploy/publish.sh --check-only
 
   test:
-    needs: preflight
-    if: inputs.mode == 'publish'
+    if: github.event_name != 'workflow_dispatch' || (github.ref == 'refs/heads/main' && inputs.mode == 'publish')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check backup retention and rollout failure handling
-        run: bash deploy/tests.sh
-      - name: Test private package checks
-        run: bash deploy/publish-tests.sh
       - uses: actions/setup-node@v6
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Check backup retention and rollout failure handling
+        run: bash deploy/tests.sh
+      - name: Test private package checks
+        run: bash deploy/publish-tests.sh
+      - name: Test smoke check diagnostics
+        run: bash deploy/smoke-tests.sh
+      - name: Install frontend dependencies
+        working-directory: yms-frontend
+        run: npm ci
+      - name: Lint frontend
+        working-directory: yms-frontend
+        run: npm run lint
       - name: Test frontend
         working-directory: yms-frontend
-        run: |
-          npm ci
-          node --test "tests/*.test.mjs"
+        run: node --test "tests/*.test.mjs"
+      - name: Build frontend
+        working-directory: yms-frontend
+        run: npm run build
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
-      - name: Test backend with MySQL
+      - name: Check backend with MySQL and build bootJar
         working-directory: yms-backend
-        run: ./gradlew --no-daemon test
+        run: ./gradlew --no-daemon check bootJar
 
   publish:
-    needs: test
+    needs: [preflight, test]
+    env:
+      RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+    if: >-
+      github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -86,7 +104,7 @@ jobs:
           for app in frontend backend; do
             docker build --platform linux/amd64 \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              -t "ghcr.io/heebaek200/yms-$app:$GITHUB_SHA" "yms-$app"
+              -t "ghcr.io/heebaek200/yms-$app:$RELEASE_TAG" "yms-$app"
           done
       - name: Check production containers with disposable data
         run: bash deploy/smoke.sh
@@ -94,3 +112,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash deploy/publish.sh
+      - name: Save verified image pair
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ env.RELEASE_TAG }}
+          path: ${{ runner.temp }}/release.env
+          if-no-files-found: error
