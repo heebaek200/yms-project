@@ -40,9 +40,15 @@ publish() {
   check_private "$1"
   docker push "$ref" | tee "$log" >&2
   digest=$(sed -nE 's/.*digest: sha256:([0-9a-f]{64}).*/\1/p' "$log")
-  [[ $digest =~ ^[0-9a-f]{64}$ ]]
+  if [[ ! $digest =~ ^[0-9a-f]{64}$ ]]; then
+    echo "::error::Missing or invalid push digest for $ref" >&2
+    exit 1
+  fi
   remote=$(docker buildx imagetools inspect "$ref" | awk '/^Digest:/ {print $2}')
-  [[ $remote == "sha256:$digest" ]]
+  if [[ $remote != "sha256:$digest" ]]; then
+    echo "::error::Remote digest mismatch for $ref" >&2
+    exit 1
+  fi
   check_private "$1"
   printf '%s' "$digest"
 }
@@ -50,14 +56,17 @@ publish() {
 web_sha=$(publish "$web")
 api_sha=$(publish "$api")
 check_private "$web"
-cat >> "$GITHUB_STEP_SUMMARY" <<EOF
-### release.env
-
-\`\`\`dotenv
+# 운영 환경 파일과 분리하고 검증된 두 이미지의 참조만 산출물에 기록한다.
+release="${RUNNER_TEMP:?}/release.env"
+cat > "$release" <<EOF
 # commit $GITHUB_SHA
 WEB_IMAGE=$web
 WEB_SHA256=$web_sha
 API_IMAGE=$api
 API_SHA256=$api_sha
-\`\`\`
 EOF
+{
+  printf '### release.env\n\n```dotenv\n'
+  cat "$release"
+  printf '```\n'
+} >> "$GITHUB_STEP_SUMMARY"

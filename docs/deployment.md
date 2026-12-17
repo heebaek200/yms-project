@@ -42,9 +42,15 @@ if ($LASTEXITCODE -eq 0) { docker push $target }
 
 저장소의 Actions permissions에서 `heebaek200` 소유 액션과 재사용 워크플로, GitHub 공식 액션만 허용합니다. Workflow permissions 기본값은 코드와 패키지 읽기로 제한하고 PR 생성·승인은 허용하지 않습니다.
 
-1. GitHub Actions에서 [Publish YMS images](../.github/workflows/release.yml)를 선택하고 `main`에서 기본값 `check-only`로 실행합니다. `preflight`가 읽기 권한으로 두 패키지의 Private 상태를 확인하고 `test`와 `publish`는 건너뜁니다.
-2. `preflight` 성공 후 `main`에서 `publish`를 선택해 새로 실행합니다. 사전 확인과 테스트를 통과하면 게시 작업에만 `GITHUB_TOKEN`의 `packages: write` 권한을 부여합니다.
-3. 게시 성공 후 Summary의 `release.env` 블록 전체를 커밋별로 보관합니다. 실패한 실행의 태그는 배포에 사용하지 않습니다.
+[Publish YMS images](../.github/workflows/release.yml)의 실행 조건은 다음과 같습니다. `packages: write`는 `publish` 작업에만 부여합니다.
+
+| 실행 | 작업 |
+|---|---|
+| `main` 대상 PR | `test`만 실행 |
+| `main` push 또는 `main` 수동 `publish` | `preflight`와 `test`가 모두 성공하면 `publish` 실행 |
+| `main` 수동 `check-only`(기본값) | `preflight`에서 두 패키지의 Private 상태만 확인 |
+
+배포할 커밋의 성공한 `publish` 작업에서 Summary의 `release.env` 블록을 복사하거나 같은 실행의 Artifacts에서 `release-<커밋 SHA>-<실행 시도 번호>`를 내려받습니다. 복구를 위해 실행 URL과 파일을 함께 보관합니다. 실패한 실행의 태그와 서로 다른 실행의 다이제스트를 조합한 설정은 사용하지 않습니다.
 
 패키지 조회가 실패하면 [두 패키지](../deploy/release.env.example)의 이름, Private 표시와 Actions 접근 권한을 확인합니다. 최초 등록은 로컬에서만 수행합니다.
 
