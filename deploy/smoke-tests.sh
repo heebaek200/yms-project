@@ -30,8 +30,15 @@ curl() {
       if [[ $scenario != root ]]; then echo 'id="root"' >> "$output"; fi
       echo 200 ;;
     */api/auth/policy)
-      echo 'private-fixture' > "$output"
-      if [[ $scenario != policy ]]; then echo ci-v1 >> "$output"; fi
+      case "$scenario" in
+        policy-prefix) echo '{"success":true,"data":{"policyVersion":"ci-v10"}}' ;;
+        policy-invalid) echo 'private-fixture ci-v1' ;;
+        policy-failed) echo '{"success":false,"data":{"policyVersion":"ci-v1"}}' ;;
+        policy-string) echo '{"success":"true","data":{"policyVersion":"ci-v1"}}' ;;
+        policy-missing) echo '{"success":true,"message":"ci-v1","data":{}}' ;;
+        policy-type) echo '{"success":true,"data":{"policyVersion":["ci-v1"]}}' ;;
+        *) echo '{"success":true,"data":{"policyVersion":"ci-v1","termsPath":"/terms","privacyPath":"/privacy"}}' ;;
+      esac > "$output"
       echo 200 ;;
     */actuator/health) if [[ $scenario == actuator ]]; then echo 200; else echo 404; fi ;;
     */ws)
@@ -62,7 +69,12 @@ expect_failure() {
 scenario=success bash smoke.sh
 expect_failure startup 'Compose startup'
 expect_failure root 'root element missing'
-expect_failure policy 'expected policy ci-v1 missing'
+expect_failure policy-prefix 'expected data.policyVersion=ci-v1'
+expect_failure policy-invalid 'invalid JSON'
+expect_failure policy-failed 'expected success=true'
+expect_failure policy-string 'expected success=true'
+expect_failure policy-missing 'expected data.policyVersion=ci-v1'
+expect_failure policy-type 'expected data.policyVersion=ci-v1'
 expect_failure actuator 'Actuator: expected HTTP 404, got 200'
 expect_failure redirect 'unexpected Location'
 expect_failure timeout 'WebSocket: expected HTTP 101, curl exit 28 (HTTP 000)'

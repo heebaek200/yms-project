@@ -43,7 +43,19 @@ dc up -d --wait --wait-timeout 240 || fail 'Compose startup: services not ready'
 check_http 'React entry' 200 --retry 10 --retry-all-errors --fail https://localhost:19443/projects
 grep -q 'id="root"' "$body" || fail 'React entry: HTTP 200 but root element missing'
 check_http 'Policy API' 200 https://localhost:19443/api/auth/policy
-grep -q 'ci-v1' "$body" || fail 'Policy API: HTTP 200 but expected policy ci-v1 missing'
+# 파싱 오류에 응답 원문이 노출되지 않도록 종료 코드만 전달한다.
+node -e '
+  const body = require("node:fs").readFileSync(0, "utf8");
+  let response;
+  try { response = JSON.parse(body); } catch { process.exit(10); }
+  if (response?.success !== true) process.exit(11);
+  if (response.data?.policyVersion !== process.argv[1]) process.exit(12);
+' "${YMS_POLICY_VERSION:?}" < "$body" || case $? in
+  10) fail 'Policy API: HTTP 200 but invalid JSON' ;;
+  11) fail 'Policy API: HTTP 200 but expected success=true' ;;
+  12) fail "Policy API: HTTP 200 but expected data.policyVersion=$YMS_POLICY_VERSION" ;;
+  *) fail 'Policy API: response validation could not run' ;;
+esac
 check_http 'Actuator' 404 https://localhost:19443/actuator/health
 
 redirect=$(curl -s --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost:19080/projects) ||
