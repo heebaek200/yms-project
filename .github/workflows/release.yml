@@ -57,6 +57,8 @@ jobs:
         run: bash deploy/tests.sh
       - name: Test private package checks
         run: bash deploy/publish-tests.sh
+      - name: Test smoke check diagnostics
+        run: bash deploy/smoke-tests.sh
       - name: Install frontend dependencies
         working-directory: yms-frontend
         run: npm ci
@@ -79,6 +81,8 @@ jobs:
 
   publish:
     needs: [preflight, test]
+    env:
+      RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     if: >-
       github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish'))
@@ -100,7 +104,7 @@ jobs:
           for app in frontend backend; do
             docker build --platform linux/amd64 \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
-              -t "ghcr.io/heebaek200/yms-$app:$GITHUB_SHA" "yms-$app"
+              -t "ghcr.io/heebaek200/yms-$app:$RELEASE_TAG" "yms-$app"
           done
       - name: Check production containers with disposable data
         run: bash deploy/smoke.sh
@@ -111,6 +115,6 @@ jobs:
       - name: Save verified image pair
         uses: actions/upload-artifact@v7
         with:
-          name: release-${{ github.sha }}-${{ github.run_attempt }}
+          name: release-${{ env.RELEASE_TAG }}
           path: ${{ runner.temp }}/release.env
           if-no-files-found: error

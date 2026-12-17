@@ -50,7 +50,9 @@ if ($LASTEXITCODE -eq 0) { docker push $target }
 | `main` push 또는 `main` 수동 `publish` | `preflight`와 `test`가 모두 성공하면 `publish` 실행 |
 | `main` 수동 `check-only`(기본값) | `preflight`에서 두 패키지의 Private 상태만 확인 |
 
-배포할 커밋의 성공한 `publish` 작업에서 Summary의 `release.env` 블록을 복사하거나 같은 실행의 Artifacts에서 `release-<커밋 SHA>-<실행 시도 번호>`를 내려받습니다. 복구를 위해 실행 URL과 파일을 함께 보관합니다. 실패한 실행의 태그와 서로 다른 실행의 다이제스트를 조합한 설정은 사용하지 않습니다.
+두 이미지의 공통 태그는 `<커밋 SHA>-<실행 ID>-<시도 번호>`입니다. 같은 커밋을 다시 게시해도 이전 태그는 유지됩니다.
+
+성공한 `publish` 작업의 Summary에서 `release.env` 블록을 복사하거나 같은 실행의 Artifacts에서 `release-<공통 태그>`를 내려받습니다. 파일의 `# image tag`와 실행 정보를 대조하고 복구를 위해 실행 URL과 파일을 함께 보관합니다. 실패한 실행의 태그와 서로 다른 실행의 다이제스트를 조합한 설정은 사용하지 않습니다.
 
 패키지 조회가 실패하면 [두 패키지](../deploy/release.env.example)의 이름, Private 표시와 Actions 접근 권한을 확인합니다. 최초 등록은 로컬에서만 수행합니다.
 

@@ -7,41 +7,61 @@ settings=$(bash test-env.sh)
 while IFS= read -r setting; do export "$setting"; done <<< "$settings"
 # Compose 보간 후 로컬 태그로 덮어쓴다. CI에서 운영 볼륨과 포트를 사용하지 않는다.
 export WEB_IMAGE=unused API_IMAGE=unused WEB_SHA256=unused API_SHA256=unused
-export GITHUB_SHA
+: "${RELEASE_TAG:?}"
 dc() {
-  docker compose -p "yms-ci-${GITHUB_RUN_ID:?}" -f compose.yaml -f - "$@" <<'YAML'
+  docker compose -p "yms-ci-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}" -f compose.yaml -f - "$@" <<'YAML'
 services:
   api:
-    image: ghcr.io/heebaek200/yms-backend:${GITHUB_SHA:?}
+    image: ghcr.io/heebaek200/yms-backend:${RELEASE_TAG:?}
   web:
-    image: ghcr.io/heebaek200/yms-frontend:${GITHUB_SHA:?}
+    image: ghcr.io/heebaek200/yms-frontend:${RELEASE_TAG:?}
     ports: !override ["127.0.0.1:19080:80", "127.0.0.1:19443:443"]
 YAML
 }
-trap 'dc down -v' EXIT
-trap 'echo "Smoke check failed at line $LINENO" >&2' ERR
-dc up -d --wait --wait-timeout 240
-# localhost 인증서는 일회성 Caddy 내부 CA에서 발급된다.
-curl -kfsS --retry 10 --retry-all-errors https://localhost:19443/projects | grep -q 'id="root"'
-curl -kfsS https://localhost:19443/api/auth/policy | grep -q 'ci-v1'
-[[ $(curl -ksS -o /dev/null -w '%{http_code}' https://localhost:19443/actuator/health) == 404 ]]
+# 응답 본문, 리디렉션 URL, 요청 헤더는 진단 로그에 포함하지 않는다.
+fail() {
+  echo "::error::Smoke check failed: $1" >&2
+  exit 1
+}
 
-redirect=$(curl -fsS -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost:19080/projects)
-[[ $redirect == '308 https://localhost/projects' ]]
+body=$(mktemp)
+trap 'rm -f -- "$body"; dc down -v' EXIT
+
+# 업그레이드 뒤 열린 연결에서 발생하는 curl 시간 초과만 허용한다.
+check_http() {
+  local label=$1 expected=$2 status code=0
+  shift 2
+  status=$(curl -ks --max-time 10 -o "$body" -w '%{http_code}' "$@") || code=$?
+  if [[ $code != 0 && ! ($code == 28 && $expected == 101 && $status == 101) ]]; then
+    fail "$label: expected HTTP $expected, curl exit $code (HTTP $status)"
+  fi
+  [[ $status == "$expected" ]] || fail "$label: expected HTTP $expected, got $status"
+}
+
+dc up -d --wait --wait-timeout 240 || fail 'Compose startup: services not ready'
+# localhost 인증서는 일회성 Caddy 내부 CA에서 발급된다.
+check_http 'React entry' 200 --retry 10 --retry-all-errors --fail https://localhost:19443/projects
+grep -q 'id="root"' "$body" || fail 'React entry: HTTP 200 but root element missing'
+check_http 'Policy API' 200 https://localhost:19443/api/auth/policy
+grep -q 'ci-v1' "$body" || fail 'Policy API: HTTP 200 but expected policy ci-v1 missing'
+check_http 'Actuator' 404 https://localhost:19443/actuator/health
+
+redirect=$(curl -s --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' http://localhost:19080/projects) ||
+  fail "HTTPS redirect: expected HTTP 308, curl exit $?"
+[[ ${redirect%% *} == 308 ]] || fail "HTTPS redirect: expected HTTP 308, got ${redirect%% *}"
+[[ $redirect == '308 https://localhost/projects' ]] || fail 'HTTPS redirect: unexpected Location for /projects'
 
 # 업그레이드 후 열린 연결의 대기 시간만 제한한다. 101 응답 이전의 시간 초과는 실패다.
-status=$(curl -ks --http1.1 --max-time 3 -o /dev/null -w '%{http_code}' \
+check_http 'WebSocket' 101 --http1.1 --max-time 3 \
   -H 'Connection: Upgrade' -H 'Upgrade: websocket' -H 'Sec-WebSocket-Version: 13' \
   -H "Sec-WebSocket-Key: $(openssl rand -base64 16)" -H 'Origin: https://localhost' \
-  https://localhost:19443/ws || [[ $? == 28 ]])
-[[ $status == 101 ]]
+  https://localhost:19443/ws
 
 # 실제 인증 정보 대신 요청마다 고유한 표식을 보내고 로그 본문은 CI에 출력하지 않는다.
 marker="yms-smoke-$(openssl rand -hex 12)"
-curl -kfsS -o /dev/null -H "Authorization: Bearer $marker-header" -H "Cookie: token=$marker-cookie" \
+check_http 'Google callback' 303 -H "Authorization: Bearer $marker-header" -H "Cookie: token=$marker-cookie" \
   "https://localhost:19443/api/auth/google/callback?code=$marker-query"
-logs=$(dc logs --no-color api web 2>&1)
+logs=$(dc logs --no-color api web 2>&1) || fail 'Cannot read API and web logs'
 if [[ $logs == *"$marker"* ]]; then
-  echo '인증 요청 값이 로그에 기록됐습니다.' >&2
-  exit 1
+  fail '인증 요청 값이 로그에 기록됐습니다.'
 fi
