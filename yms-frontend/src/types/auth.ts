@@ -14,12 +14,10 @@ export type AuthUser = {
     roles: UserRole[];
     profileSetupRequired: boolean;
 };
-export type AuthSession = {
-    userId: number;
-    email: string;
-    name: string;
-    roles: UserRole[];
-    profileSetupRequired: boolean;
+export type AuthSession = AuthUser & {
+    sessionContext: string;
     accessToken: string;
     tokenType: string;
+    accessTokenExpiresAt: string;
+    policyConsentRequired: boolean;
 };

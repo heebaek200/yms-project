@@ -1,14 +1,18 @@
 import {
     createBrowserRouter,
     createRoutesFromElements,
-    Navigate,
+    Navigate, Outlet, useLocation,
     Route
 } from 'react-router';
 import { RouterProvider } from 'react-router/dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import type { ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 
+import { createConfirmationLinks, invitationId } from '../auth/signup';
+import { SignupEntry } from '../components/auth/SignupForm';
+import { ConsentPage } from '../pages/PolicyPage';
+import MailInvitationPage from '../pages/MailInvitationPage';
 import LoginPage from '../pages/LoginPage';
 import ProfileSetupPage from '../pages/ProfileSetupPage';
 import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
@@ -164,10 +168,44 @@ function WorkspaceRequiredRoute({
 }
 
 
+// 확인 토큰은 라우터 및 방문 기록에 남기지 않는다.
+const links = createConfirmationLinks(window);
+if (import.meta.hot) import.meta.hot.dispose(links.dispose);
+
+/** 정책 동의를 모든 업무 경로보다 먼저 검사하며 초대 ID만 다음 화면에 전달한다. */
+function SessionGate() {
+    const link = useSyncExternalStore(links.subscribe, links.snapshot);
+    const { user, signOut } = useAuth();
+    const { pathname, search } = useLocation();
+    const id = invitationId(search);
+    const query = id ? '?invitationId=' + id : '';
+    if (pathname === '/signup/confirm') {
+        return <SignupEntry key={link.key} email={user?.email} token={link.token} signal={link.signal} signOut={signOut} />;
+    }
+    if (!user) return id ? <LoginPage /> : <Outlet />;
+    if (user.policyConsentRequired) {
+        return pathname === '/policy-consent' ? <ConsentPage /> : <Navigate to={'/policy-consent' + query} replace />;
+    }
+    if (pathname === '/policy-consent') return <Navigate to={id ? '/workspaces' + query : '/'} replace />;
+    // 다른 탭에서 최초 프로필을 저장한 경우 초대 탭의 설정 화면도 완료한다.
+    if (pathname === '/profile-setup' && id && confirmationTarget === id && !user.profileSetupRequired) {
+        return <Navigate to={'/workspaces' + query} replace />;
+    }
+    if (pathname === '/workspaces' && id && confirmationTarget === id) {
+        return user.profileSetupRequired ? <Navigate to={'/profile-setup' + query} replace /> : <MailInvitationPage key={id} id={id} />;
+    }
+    return <Outlet />;
+}
+
+// 메일에서 직접 열린 링크와 앱 내부의 기존 알림 이동을 구분한다.
+const confirmationTarget = invitationId(location.search);
+
 // 미저장 폼의 브라우저 뒤로·앞으로 이동까지 차단할 수 있도록 Data Router를 사용합니다.
 const router = createBrowserRouter(
     createRoutesFromElements(
-        <>
+        <Route element={<SessionGate />}>
+            <Route path="/signup/confirm" element={null} />
+            <Route path="/policy-consent" element={<Navigate to="/" replace />} />
             {/* SCR-01 인증 및 회원관리 화면 */}
             <Route
                 path="/"
@@ -297,7 +335,7 @@ const router = createBrowserRouter(
                     }
                 />
             </Route>
-        </>
+        </Route>
     )
 );
 

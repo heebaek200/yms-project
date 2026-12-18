@@ -1,0 +1,409 @@
+import assert from 'node:assert/strict';
+import { after, beforeEach, test } from 'node:test';
+import { createServer } from 'vite';
+
+const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
+after(() => vite.close());
+const auth = await vite.ssrLoadModule('/src/auth/session.ts');
+const store = await vite.ssrLoadModule('/src/auth/authStorage.ts');
+const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
+const user = { userId: 1, sessionContext: 'first', accessToken: 'old', tokenType: 'Bearer' };
+const reply = data => Response.json({ success: true, data });
+const expired = () => Response.json({ success: false, errorCode: 'UNAUTHORIZED_SESSION' }, { status: 401 });
+const denied = config => Promise.reject({
+    isAxiosError: true, config, response: { status: 401, data: {
+        success: false, errorCode: 'UNAUTHORIZED_SESSION', message: 'expired', errors: null
+    } }
+});
+
+beforeEach(async t => {
+    for (const name of ['localStorage', 'sessionStorage']) {
+        const items = new Map();
+        Object.defineProperty(globalThis, name, { configurable: true, value: {
+            items, getItem: key => items.get(key) ?? null, setItem: (k, v) => items.set(k, v), removeItem: k => items.delete(k)
+        } });
+    }
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: {
+        request: (key, ...args) => {
+            assert.equal(key, 'yms-auth');
+            return args.at(-1)({});
+        }
+    } });
+    t.mock.method(globalThis, 'fetch', async () => expired());
+    await auth.restore();
+    assert.equal(store.current().phase, 'ready');
+});
+
+test('email signup only submits email and exposes Retry-After', async () => {
+    fetch.mock.mockImplementation(async (_, options) => {
+        assert.deepEqual(JSON.parse(options.body), { email: 'member@example.test' });
+        return Response.json({ success: false, errorCode: 'AUTH_RATE_LIMITED' }, { status: 429, headers: { 'Retry-After': '48' } });
+    });
+    await assert.rejects(auth.authPost('signup', { email: 'member@example.test' }), { retryAfter: 48 });
+    assert.equal(store.current().session, null);
+});
+
+test('login prepares issuance, keeps access token in memory and logs out only the original session', async () => {
+    const start = localStorage.getItem(auth.REVISION);
+    assert.match(start, /^[a-zA-Z0-9_-]{22}$/);
+    fetch.mock.mockImplementation(async (url, options) => {
+        if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt' });
+        if (url.endsWith('/logout')) {
+            assert.equal(options.headers['X-YMS-Session-Context'], user.sessionContext);
+            return new Response(null, { status: 204 });
+        }
+        assert.equal(options.headers['X-YMS-Session-Issuance'], 'attempt');
+        assert.equal(localStorage.getItem('yms-auth-pending'), 'attempt');
+        return reply(user);
+    });
+    await auth.changeSession('login', {});
+    assert.deepEqual(store.current().session, user);
+    assert.notEqual(localStorage.getItem(auth.REVISION), start);
+    assert.deepEqual([...localStorage.items.keys()], [auth.REVISION]);
+    assert.equal(sessionStorage.items.size, 0);
+    await auth.changeSession('logout');
+    assert.equal(store.current().session, null);
+});
+
+test('busy tab and obsolete revision never submit credentials', async () => {
+    const normal = navigator.locks.request;
+    navigator.locks.request = (_, opts, callback) => callback(null);
+    await assert.rejects(auth.changeSession('login', {}), { code: 'BUSY' });
+    navigator.locks.request = normal;
+    localStorage.setItem(auth.REVISION, 'another');
+    await assert.rejects(auth.changeSession('login', {}), { code: 'CHANGED' });
+    await auth.restore();
+    assert.ok(fetch.mock.calls.every(call => call.arguments[0] === '/api/auth/session'));
+});
+
+test('interrupted issuance is resolved before cookie restoration and retained on failure', async () => {
+    localStorage.setItem('yms-auth-pending', 'pending');
+    fetch.mock.mockImplementation(async () => { throw Error('offline'); });
+    await auth.restore();
+    assert.equal(store.current().phase, 'error');
+    assert.equal(localStorage.getItem('yms-auth-pending'), 'pending');
+    fetch.mock.mockImplementation(async (url, options) => {
+        if (url.endsWith('/resolve')) {
+            assert.equal(options.headers['X-YMS-Session-Issuance'], 'pending');
+            return new Response(null, { status: 204 });
+        }
+        return reply(user);
+    });
+    await auth.restore();
+    assert.equal(localStorage.getItem('yms-auth-pending'), null);
+    assert.deepEqual(store.current().session, user);
+});
+
+test('401 refresh retries once with matching owner and fresh token', async () => {
+    store.publish(user);
+    fetch.mock.mockImplementation(async (_, options) => {
+        assert.equal(options.headers['X-YMS-Session-Context'], user.sessionContext);
+        return reply({ ...user, accessToken: 'fresh' });
+    });
+    const seen = [];
+    await apiClient.get('/users/me/profile', { adapter: async config => {
+        seen.push(config.headers.Authorization);
+        return seen.length === 1 ? denied(config) : { config, data: {} };
+    } });
+    assert.deepEqual(seen, ['Bearer old', 'Bearer fresh']);
+});
+
+test('replacement session cannot receive an old retry or delayed response', async () => {
+    store.publish(user);
+    const other = { ...user, sessionContext: 'second' };
+    fetch.mock.mockImplementation(async () => reply(other));
+    let attempts = 0;
+    await assert.rejects(apiClient.get('/users/me/profile', { adapter: config => {
+        attempts++;
+        return denied(config);
+    } }));
+    assert.equal(attempts, 1);
+    await auth.restore();
+    await assert.rejects(apiClient.get('/users/me/profile', { adapter: async config => {
+        store.publish(user);
+        return { config, data: {} };
+    } }), /세션이 변경/);
+});
+
+test('an expired cookie discovered by a newly opened tab notifies other tabs exactly once', async () => {
+    fetch.mock.mockImplementation(async () => reply(user));
+    await auth.restore();
+    const active = localStorage.getItem(auth.REVISION);
+    const other = await vite.ssrLoadModule('/src/auth/session.ts?fresh-tab');
+    fetch.mock.mockImplementation(async () => expired());
+    await other.restore();
+    const anonymous = localStorage.getItem(auth.REVISION);
+    assert.notEqual(anonymous, active);
+    await auth.restore();
+    await other.restore();
+    assert.equal(localStorage.getItem(auth.REVISION), anonymous);
+    assert.equal(store.current().session, null);
+});
+
+test('a confirmation link cannot silently replace an authenticated account', async () => {
+    store.publish(user);
+    const count = fetch.mock.calls.length;
+    await assert.rejects(auth.changeSession('signup/confirm', {}), { code: 'SIGNED_IN' });
+    assert.equal(fetch.mock.calls.length, count);
+    assert.equal(store.current().session, user);
+});
+
+test('same-tab signup carries only a validated invitation ID through email confirmation', async () => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    fetch.mock.mockImplementation(async url => {
+        if (url.endsWith('/signup')) return reply(null);
+        if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt' });
+        return reply(user);
+    });
+    await signup.requestSignup('member@example.test', '?invitationId=42&redirect=other');
+    assert.doesNotMatch(JSON.stringify([...sessionStorage.items]), /member|redirect/);
+    const confirmation = await vite.ssrLoadModule('/src/auth/signup.ts?mail');
+    const path = await confirmation.confirmSignup({ name: '회원', password: 'example', token: 'a'.repeat(43) });
+    assert.equal(path, '/workspaces?invitationId=42');
+    assert.equal(sessionStorage.items.size, 0);
+});
+
+test('stale, malformed and expired signup destinations cannot carry over', async () => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    fetch.mock.mockImplementation(async () => reply(null));
+    await signup.requestSignup('member@example.test', '?invitationId=42/other');
+    assert.equal(signup.signupDestination(), '/');
+    await signup.requestSignup('member@example.test', '?invitationId=42');
+    assert.equal(signup.signupDestination(Date.now() + 7 * 86400000), '/');
+    await signup.requestSignup('member@example.test', '?invitationId=42');
+    localStorage.setItem(auth.REVISION, 'c'.repeat(22));
+    assert.equal(signup.signupDestination(), '/');
+    assert.equal(sessionStorage.items.size, 0);
+});
+
+test('confirmation offers both choices without exposing a token or activating signup', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { SignupEntry } = await vite.ssrLoadModule('/src/components/auth/SignupForm.tsx');
+    const token = 'a'.repeat(43);
+    const render = email => renderToStaticMarkup(createElement(SignupEntry, {
+        email, token, signal: new AbortController().signal, signOut: () => assert.fail('automatic logout')
+    }));
+    const signedIn = render('member@example.test');
+    assert.match(signedIn, /현재 계정 유지/);
+    assert.match(signedIn, /로그아웃 후 가입 계속/);
+    assert.doesNotMatch(signedIn, /계정 활성화/);
+    assert.ok(!signedIn.includes(token));
+    const signedOut = render(undefined);
+    assert.match(signedOut, /계정 활성화/);
+    assert.ok(!signedOut.includes(token));
+});
+
+test('a delayed expiry cannot clear a newer browser revision', async () => {
+    store.publish(user);
+    const next = 'n'.repeat(22);
+    fetch.mock.mockImplementation(async () => {
+        localStorage.setItem(auth.REVISION, next);
+        return expired();
+    });
+    assert.equal(await auth.refresh(user), false);
+    assert.equal(localStorage.getItem(auth.REVISION), next);
+    assert.equal(auth.sameSession(user), false);
+});
+
+test('a second confirmation fragment replaces the form, aborts the first link and leaves no token in history', async () => {
+    const { createConfirmationLinks } = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const browser = new EventTarget();
+    browser.location = { pathname: '/signup/confirm', hash: '#token=' + 'a'.repeat(43) };
+    browser.history = { replaceState: (_, __, path) => {
+        assert.equal(path, '/signup/confirm');
+        browser.location.hash = '';
+    } };
+    const links = createConfirmationLinks(browser);
+    const first = links.snapshot();
+    assert.equal(first.token, 'a'.repeat(43));
+    browser.location.hash = '#token=' + 'b'.repeat(43);
+    browser.dispatchEvent(new Event('hashchange'));
+    const second = links.snapshot();
+    assert.notEqual(first.key, second.key);
+    assert.ok(first.signal.aborted);
+    assert.equal(second.token, 'b'.repeat(43));
+    assert.equal(browser.location.hash, '');
+    browser.location.hash = '#token=invalid';
+    browser.dispatchEvent(new Event('hashchange'));
+    assert.equal(links.snapshot().token, '');
+    assert.ok(second.signal.aborted);
+    links.dispose();
+});
+
+test('switching confirmation links during issuance prevents submission of the superseded token', async () => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const abort = new AbortController();
+    fetch.mock.mockImplementation(async url => {
+        if (url.endsWith('/session-issuance')) {
+            abort.abort();
+            return reply({ issuanceToken: 'attempt' });
+        }
+        if (url.endsWith('/resolve')) return new Response(null, { status: 204 });
+        return expired();
+    });
+    await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, abort.signal), { name: 'AbortError' });
+    await auth.restore();
+    assert.ok(!fetch.mock.calls.some(c => c.arguments[0].endsWith('/signup/confirm')));
+});
+
+test('resending on the confirmation page preserves an active invitation but a new signup clears it', async () => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    fetch.mock.mockImplementation(async () => reply(null));
+    await signup.requestSignup('a@example.test', '?invitationId=42');
+    await signup.requestSignup('a@example.test', '', true);
+    assert.equal(signup.signupDestination(), '/workspaces?invitationId=42');
+    await signup.requestSignup('other@example.test', '');
+    assert.equal(signup.signupDestination(), '/');
+});
+
+test('an expired confirmation at 31 minutes allows resend without extending the invitation deadline', async t => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const start = Date.now();
+    const clock = t.mock.method(Date, 'now', () => start);
+    let attempts = 0;
+    fetch.mock.mockImplementation(async (url, options) => {
+        if (url.endsWith('/signup')) return reply(null);
+        if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt-' + ++attempts });
+        if (JSON.parse(options.body).token === 'a'.repeat(43)) {
+            return Response.json({ success: false, errorCode: 'INVALID_SIGNUP_TOKEN' }, { status: 400 });
+        }
+        return reply(user);
+    });
+    await signup.requestSignup('a@example.test', '?invitationId=42');
+    clock.mock.mockImplementation(() => start + 31 * 60000);
+    await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }), { code: 'INVALID_SIGNUP_TOKEN' });
+    await signup.requestSignup('a@example.test', '', true);
+    assert.equal(JSON.parse(sessionStorage.getItem('yms-signup-invitation')).expires, start + 7 * 86400000);
+    const path = await signup.confirmSignup({ token: 'b'.repeat(43) });
+    assert.equal(path, '/workspaces?invitationId=42');
+    assert.equal(sessionStorage.items.size, 0);
+});
+
+for (const restored of [null, user]) {
+    test('replacing an in-flight signup link ' + (restored ? 'discards the invitation on login' : 'keeps the anonymous invitation'), async () => {
+        const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+        const controller = new AbortController();
+        const initial = localStorage.getItem(auth.REVISION);
+        let attempts = 0;
+        fetch.mock.mockImplementation(async (url, options) => {
+            if (url.endsWith('/signup')) return reply(null);
+            if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt-' + ++attempts });
+            if (url.endsWith('/resolve')) {
+                assert.equal(options.headers['X-YMS-Session-Issuance'], 'attempt-1');
+                return new Response(null, { status: 204 });
+            }
+            if (url.endsWith('/session')) return restored ? reply(restored) : expired();
+            if (attempts === 1) {
+                controller.abort();
+                options.signal.throwIfAborted();
+            }
+            assert.equal(JSON.parse(options.body).token, 'b'.repeat(43));
+            return reply(user);
+        });
+        await signup.requestSignup('a@example.test', '?invitationId=42');
+        await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, controller.signal), { name: 'AbortError' });
+        await auth.restore();
+        assert.notEqual(localStorage.getItem(auth.REVISION), initial);
+        assert.equal(localStorage.getItem('yms-auth-pending'), null);
+        assert.deepEqual(store.current().session, restored);
+        if (restored) {
+            assert.equal(signup.signupDestination(), '/');
+            await assert.rejects(signup.confirmSignup({ token: 'b'.repeat(43) }), { code: 'SIGNED_IN' });
+        } else {
+            assert.equal(await signup.confirmSignup({ token: 'b'.repeat(43) }), '/workspaces?invitationId=42');
+        }
+        assert.equal(sessionStorage.items.size, 0);
+    });
+}
+
+for (const [scenario, expiresAt, id] of [
+    ['no expiration', null, 42],
+    ['client clock two minutes ahead', '2026-12-18T00:01:00Z', 42],
+    ['another invitation only', '2026-12-19T00:00:00Z', 43]
+]) {
+    test('mail invitation uses the server pending list and exact ID: ' + scenario, async t => {
+        const { getMailInvitation } = await vite.ssrLoadModule('/src/api/workspaces/mailInvitation.ts');
+        store.publish(user);
+        t.mock.method(Date, 'now', () => Date.parse('2026-12-18T00:02:00Z'));
+        const invitation = { invitationId: id, status: 'PENDING', expiresAt };
+        const previous = apiClient.defaults.adapter;
+        t.after(() => { apiClient.defaults.adapter = previous; });
+        apiClient.defaults.adapter = async config => {
+            assert.equal(config.method, 'get');
+            assert.equal(config.url, '/workspace-invitations');
+            assert.deepEqual(config.params, { status: 'PENDING' });
+            return { config, data: { success: true, data: [invitation] } };
+        };
+        assert.deepEqual(await getMailInvitation('42'), id === 42 ? invitation : undefined);
+    });
+}
+
+test('onboarding changes refresh waiting tabs from the server only for the matching revision', async () => {
+    const pending = { ...user, policyConsentRequired: true, profileSetupRequired: true };
+    fetch.mock.mockImplementation(async () => reply(pending));
+    await auth.restore();
+    const revision = localStorage.getItem(auth.REVISION);
+    const count = fetch.mock.calls.length;
+    await auth.syncOnboarding('old:policy');
+    assert.equal(fetch.mock.calls.length, count);
+    auth.announceOnboarding(pending, 'policy');
+    const signal = localStorage.getItem(auth.ONBOARDING);
+    assert.equal(signal, revision + ':policy');
+    fetch.mock.mockImplementation(async () => reply({ ...pending, policyConsentRequired: false }));
+    await auth.syncOnboarding(signal);
+    assert.equal(store.current().session.policyConsentRequired, false);
+    auth.announceOnboarding(pending, 'profile');
+    fetch.mock.mockImplementation(async () => reply({ ...user, profileSetupRequired: false, policyConsentRequired: false }));
+    await auth.syncOnboarding(localStorage.getItem(auth.ONBOARDING));
+    assert.equal(store.current().session.profileSetupRequired, false);
+    await auth.syncOnboarding(signal);
+    assert.equal(fetch.mock.calls.length, count + 2);
+    assert.equal(localStorage.getItem(auth.REVISION), revision);
+});
+
+test('a delayed success from a superseded link is resolved against the cookie before publication', async () => {
+    const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const controller = new AbortController();
+    const seen = [];
+    const sessions = [];
+    const unsubscribe = store.subscribe(() => {
+        if (store.current().session) sessions.push(store.current().session);
+    });
+    try {
+        fetch.mock.mockImplementation(async (url, options) => {
+            seen.push(url.split('/').at(-1));
+            if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'old-attempt' });
+            if (url.endsWith('/signup/confirm')) {
+                controller.abort();
+                assert.ok(options.signal.aborted);
+                return reply(user);
+            }
+            if (url.endsWith('/resolve')) {
+                assert.equal(options.headers['X-YMS-Session-Issuance'], 'old-attempt');
+                return new Response(null, { status: 204 });
+            }
+            return expired();
+        });
+        await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, controller.signal), { name: 'AbortError' });
+        await auth.restore();
+        assert.deepEqual(seen.slice(0, 4), ['session-issuance', 'confirm', 'resolve', 'session']);
+        assert.deepEqual(sessions, []);
+        assert.equal(store.current().phase, 'ready');
+        assert.equal(localStorage.getItem('yms-auth-pending'), null);
+    } finally {
+        unsubscribe();
+    }
+});
+
+test('a profile completion signal arriving during consent restoration is not lost', async () => {
+    const waiting = { ...user, policyConsentRequired: true, profileSetupRequired: true };
+    fetch.mock.mockImplementation(async () => reply(waiting));
+    await auth.restore();
+    const revision = localStorage.getItem(auth.REVISION);
+    fetch.mock.mockImplementationOnce(async () => reply({ ...waiting, policyConsentRequired: false }));
+    fetch.mock.mockImplementation(async () => reply({ ...user, policyConsentRequired: false, profileSetupRequired: false }));
+    await Promise.all([auth.syncOnboarding(revision + ':policy'), auth.syncOnboarding(revision + ':profile')]);
+    assert.equal(store.current().session.profileSetupRequired, false);
+    assert.equal(store.current().session.policyConsentRequired, false);
+});

@@ -53,6 +53,9 @@ function LoginPage() {
                     : <SignupForm />
                 }
 
+                <p className="policy-links"><a href="/terms" target="_blank" rel="noopener">이용약관</a>
+                    <a href="/privacy" target="_blank" rel="noopener">개인정보 처리방침</a></p>
+
                 <div className="auth-divider">
                     <span>또는</span>
                 </div>

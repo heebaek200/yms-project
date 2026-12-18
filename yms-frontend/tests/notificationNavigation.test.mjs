@@ -28,8 +28,8 @@ const notifications = await vite.ssrLoadModule('/src/api/notifications/notificat
 const { getPendingWorkspaceInvitations, isWorkspaceInvitationExpired } = await vite.ssrLoadModule('/src/api/workspaces/invitations.ts');
 const { addMockWorkspaceInvitation } = await vite.ssrLoadModule('/src/api/workspaces/workspaceInvitationStore.ts');
 const { readSettlement, saveSettlement } = await vite.ssrLoadModule('/src/api/settlements/settlementStore.ts');
-const { login } = await vite.ssrLoadModule('/src/api/auth/login.ts');
-const { saveStoredAuth } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
+const { login } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
+const { saveStoredAuth } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
 
 function data(response) {
     assert.equal(response.success, true, response.message);

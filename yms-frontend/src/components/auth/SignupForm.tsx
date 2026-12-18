@@ -1,288 +1,111 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
-import { isValidEmail, isValidPassword, isValidName } from '../../utils/validation';
-import { signup } from '../../api/auth/signup';
-import { useAuth } from '../../contexts/AuthContext';
+import { AuthFailure } from '../../auth/session';
+import { requestSignup, confirmSignup } from '../../auth/signup';
+import { useCooldown } from '../../auth/useCooldown';
 
-/** 회원가입 필수 항목과 각 필드의 검증 결과를 표시합니다. */
-function SignupForm() {
-    const { signIn } = useAuth();
-    const navigate = useNavigate();
+/** 가입 여부를 구분하지 않고 주소만 접수한다. */
+export default function SignupForm({ resend = false }: { resend?: boolean }) {
+    const [busy, setBusy] = useState(false);
+    const [error, setError] = useState('');
+    const [sent, setSent] = useState(false);
+    const { seconds, wait } = useCooldown('signup');
 
-    const [isSigningUp, setIsSigningUp] = useState(false);
-    const [signupError, setSignupError] = useState("");
-
-    const [signupEmail, setSignupEmail] = useState("");
-    const [signupPassword, setSignupPassword] = useState("");
-    const [signupPasswordConfirm, setSignupPasswordConfirm] = useState("");
-    const [signupName, setSignupName] = useState("");
-
-    const [signupEmailError, setSignupEmailError] = useState("");
-    const [signupPasswordError, setSignupPasswordError] = useState("");
-    const [signupPasswordConfirmError, setSignupPasswordConfirmError] = useState("");
-    const [signupNameError, setSignupNameError] = useState("");
-
-    const [signupEmailFlash, setSignupEmailFlash] = useState(0);
-    const [signupPasswordFlash, setSignupPasswordFlash] = useState(0);
-    const [signupPasswordConfirmFlash, setSignupPasswordConfirmFlash] = useState(0);
-    const [signupNameFlash, setSignupNameFlash] = useState(0);
-
-    /** 입력값 검증 후 회원가입을 요청하고 성공한 세션을 저장합니다. */
-    const handleSignupSubmit = async (e: React.SubmitEvent<HTMLFormElement>) => {
-        e.preventDefault();
-
-        if (isSigningUp) {
-            return;
-        }
-
-        let hasError = false;
-
-        setSignupEmailError("");
-        setSignupPasswordError("");
-        setSignupPasswordConfirmError("");
-        setSignupNameError("");
-        setSignupError("");
-
-        if (!signupEmail.trim()) {
-            setSignupEmailError("이메일을 입력해 주세요.");
-            setSignupEmailFlash((prev) => prev + 1);
-            hasError = true;
-        } else if (!isValidEmail(signupEmail) || e.currentTarget.querySelector<HTMLInputElement>('input[type="email"]')?.validity.typeMismatch) {
-            setSignupEmailError("올바른 이메일 형식으로 입력해 주세요.");
-            setSignupEmailFlash((prev) => prev + 1);
-            hasError = true;
-        }
-
-        if (!signupPassword.trim()) {
-            setSignupPasswordError("비밀번호를 입력해 주세요.");
-            setSignupPasswordFlash((prev) => prev + 1);
-            hasError = true;
-        } else if (!isValidPassword(signupPassword)) {
-            setSignupPasswordError("비밀번호는 6자 이상 100자 이하로 입력해 주세요.");
-            setSignupPasswordFlash((prev) => prev + 1);
-            hasError = true;
-        }
-
-        if (!signupPasswordConfirm.trim() || signupPassword !== signupPasswordConfirm) {
-            setSignupPasswordConfirmError(signupPasswordConfirm.trim()
-                ? "비밀번호가 일치하지 않습니다."
-                : "비밀번호를 다시 입력해 주세요.");
-            setSignupPasswordConfirmFlash((prev) => prev + 1);
-            hasError = true;
-        }
-
-        if (!signupName.trim()) {
-            setSignupNameError("이름을 입력해 주세요.");
-            setSignupNameFlash((prev) => prev + 1);
-            hasError = true;
-        } else if (!isValidName(signupName)) {
-            setSignupNameError('이름은 2자 이상 50자 이하로 입력해 주세요.');
-            setSignupNameFlash(prev => prev + 1);
-            hasError = true;
-        }
-
-        if (hasError) {
-            return;
-        }
-
-        // 회원가입 API 호출
+    async function submit(event: React.SubmitEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (busy || seconds) return;
+        const email = String(new FormData(event.currentTarget).get('email')).trim();
+        setBusy(true);
+        setError('');
         try {
-            setIsSigningUp(true);
-
-            const response = await signup({
-                email: signupEmail,
-                password: signupPassword,
-                name: signupName
-            });
-
-            if (!response.success) {
-                if (
-                    (response.errorCode === 'INVALID_INPUT_VALUE' || response.errorCode === 'DUPLICATE_EMAIL')
-                    && response.errors
-                ) {
-                    let handled = false;
-
-                    response.errors.forEach(error => {
-                        if (error.field === 'email') {
-                            setSignupEmailError(error.reason);
-                            setSignupEmailFlash(prev => prev + 1);
-                            handled = true;
-                        }
-
-                        if (error.field === 'password') {
-                            setSignupPasswordError(error.reason);
-                            setSignupPasswordFlash(prev => prev + 1);
-                            handled = true;
-                        }
-
-                        if (error.field === 'name') {
-                            setSignupNameError(error.reason);
-                            setSignupNameFlash(prev => prev + 1);
-                            handled = true;
-                        }
-                    });
-
-                    if (!handled) {
-                        setSignupError(response.message);
-                    }
-
-                    return;
-                }
-
-                setSignupError(response.message);
-                return;
-            }
-
-            // 로그인 성공 시 인증 정보 저장
-            signIn(response.data);
-
-            // 로그인 후 메인 페이지 재이동
-            navigate('/');
-        } catch (error) {
-            console.error(error);
-
-            setSignupError(
-                '서버와 통신할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-            );
+            await requestSignup(email, location.search, resend);
+            setSent(true);
+            wait(60);
+        } catch (failure) {
+            if (failure instanceof AuthFailure) wait(failure.retryAfter);
+            setError('가입 메일을 요청하지 못했습니다. 잠시 후 다시 요청해 주세요.');
         } finally {
-            setIsSigningUp(false);
+            setBusy(false);
         }
-    };
+    }
 
-    return (
-
-        <form className="login-form" noValidate onSubmit={handleSignupSubmit}>
-            <div className={`form-field ${signupEmailError
-                ? `form-field--error ${signupEmailFlash % 2 === 0
-                    ? "form-field--flash-a"
-                    : "form-field--flash-b"
-                }`
-                : ""
-                }`}>
-                <label htmlFor="signup-email">이메일 <span>필수</span></label>
-
-                <input
-                    id="signup-email"
-                    aria-invalid={Boolean(signupEmailError)}
-                    aria-describedby={signupEmailError ? 'signup-email-error' : undefined}
-                    type="email"
-                    autoComplete="email"
-                    placeholder="user@example.com"
-                    value={signupEmail}
-                    required
-                    pattern="^[^\s@]+@[^\s@]+\.[^\s@]+$"
-                    onChange={(e) => {
-                        setSignupEmail(e.target.value);
-                        setSignupEmailError('');
-                    }}
-                />
-
-                {signupEmailError && (
-                    <p id="signup-email-error" className="form-error" role="alert">{signupEmailError}</p>
-                )}
-            </div>
-
-            <div className={`form-field ${signupPasswordError
-                ? `form-field--error ${signupPasswordFlash % 2 === 0
-                    ? "form-field--flash-a"
-                    : "form-field--flash-b"
-                }`
-                : ""
-                }`}>
-                <label htmlFor="signup-password">비밀번호 <span>필수</span></label>
-
-                <input
-                    id="signup-password"
-                    aria-invalid={Boolean(signupPasswordError)}
-                    aria-describedby={signupPasswordError ? 'signup-password-error' : undefined}
-                    type="password"
-                    autoComplete="new-password"
-                    value={signupPassword}
-                    required
-                    minLength={6}
-                    onChange={(e) => {
-                        setSignupPassword(e.target.value);
-                        setSignupPasswordError('');
-                    }}
-                />
-
-                {signupPasswordError && (
-                    <p id="signup-password-error" className="form-error" role="alert">{signupPasswordError}</p>
-                )}
-            </div>
-
-            <div className={`form-field ${signupPasswordConfirmError
-                ? `form-field--error ${signupPasswordConfirmFlash % 2 === 0
-                    ? "form-field--flash-a"
-                    : "form-field--flash-b"
-                }`
-                : ""
-                }`}>
-                <label htmlFor="signup-password-confirm">비밀번호 재입력 <span>필수</span></label>
-
-                <input
-                    id="signup-password-confirm"
-                    aria-invalid={Boolean(signupPasswordConfirmError)}
-                    aria-describedby={signupPasswordConfirmError ? 'signup-password-confirm-error' : undefined}
-                    type="password"
-                    autoComplete="new-password"
-                    value={signupPasswordConfirm}
-                    required
-                    minLength={6}
-                    onChange={(e) => {
-                        setSignupPasswordConfirm(e.target.value);
-                        setSignupPasswordConfirmError('');
-                    }}
-                />
-                {signupPasswordConfirmError && (
-                    <p id="signup-password-confirm-error" className="form-error" role="alert">{signupPasswordConfirmError}</p>
-                )}
-            </div>
-
-            <div className={`form-field ${signupNameError
-                ? `form-field--error ${signupNameFlash % 2 === 0
-                    ? "form-field--flash-a"
-                    : "form-field--flash-b"
-                }`
-                : ""
-                }`}>
-                <label htmlFor="signup-nickname">이름 / 닉네임 <span>필수</span></label>
-
-                <input
-                    id="signup-nickname"
-                    aria-invalid={Boolean(signupNameError)}
-                    aria-describedby={signupNameError ? 'signup-nickname-error' : undefined}
-                    type="text"
-                    value={signupName}
-                    required
-                    minLength={2}
-                    maxLength={50}
-                    onChange={(e) => {
-                        setSignupName(e.target.value);
-                        setSignupNameError('');
-                    }}
-                />
-
-                {signupNameError && (
-                    <p id="signup-nickname-error" className="form-error" role="alert">{signupNameError}</p>
-                )}
-            </div>
-
-            {signupError && (
-                <p className="form-error" role="alert">
-                    {signupError}
-                </p>
-            )}
-
-            <button
-                type="submit"
-                className="login-button"
-                disabled={isSigningUp}
-            >
-                {isSigningUp ? '가입 중...' : '회원가입'}
-            </button>
-        </form>
-    );
+    return <form className="login-form" onSubmit={submit}>
+        <label className="form-field">이메일
+            <input required type="email" name="email" autoComplete="email" maxLength={255}
+                disabled={busy} onChange={() => setSent(false)} />
+        </label>
+        {sent && <p role="status">입력한 주소에서 가입 확인 메일을 확인해 주세요. 링크는 30분 동안 한 번만 사용할 수 있습니다.</p>}
+        {error && <p role="alert" className="form-error">{error}</p>}
+        <button className="login-button" disabled={busy || seconds > 0}>
+            {seconds ? seconds + '초 후 다시 요청' : sent ? '메일 다시 보내기' : '가입 확인 메일 요청'}
+        </button>
+    </form>;
 }
 
-export default SignupForm;
+/** 기존 계정을 교체하려면 사용자가 직접 로그아웃해야 한다. */
+export function SignupEntry({ email, token, signal, signOut }: {
+    email?: string;
+    token: string;
+    signal: AbortSignal;
+    signOut: () => void;
+}) {
+    if (!email) return <ConfirmSignup token={token} signal={signal} />;
+    return <main className="login-page"><section className="login-panel login-form">
+        <h1>이미 로그인되어 있습니다</h1>
+        <p>현재 계정은 {email}입니다. 새 계정을 만들려면 로그아웃 후 이 화면에서 가입을 계속해 주세요.</p>
+        <button className="login-button" type="button" onClick={signOut}>로그아웃 후 가입 계속</button>
+        <a href="/">현재 계정 유지</a>
+    </section></main>;
+}
+
+/** 메일을 여는 동작은 토큰을 소비하지 않는다. */
+function ConfirmSignup({ token, signal }: { token: string; signal: AbortSignal }) {
+    const [invalid, setInvalid] = useState(!/^[A-Za-z0-9_-]{43}$/.test(token));
+    const [error, setError] = useState('');
+    const [busy, setBusy] = useState(false);
+    const { seconds, wait } = useCooldown('confirm');
+
+    async function submit(event: React.SubmitEvent<HTMLFormElement>) {
+        event.preventDefault();
+        if (busy || seconds) return;
+        const form = new FormData(event.currentTarget);
+        const name = String(form.get('name')).trim();
+        const password = String(form.get('password'));
+        if (name.length < 2 || name.length > 50) return setError('이름은 2~50자로 입력해 주세요.');
+        if (Array.from(password).length < 6 || new TextEncoder().encode(password).length > 72) {
+            return setError('비밀번호는 6자 이상, UTF-8 기준 72바이트 이하로 입력해 주세요.');
+        }
+        if (password !== form.get('repeat')) return setError('비밀번호가 일치하지 않습니다.');
+        setBusy(true);
+        setError('');
+        try {
+            const destination = await confirmSignup({ token, name, password }, signal);
+            // 새 문서에서 쿠키로 복원하고 가입 토큰을 보유한 화면은 기록에서 제거한다.
+            if (!signal.aborted) window.location.replace(destination);
+        } catch (failure) {
+            if (signal.aborted) return;
+            if (failure instanceof AuthFailure) {
+                wait(failure.retryAfter);
+                if (failure.code === 'INVALID_SIGNUP_TOKEN') setInvalid(true);
+                setError(failure.message);
+            } else setError('가입 결과를 확인하지 못했습니다. 로그인 상태를 확인해 주세요.');
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    return <main className="login-page"><section className="login-panel">
+        <h1>이메일 가입 완료</h1>
+        {invalid ? <>
+            <p>유효하지 않거나 만료된 링크입니다. 이미 사용했다면 로그인하고, 가입 전이라면 메일을 다시 요청해 주세요.</p>
+            <SignupForm resend />
+        </> : <form className="login-form" onSubmit={submit}>
+            <label className="form-field">이름 또는 닉네임<input name="name" required maxLength={50} autoComplete="nickname" /></label>
+            <label className="form-field">비밀번호<input name="password" type="password" required autoComplete="new-password" /></label>
+            <label className="form-field">비밀번호 확인<input name="repeat" type="password" required autoComplete="new-password" /></label>
+            {error && <p className="form-error" role="alert">{error}</p>}
+            <button className="login-button" disabled={busy || seconds > 0}>{seconds ? seconds + '초 후 다시 시도' : '계정 활성화'}</button>
+        </form>}
+        <nav className="policy-links"><a href="/">로그인</a><a href="/terms" target="_blank" rel="noopener">이용약관</a>
+            <a href="/privacy" target="_blank" rel="noopener">개인정보 처리방침</a></nav>
+    </section></main>;
+}

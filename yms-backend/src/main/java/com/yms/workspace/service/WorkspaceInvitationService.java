@@ -148,7 +148,8 @@ public class WorkspaceInvitationService {
         if (stored.mailRequired()) {
             try {
                 mail.deliver(email, "YMS 제작팀 초대", "제작팀: " + stored.workspaceName() + "\n만료: "
-                        + MAIL_DATE.format(stored.data().expiresAt()) + "\n" + webOrigin + "/\n"
+                        + MAIL_DATE.format(stored.data().expiresAt()) + "\n" + webOrigin
+                        + "/workspaces?invitationId=" + stored.data().invitationId() + "\n"
                         + "이 초대를 수락하려면 초대를 받은 이메일 주소로 가입해 주세요.");
             } catch (RuntimeException failure) {
                 LOG.warn("제작팀 초대 메일을 SMTP에 전달하지 못했습니다.");
