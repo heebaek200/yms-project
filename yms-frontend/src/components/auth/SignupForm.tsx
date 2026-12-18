@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { authPost, AuthFailure, changeSession } from '../../auth/session';
+import { AuthFailure } from '../../auth/session';
+import { requestSignup, confirmSignup } from '../../auth/signup';
 import { useCooldown } from '../../auth/useCooldown';
 
 /** 가입 여부를 구분하지 않고 주소만 접수한다. */
@@ -16,7 +17,7 @@ export default function SignupForm() {
         setBusy(true);
         setError('');
         try {
-            await authPost('signup', { email });
+            await requestSignup(email, location.search);
             setSent(true);
             wait(60);
         } catch (failure) {
@@ -40,8 +41,19 @@ export default function SignupForm() {
     </form>;
 }
 
+/** 기존 계정을 교체하려면 사용자가 직접 로그아웃해야 한다. */
+export function SignupEntry({ email, token, signOut }: { email?: string; token: string; signOut: () => void }) {
+    if (!email) return <ConfirmSignup token={token} />;
+    return <main className="login-page"><section className="login-panel login-form">
+        <h1>이미 로그인되어 있습니다</h1>
+        <p>현재 계정은 {email}입니다. 새 계정을 만들려면 로그아웃 후 이 화면에서 가입을 계속해 주세요.</p>
+        <button className="login-button" type="button" onClick={signOut}>로그아웃 후 가입 계속</button>
+        <a href="/">현재 계정 유지</a>
+    </section></main>;
+}
+
 /** 메일을 여는 동작은 토큰을 소비하지 않는다. */
-export function ConfirmSignup({ token }: { token: string }) {
+function ConfirmSignup({ token }: { token: string }) {
     const [invalid, setInvalid] = useState(!/^[A-Za-z0-9_-]{43}$/.test(token));
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -61,7 +73,9 @@ export function ConfirmSignup({ token }: { token: string }) {
         setBusy(true);
         setError('');
         try {
-            await changeSession('signup/confirm', { token, name, password });
+            const destination = await confirmSignup({ token, name, password });
+            // 새 문서에서 쿠키로 복원하고 가입 토큰을 보유한 화면은 기록에서 제거한다.
+            window.location.replace(destination);
         } catch (failure) {
             if (failure instanceof AuthFailure) {
                 wait(failure.retryAfter);

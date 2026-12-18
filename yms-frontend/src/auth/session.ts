@@ -1,6 +1,7 @@
 import { current, publish, type Session } from './authStorage';
 
 export const REVISION = 'yms-auth-revision';
+const SIGNED_OUT = 'yms-auth-signed-out';
 const PENDING = 'yms-auth-pending';
 const issuanceHeader = 'X-YMS-Session-Issuance';
 const contextHeader = 'X-YMS-Session-Context';
@@ -38,9 +39,12 @@ export async function authPost<T>(path: string, body?: object, headers: Record<s
 }
 
 /** 공용 저장소에는 인증에 쓸 수 없는 변경값과 미완료 시도만 남긴다. */
-function rotate() {
+function rotate(anonymous: boolean) {
     const value = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
         .replaceAll('+', '-').replaceAll('/', '_').replaceAll('=', '');
+    // 같은 만료를 복원한 탭들은 다시 알리지 않는다. 변경값을 마지막에 게시한다.
+    if (anonymous) localStorage.setItem(SIGNED_OUT, value);
+    else localStorage.removeItem(SIGNED_OUT);
     localStorage.setItem(REVISION, value);
     revision = value;
 }
@@ -56,7 +60,8 @@ function checkBrowser() {
 }
 
 /** 발급 중 탭이 닫혔다면 서버에서 쿠키와 발급 결과를 대조한 후 복원한다. */
-async function recover() {
+async function recover(): Promise<void> {
+    const shared = localStorage.getItem(REVISION);
     const pending = localStorage.getItem(PENDING);
     if (pending && pending !== 'logout') {
         await authPost('session-issuance/resolve', undefined, { [issuanceHeader]: pending });
@@ -67,9 +72,11 @@ async function recover() {
     } catch (error) {
         if (!(error instanceof AuthFailure && error.code === 'UNAUTHORIZED_SESSION')) throw error;
     }
-    const shared = localStorage.getItem(REVISION);
-    if (pending || !shared || !/^[A-Za-z0-9_-]{22}$/.test(shared)) rotate();
-    else revision = shared;
+    if (shared !== localStorage.getItem(REVISION)) return recover();
+    const wasAnonymous = localStorage.getItem(SIGNED_OUT) === shared;
+    if (pending || !shared || !/^[A-Za-z0-9_-]{22}$/.test(shared) || wasAnonymous !== (session === null)) {
+        rotate(!session);
+    } else revision = shared;
     localStorage.removeItem(PENDING);
     publish(session);
 }
@@ -102,6 +109,9 @@ export function syncTabs() {
 export async function changeSession(path: 'login' | 'signup/confirm' | 'logout', body?: object) {
     const expected = revision;
     const before = current().session;
+    if (path === 'signup/confirm' && before) {
+        throw new AuthFailure('SIGNED_IN', '현재 계정에서 로그아웃한 뒤 가입을 계속해 주세요.');
+    }
     await navigator.locks.request('yms-auth', { ifAvailable: true }, async lock => {
         if (!lock) throw new AuthFailure('BUSY', '다른 탭에서 인증 중입니다. 상태를 다시 확인해 주세요.');
         if (!expected || expected !== localStorage.getItem(REVISION) || localStorage.getItem(PENDING)) {
@@ -119,7 +129,7 @@ export async function changeSession(path: 'login' | 'signup/confirm' | 'logout',
                 localStorage.setItem(PENDING, issuanceToken);
                 session = await authPost<Session>(path, body, { [issuanceHeader]: issuanceToken });
             }
-            rotate();
+            rotate(!session);
             localStorage.removeItem(PENDING);
             publish(session);
         } catch (error) {
@@ -155,7 +165,8 @@ export async function refresh(original: Session) {
             return true;
         } catch (error) {
             if (error instanceof AuthFailure && error.code === 'UNAUTHORIZED_SESSION') {
-                rotate();
+                if (!sameSession(original)) return false;
+                rotate(true);
                 publish(null);
             } else void restore();
             return false;

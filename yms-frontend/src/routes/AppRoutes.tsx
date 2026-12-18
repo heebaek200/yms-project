@@ -9,7 +9,8 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import type { ReactNode } from 'react';
 
-import { ConfirmSignup } from '../components/auth/SignupForm';
+import { invitationId } from '../auth/signup';
+import { SignupEntry } from '../components/auth/SignupForm';
 import { ConsentPage } from '../pages/PolicyPage';
 import MailInvitationPage from '../pages/MailInvitationPage';
 import LoginPage from '../pages/LoginPage';
@@ -174,13 +175,12 @@ if (confirmation) history.replaceState(history.state, '', '/signup/confirm');
 
 /** 정책 동의를 모든 업무 경로보다 먼저 검사하며 초대 ID만 다음 화면에 전달한다. */
 function SessionGate() {
-    const { user } = useAuth();
+    const { user, signOut } = useAuth();
     const { pathname, search } = useLocation();
-    const candidate = new URLSearchParams(search).get('invitationId');
-    const id = candidate && /^[1-9]\d*$/.test(candidate) && Number.isSafeInteger(Number(candidate)) ? candidate : '';
+    const id = invitationId(search);
     const query = id ? '?invitationId=' + id : '';
     if (pathname === '/signup/confirm') {
-        return user ? <Navigate to="/" replace /> : <ConfirmSignup token={token} />;
+        return <SignupEntry email={user?.email} token={token} signOut={signOut} />;
     }
     if (!user) return id ? <LoginPage /> : <Outlet />;
     if (user.policyConsentRequired) {
@@ -194,7 +194,7 @@ function SessionGate() {
 }
 
 // 메일에서 직접 열린 링크와 앱 내부의 기존 알림 이동을 구분한다.
-const confirmationTarget = new URLSearchParams(location.search).get('invitationId');
+const confirmationTarget = invitationId(location.search);
 
 // 미저장 폼의 브라우저 뒤로·앞으로 이동까지 차단할 수 있도록 Data Router를 사용합니다.
 const router = createBrowserRouter(

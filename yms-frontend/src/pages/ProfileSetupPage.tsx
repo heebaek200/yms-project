@@ -7,6 +7,7 @@ import { isValidName } from '../utils/validation';
 import './AuthForm.css';
 import './ProfileSetupPage.css';
 import { getProfile, updateProfile } from '../api/users/profile';
+import { invitationId } from '../auth/signup';
 import { sameSession } from '../auth/session';
 import { useNavigate } from 'react-router';
 
@@ -174,8 +175,8 @@ function ProfileSetupPage() {
                 profileSetupRequired: response.data.profileSetupRequired
             });
 
-            const target = new URLSearchParams(location.search).get('invitationId');
-            const query = target && /^[1-9]\d*$/.test(target) ? '?invitationId=' + target : '';
+            const target = invitationId(location.search);
+            const query = target ? '?invitationId=' + target : '';
             navigate('/workspaces' + query, { replace: true });
         } catch {
 
