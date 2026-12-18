@@ -8,5 +8,5 @@ spring:
     password: ${SPRING_DATASOURCE_PASSWORD:}
 yms:
   web-origin: ${YMS_WEB_ORIGIN:http://localhost:5173}
-  policy-version: ${YMS_POLICY_VERSION:local-v1}
+  policy-version: ${YMS_POLICY_VERSION:2026-12-18}
   local-seed-enabled: ${YMS_LOCAL_SEED_ENABLED:false}

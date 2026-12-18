@@ -1,13 +1,11 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router';
-import { isValidEmail, isValidPassword } from '../../utils/validation';
-import { login } from '../../api/auth/login';
-import { useAuth } from '../../contexts/AuthContext';
+import { isValidEmail } from '../../utils/validation';
+import { changeSession, AuthFailure } from '../../auth/session';
+import { useCooldown } from '../../auth/useCooldown';
 
 /** 로그인 필수 항목과 각 필드의 검증 결과를 표시합니다. */
 function LoginForm() {
-    const { signIn } = useAuth();
-    const navigate = useNavigate();
+    const { seconds, wait } = useCooldown('login');
 
     const [isLoggingIn, setIsLoggingIn] = useState(false);
     const [loginError, setLoginError] = useState("");
@@ -26,7 +24,7 @@ function LoginForm() {
         e.preventDefault();
 
         // 이미 로그인 요청 중이면 추가 요청 차단
-        if (isLoggingIn) {
+        if (isLoggingIn || seconds) {
             return;
         }
 
@@ -46,12 +44,12 @@ function LoginForm() {
             hasError = true;
         }
 
-        if (!loginPassword.trim()) {
+        if (!loginPassword) {
             setLoginPasswordError("비밀번호를 입력해 주세요.");
             setLoginPasswordFlash((prev) => prev + 1);
             hasError = true;
-        } else if (!isValidPassword(loginPassword)) {
-            setLoginPasswordError("비밀번호는 6자 이상 100자 이하로 입력해 주세요.");
+        } else if (new TextEncoder().encode(loginPassword).length > 72) {
+            setLoginPasswordError("비밀번호는 UTF-8 기준 72바이트 이하로 입력해 주세요.");
             setLoginPasswordFlash((prev) => prev + 1);
             hasError = true;
         }
@@ -64,55 +62,12 @@ function LoginForm() {
         try {
             setIsLoggingIn(true);
 
-            const response = await login({
-                email: loginEmail,
-                password: loginPassword
-            });
-
-            if (!response.success) {
-                if (
-                    response.errorCode === 'INVALID_INPUT_VALUE' &&
-                    response.errors
-                ) {
-                    let handled = false;
-
-                    response.errors.forEach(error => {
-                        if (error.field === 'email') {
-                            setLoginEmailError(error.reason);
-                            setLoginEmailFlash(prev => prev + 1);
-                            handled = true;
-                        }
-
-                        if (error.field === 'password') {
-                            setLoginPasswordError(error.reason);
-                            setLoginPasswordFlash(prev => prev + 1);
-                            handled = true;
-                        }
-                    });
-
-                    if (!handled) {
-                        setLoginError(response.message);
-                    }
-
-                    return;
-                }
-
-                setLoginError(response.message);
-                return;
-            }
-
-            // 로그인 성공 시 인증 정보 저장
-            signIn(response.data);
-
-            // 로그인 후 메인 페이지 재이동
-            navigate('/');
-
+            await changeSession('login', { email: loginEmail.trim(), password: loginPassword });
         } catch (error) {
-            console.error(error);
-
-            setLoginError(
-                '서버와 통신할 수 없습니다. 잠시 후 다시 시도해 주세요.'
-            );
+            if (error instanceof AuthFailure) {
+                wait(error.retryAfter);
+                setLoginError(error.message);
+            } else setLoginError('서버와 통신할 수 없습니다. 잠시 후 다시 시도해 주세요.');
         } finally {
             setIsLoggingIn(false);
         }
@@ -168,7 +123,6 @@ function LoginForm() {
                     autoComplete="current-password"
                     value={loginPassword}
                     required
-                    minLength={6}
                     onChange={(e) => {
                         setLoginPassword(e.target.value);
                         setLoginPasswordError('');
@@ -189,9 +143,9 @@ function LoginForm() {
             <button
                 type="submit"
                 className="login-button"
-                disabled={isLoggingIn}
+                disabled={isLoggingIn || seconds > 0}
             >
-                {isLoggingIn ? '로그인 중...' : '로그인'}
+                {seconds ? seconds + '초 후 다시 시도' : isLoggingIn ? '로그인 중...' : '로그인'}
             </button>
         </form>
     );

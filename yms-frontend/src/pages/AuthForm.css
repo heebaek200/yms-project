@@ -132,3 +132,16 @@
         animation: none;
     }
 }
+
+/* 공개 정책의 본문 폭과 인증 단계의 문서 링크 간격 */
+.policy-document {
+    max-width: 720px;
+    margin: 0 auto;
+    padding: 40px 24px;
+    line-height: 1.8;
+    overflow-wrap: anywhere;
+}
+
+.policy-document h2 { margin-top: 2rem; }
+.policy-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 16px; margin-top: 20px; }
+.policy-document a, .policy-links a, .login-form a { color: var(--color-primary); text-decoration: underline; }

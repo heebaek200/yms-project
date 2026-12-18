@@ -7,7 +7,7 @@ import { isValidName } from '../utils/validation';
 import './AuthForm.css';
 import './ProfileSetupPage.css';
 import { getProfile, updateProfile } from '../api/users/profile';
-import { loadStoredAuth } from '../auth/authStorage';
+import { sameSession } from '../auth/session';
 import { useNavigate } from 'react-router';
 
 /**
@@ -15,8 +15,9 @@ import { useNavigate } from 'react-router';
  * 저장 후 인증 사용자 정보를 갱신하고 SCR-03 Workspace 온보딩 진입점으로 이동합니다.
  */
 function ProfileSetupPage() {
-    const { user, updateUser } = useAuth();
+    const { user, updateUser, signOut } = useAuth();
     const navigate = useNavigate();
+    const context = user?.sessionContext;
 
     const [isSettingUp, setIsSettingUp] = useState(false);  // submit 동작 중 액션 방지 처리
     const [setupError, setSetupError] = useState("");       // submit 동작 중 발생한 에러 메시지 처리
@@ -35,7 +36,7 @@ function ProfileSetupPage() {
     const [isLoading, setIsLoading] = useState(true);       // 초기 호출 동작 중 로딩
 
     useEffect(() => {
-        if (!user) return;
+        if (!context) return;
         let active = true;
         setIsLoading(true);
         /**
@@ -44,7 +45,7 @@ function ProfileSetupPage() {
          */
         const loadProfile = async () => {
             try {
-                const response = await getProfile(user);
+                const response = await getProfile();
                 if (!active) return;
                 if (!response.success) {
                     setSetupError(response.message);
@@ -55,8 +56,7 @@ function ProfileSetupPage() {
                 setName(data.name);
                 setSelectedRoles(data.roles);
 
-            } catch (error) {
-                console.error(error);
+            } catch {
 
                 if (active) setSetupError(
                     '프로필 정보를 불러올 수 없습니다.'
@@ -68,7 +68,7 @@ function ProfileSetupPage() {
 
         loadProfile();
         return () => { active = false; };
-    }, [user]);
+    }, [context]);
     if (isLoading) {
         return (
             <main className="setup-page">
@@ -132,8 +132,8 @@ function ProfileSetupPage() {
                 roles: selectedRoles
             };
 
-            const response = await updateProfile(user, requestField);
-            if (loadStoredAuth()?.user.userId !== user.userId) return;
+            const response = await updateProfile(requestField);
+            if (!sameSession(user)) return;
 
             if (!response.success) {
                 if (
@@ -171,13 +171,13 @@ function ProfileSetupPage() {
             updateUser({
                 name: response.data.name,
                 roles: response.data.roles,
-                profileSetupRequired: false
+                profileSetupRequired: response.data.profileSetupRequired
             });
 
-            // SCR-03 구현 전에도 저장 이후 목적지가 명확하도록 온보딩 경로 계약을 사용합니다.
-            navigate('/workspaces');
-        } catch (error) {
-            console.error(error);
+            const target = new URLSearchParams(location.search).get('invitationId');
+            const query = target && /^[1-9]\d*$/.test(target) ? '?invitationId=' + target : '';
+            navigate('/workspaces' + query, { replace: true });
+        } catch {
 
             setSetupError(
                 '서버와 통신할 수 없습니다. 잠시 후 다시 시도해 주세요.'
@@ -193,6 +193,7 @@ function ProfileSetupPage() {
             <section className="setup-panel">
                 <header className="setup-header">
                     <Brand />
+                    <button type="button" onClick={signOut}>로그아웃</button>
                     <h1>프로필 설정</h1>
                 </header>
 

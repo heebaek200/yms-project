@@ -89,7 +89,10 @@ class WorkspaceInvitationApiTest {
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM workspace_invitations WHERE email = ?",
                     Integer.class, email)).isOne();
             String body = context.getArgument(2, String.class);
-            assertThat(body).contains("Test workspace", "http://localhost:5173/", "이메일");
+            Long target = jdbc.queryForObject("SELECT workspace_invitation_id FROM workspace_invitations WHERE email = ?",
+                    Long.class, email);
+            assertThat(body).contains("Test workspace", "http://localhost:5173/workspaces?invitationId=" + target + "\n",
+                    "이메일");
             throw new IllegalStateException("SMTP unavailable for this test");
         }).when(mail).deliver(eq(email), anyString(), anyString());
         try (HttpClient client = HttpClient.newHttpClient()) {

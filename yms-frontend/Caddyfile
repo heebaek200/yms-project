@@ -6,6 +6,9 @@
 }
 
 {$YMS_HOST} {
+	@policy path /terms /privacy /policy-consent /signup/confirm
+	header @policy Cache-Control "no-store"
+
 	@management path /actuator /actuator/*
 	handle @management {
 		respond 404

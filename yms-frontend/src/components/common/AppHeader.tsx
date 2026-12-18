@@ -252,6 +252,8 @@ function AppHeader() {
 
                             <div className="app-user-menu__divider" />
 
+                            <a className="app-user-menu__item" href="/terms" target="_blank" rel="noopener">이용약관</a>
+                            <a className="app-user-menu__item" href="/privacy" target="_blank" rel="noopener">개인정보 처리방침</a>
                             <button
                                 type="button"
                                 className="app-user-menu__item app-user-menu__item--danger"

@@ -638,7 +638,7 @@ POST /api/workspaces/{workspaceId}/invitations
 }
 ~~~
 
-등록된 주소는 초대와 `WORKSPACE_INVITATION` 인앱 알림을 함께 저장하고 [실시간 알림 계약](#65-글로벌-실시간-알림)을 적용합니다. 미등록 주소는 초대가 커밋된 뒤 [배포 설계의 발신 계정](배포%20설계.md#https와-경로-처리)으로 메일 발송을 한 번 시도합니다. 메일에는 제작팀 이름, 만료 시각, 공개 HTTPS 주소의 루트 링크와 같은 이메일로 가입하라는 안내를 담습니다.
+등록된 주소는 초대와 `WORKSPACE_INVITATION` 인앱 알림을 함께 저장하고 [실시간 알림 계약](#65-글로벌-실시간-알림)을 적용합니다. 미등록 주소는 초대가 커밋된 뒤 [배포 설계의 발신 계정](배포%20설계.md#https와-경로-처리)으로 메일 발송을 한 번 시도합니다. 메일에는 제작팀 이름, 만료 시각, 공개 HTTPS 주소의 `/workspaces?invitationId={invitationId}` 링크와 같은 이메일로 가입하라는 안내를 담습니다.
 
 초대 요청에는 Workspace Role을 포함하지 않으며 수락 시 항상 MEMBER로 참여합니다. ACTIVE 멤버는 초대할 수 없지만 LEFT 또는 REMOVED 멤버는 다시 초대할 수 있습니다. 재참여 수락 시 기존 Workspace Member 행을 ACTIVE로 복구하고 Workspace Role을 MEMBER로 초기화합니다.
 

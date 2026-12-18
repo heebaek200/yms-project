@@ -169,8 +169,8 @@ test('includes completed work from departed workers and cancelled or deleted pro
 
 test('personal settlement reads derive the recipient from the session before paging or looking up details', async t => {
     const { listMySettlements, getMySettlement } = await vite.ssrLoadModule('/src/api/settlements/mySettlements.ts');
-    const { saveStoredAuth, clearStoredAuth } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
-    const { login } = await vite.ssrLoadModule('/src/api/auth/login.ts');
+    const { saveStoredAuth, clearStoredAuth } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
+    const { login } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
     for (const key of ['localStorage', 'sessionStorage']) {
         const values = new Map();
         const original = Object.getOwnPropertyDescriptor(globalThis, key);

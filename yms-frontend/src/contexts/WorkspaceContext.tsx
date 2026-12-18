@@ -54,7 +54,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
      * 생성과 초대 수락 화면에서도 호출할 수 있도록 최신 목록을 반환합니다.
      */
     const refreshWorkspaces = useCallback(async () => {
-        if (!isAuthenticated || !user || user.profileSetupRequired) {
+        if (!isAuthenticated || !user || user.policyConsentRequired || user.profileSetupRequired) {
             latestRequestIdRef.current += 1;
             workspacesRef.current = [];
             setWorkspaces([]);
