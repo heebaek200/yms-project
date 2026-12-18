@@ -541,6 +541,7 @@ function WorkspaceOnboardingPage() {
                         </p>
                     </div>
                     <nav className="workspace-onboarding-header__actions" aria-label="정책 및 계정">
+                        <a href="/profile-setup">프로필 설정</a>
                         <a href="/terms" target="_blank" rel="noopener">이용약관</a>
                         <a href="/privacy" target="_blank" rel="noopener">개인정보 처리방침</a>
                         <button type="button" className="onboarding-logout" onClick={signOut}>로그아웃</button>

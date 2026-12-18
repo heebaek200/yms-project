@@ -4,6 +4,7 @@ import './AuthForm.css';
 import './LoginPage.css';
 import LoginForm from '../components/auth/LoginForm';
 import SignupForm from '../components/auth/SignupForm';
+import { GoogleAction } from '../components/auth/GoogleAuth';
 
 type AuthTab = 'login' | 'signup';
 
@@ -61,17 +62,7 @@ function LoginPage() {
                 </div>
 
                 <div className="social-login">
-                    <button
-                        type="button"
-                        className="social-button google"
-                        disabled
-                    >
-                        <span className="social-icon">G</span>
-                        Google 계정으로 계속하기
-                        <span className="coming-soon">
-                            준비 중
-                        </span>
-                    </button>
+                    <GoogleAction />
 
                     <button
                         type="button"

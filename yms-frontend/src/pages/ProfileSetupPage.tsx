@@ -1,4 +1,5 @@
 import Brand from '../components/common/Brand';
+import { GoogleAction } from '../components/auth/GoogleAuth';
 import { useState, useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import type { UserRole } from '../types/auth';
@@ -35,6 +36,8 @@ function ProfileSetupPage() {
     const [nameFlash, setNameFlash] = useState(0);
 
     const [isLoading, setIsLoading] = useState(true);       // 초기 호출 동작 중 로딩
+    const [googleLinked, setGoogleLinked] = useState<boolean>();
+    const [edited, setEdited] = useState(false);
 
     useEffect(() => {
         if (!context) return;
@@ -55,6 +58,7 @@ function ProfileSetupPage() {
                 const data = response.data;
 
                 setName(data.name);
+                setGoogleLinked(data.googleLinked);
                 setSelectedRoles(data.roles);
 
             } catch {
@@ -85,6 +89,7 @@ function ProfileSetupPage() {
      * 복수 역할을 허용하되 동일한 역할은 한 번만 포함되도록 토글합니다.
      */
     const handleRoleChange = (role: UserRole) => {
+        setEdited(true);
         setRolesError('');
         setSelectedRoles(prev =>
             prev.includes(role)
@@ -217,6 +222,8 @@ function ProfileSetupPage() {
                             />
                         </div>
 
+                        {googleLinked !== undefined && <GoogleAction linked={googleLinked} disabled={isSettingUp} edited={edited} />}
+
                         <div className={`form-field ${nameError
                             ? `form-field--error ${nameFlash % 2 === 0
                                 ? "form-field--flash-a"
@@ -237,6 +244,7 @@ function ProfileSetupPage() {
                                 maxLength={50}
                                 onChange={(e) => {
                                     setName(e.target.value);
+                                    setEdited(true);
                                     setNameError('');
                                 }}
                             />

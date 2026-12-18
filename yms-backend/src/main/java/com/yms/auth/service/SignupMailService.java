@@ -77,7 +77,7 @@ public class SignupMailService {
     /** Accepts a verified OAuth result that still needs ownership verification by email. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public BrowserCookie acceptGoogle(GoogleIdentity identity, String previousCookie, String revision,
-                                      String issuanceToken, InetAddress source) {
+                                      String issuanceToken, InetAddress source, Long invitationId) {
         if (identity.ownsEmail() || identity.email().isEmpty() || OpaqueTokens.decodeOrNull(revision, 16) == null) {
             throw new ApiException(ApiErrorCode.INVALID_GOOGLE_RESULT);
         }
@@ -86,7 +86,7 @@ public class SignupMailService {
         limits.reserveSignupMail(normalizedEmail, source);
         String cookie = googleCookies.reuseOrCreate(previousCookie, identity);
         sessions.finishWithoutSession(issuanceToken);
-        events.publishEvent(new ReservedMail(normalizedEmail, identity, cookie, revision, clock.instant(), null));
+        events.publishEvent(new ReservedMail(normalizedEmail, identity, cookie, revision, clock.instant(), invitationId));
         return new BrowserCookie(cookie, SignupTokenService.LIFETIME);
     }
 
@@ -109,14 +109,14 @@ public class SignupMailService {
                 if (users.existsByEmail(request.email())) {
                     return null;
                 }
-                if (google) {
-                    return origin + "/signup/google/confirm#token=" + tokens.issueGoogle(request.google(),
-                            request.cookie(), request.revision(), request.reservedAt());
-                }
                 // 접수 응답에는 초대 유무를 드러내지 않고 검증된 번호만 메일로 전달합니다.
                 Long id = request.invitationId();
                 String query = id != null && invitations.isPendingForEmail(id, request.email(), clock.instant())
                         ? "?invitationId=" + id : "";
+                if (google) {
+                    return origin + "/signup/google/confirm" + query + "#token=" + tokens.issueGoogle(request.google(),
+                            request.cookie(), request.revision(), request.reservedAt());
+                }
                 return origin + "/signup/confirm" + query + "#token=" + tokens.issueEmail(request.email());
             });
             if (link == null) {

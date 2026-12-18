@@ -9,8 +9,9 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useSyncExternalStore, type ReactNode } from 'react';
 
-import { createConfirmationLinks, invitationId } from '../auth/signup';
+import { createConfirmationLinks, invitationId, signupDestination } from '../auth/signup';
 import { SignupEntry } from '../components/auth/SignupForm';
+import { GoogleEmailConfirmation, GoogleReturnGuard } from '../components/auth/GoogleAuth';
 import { ConsentPage } from '../pages/PolicyPage';
 import MailInvitationPage from '../pages/MailInvitationPage';
 import LoginPage from '../pages/LoginPage';
@@ -172,13 +173,23 @@ function WorkspaceRequiredRoute({
 const links = createConfirmationLinks(window);
 if (import.meta.hot) import.meta.hot.dispose(links.dispose);
 
-/** 정책 동의를 모든 업무 경로보다 먼저 검사하며 초대 ID만 다음 화면에 전달한다. */
+/** 다른 탭에서 계정이 바뀐 경우 이전 Google 인증 결과를 적용하지 않는다. */
 function SessionGate() {
+    const { user } = useAuth();
+    return user ? <GoogleReturnGuard><SessionRoutes /></GoogleReturnGuard> : <SessionRoutes />;
+}
+
+/** 인증 결과를 처리한 뒤 메일 링크·정책 동의·프로필 순으로 진입 경로를 결정한다. */
+function SessionRoutes() {
     const link = useSyncExternalStore(links.subscribe, links.snapshot);
     const { user, signOut } = useAuth();
     const { pathname, search } = useLocation();
     const id = invitationId(search);
     const query = id ? '?invitationId=' + id : '';
+    if (pathname === '/signup/google/confirm') {
+        return user ? <Navigate to={signupDestination(search)} replace /> :
+            <GoogleEmailConfirmation key={link.key} token={link.token} signal={link.signal} />;
+    }
     if (pathname === '/signup/confirm') {
         return <SignupEntry key={link.key} email={user?.email} token={link.token} signal={link.signal} signOut={signOut} />;
     }
@@ -205,6 +216,7 @@ const router = createBrowserRouter(
     createRoutesFromElements(
         <Route element={<SessionGate />}>
             <Route path="/signup/confirm" element={null} />
+            <Route path="/signup/google/confirm" element={null} />
             <Route path="/policy-consent" element={<Navigate to="/" replace />} />
             {/* SCR-01 인증 및 회원관리 화면 */}
             <Route

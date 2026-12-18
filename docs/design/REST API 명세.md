@@ -358,7 +358,7 @@ POST /api/auth/google/link
 
 POST /api/auth/google/confirm-email
 
-메일 링크는 `/signup/google/confirm#token=<token>`을 엽니다. 요청은 `application/json`이며 `token` (필수 문자열, null 불가, 패딩 없는 Base64url 43자)을 포함합니다. 메일을 요청한 인증 시도의 브라우저 변경값과 `yms_google_signup` 쿠키가 필요합니다.
+메일 링크는 `/signup/google/confirm#token=<token>`을 엽니다. [3.1](#31-회원가입)의 수신 주소·대기 상태·유효기간 조건을 충족하는 초대에만 `/signup/google/confirm?invitationId={invitationId}#token=<token>`을 사용합니다. 요청은 `application/json`이며 `token` (필수 문자열, null 불가, 패딩 없는 Base64url 43자)을 포함합니다. 메일을 요청한 인증 시도의 브라우저 변경값과 `yms_google_signup` 쿠키가 필요합니다.
 
 성공 시 `201 Created`와 3.2의 로그인 성공 응답을 반환합니다. `roles`는 빈 배열, `profileSetupRequired`는 `true`이며 공통 `yms_session`을 발급하고 `yms_google_signup`을 삭제합니다. 확인 토큰 소비, 사용자 생성, Google 연결과 세션 발급·교체는 한 트랜잭션으로 처리합니다.
 
@@ -368,7 +368,7 @@ POST /api/auth/google/confirm-email
 
 POST /api/auth/google/complete
 
-요청은 `application/json`이며 시작 응답의 `attemptId`(필수 문자열, null 불가, 패딩 없는 Base64url 22자)를 포함합니다. 해당 `attemptId`의 결과만 `yms_google_attempt`와 시작 시의 브라우저 변경값을 확인해 한 번 사용합니다. 성공 시 `200 OK`와 [3.2 로그인 응답](#32-로그인)을 반환하고 공통 `yms_session`을 발급합니다. 새 계정이면 `roles`는 빈 배열이며 `profileSetupRequired`는 `true`입니다.
+요청은 `application/json`이며 시작 응답의 `attemptId`(필수 문자열, null 불가, 패딩 없는 Base64url 22자)를 포함합니다. 초대 경유 시 [3.1](#31-회원가입)의 `invitationId`(선택, 양의 정수 또는 null)를 함께 보냅니다. 초대 유효 여부는 응답에 노출하지 않습니다. 해당 `attemptId`의 결과만 `yms_google_attempt`와 시작 시의 브라우저 변경값을 확인해 한 번 사용합니다. 성공 시 `200 OK`와 [3.2 로그인 응답](#32-로그인)을 반환하고 공통 `yms_session`을 발급합니다. 새 계정이면 `roles`는 빈 배열이며 `profileSetupRequired`는 `true`입니다.
 
 외부 이메일 확인이 필요한 결과는 [3.1](#31-회원가입)의 주소·출처·서비스 한도와 발송 예산을 적용합니다. 접수 시 `202 Accepted`와 `application/json`의 `success: true`, `data.emailVerificationRequired: true`를 반환하고 `yms_google_signup` 쿠키를 설정합니다. 세션 발급 시도는 세션 없이 종료하고, 가입 여부와 무관하게 같은 접수 계약을 적용합니다. 같은 브라우저에서 같은 Google 계정의 메일을 다시 요청해 접수되면 유효한 확인 쿠키의 값을 재사용하고 유효기간을 새 링크의 만료까지 연장합니다. `429 AUTH_RATE_LIMITED`에는 `Retry-After`를 반환하며 기존 링크·쿠키와 새 완료 결과를 유지합니다.
 

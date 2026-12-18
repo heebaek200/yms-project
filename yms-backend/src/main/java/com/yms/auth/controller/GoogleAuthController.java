@@ -6,6 +6,7 @@ import com.yms._core.response.ApiResponse;
 import com.yms._core.security.YmsPrincipal;
 import com.yms.auth.dto.AuthSessionResponse;
 import com.yms.auth.dto.AuthTextDeserializer;
+import com.yms.auth.dto.InvitationIdDeserializer;
 import com.yms.auth.service.GoogleAuthService;
 import com.yms.auth.service.GoogleAuthService.Completion;
 import com.yms.auth.service.GoogleAuthService.MailRequired;
@@ -13,6 +14,8 @@ import com.yms.auth.service.GoogleAuthService.Redirect;
 import com.yms.auth.service.GoogleAuthService.SignedIn;
 import com.yms.integration.google.GoogleOAuthAttemptService.StartedAttempt;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Positive;
 import java.net.URI;
 import java.time.Duration;
 import org.springframework.http.CacheControl;
@@ -87,10 +90,10 @@ public class GoogleAuthController {
     /** 탭의 시도 결과를 사용해 서버 세션 또는 외부 이메일 확인 쿠키를 발급합니다. */
     @PostMapping(path = "/complete", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<? extends ApiResponse<?>> complete(HttpServletRequest request,
-            @RequestBody GoogleCompleteRequest body) {
+            @Valid @RequestBody GoogleCompleteRequest body) {
         Completion result = google.complete(AuthHttpSupport.sessionCookie(request),
                 AuthHttpSupport.cookie(request, ATTEMPT_COOKIE), AuthHttpSupport.cookie(request, SIGNUP_COOKIE),
-                body.attemptId(), AuthHttpSupport.header(request, REVISION),
+                body.attemptId(), body.invitationId(), AuthHttpSupport.header(request, REVISION),
                 AuthHttpSupport.header(request, ISSUANCE), AuthHttpSupport.clientIp(request));
         return switch (result) {
             case SignedIn signedIn -> http.issued(signedIn.session(), HttpStatus.OK);
@@ -148,7 +151,9 @@ public class GoogleAuthController {
     }
 
     /** OAuth 시작 때 발급한 탭 시도를 지정합니다. */
-    public record GoogleCompleteRequest(@JsonDeserialize(using = AuthTextDeserializer.class) String attemptId) {
+    public record GoogleCompleteRequest(
+            @JsonDeserialize(using = AuthTextDeserializer.class) String attemptId,
+            @JsonDeserialize(using = InvitationIdDeserializer.class) @Positive Long invitationId) {
         /** 시도 값을 진단 문자열에서 제외합니다. */
         @Override
         public String toString() {

@@ -52,6 +52,7 @@ class GoogleAuthIntegrationTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final LinkedBlockingQueue<String> googleLinks = new LinkedBlockingQueue<>();
+    private final LinkedBlockingQueue<String> googleHtml = new LinkedBlockingQueue<>();
 
     @LocalServerPort
     private int port;
@@ -78,7 +79,8 @@ class GoogleAuthIntegrationTest {
                 .scope("openid").build());
         doAnswer(invocation -> {
             String body = invocation.getArgument(2, String.class);
-            if (body.contains("/signup/google/confirm#token=")) {
+            if (body.contains("/signup/google/confirm")) {
+                googleHtml.offer(invocation.getArgument(3, String.class));
                 googleLinks.offer(body.substring(body.lastIndexOf("#token=") + 7));
             }
             return null;
@@ -202,6 +204,90 @@ class GoogleAuthIntegrationTest {
                 "/profile-setup?google=linked");
     }
 
+    @Test
+    void cancellingOrReplayingACallbackCannotIssueASession() throws Exception {
+        Attempt attempt = loginAttempt();
+        HttpResponse<String> cancelled = send(request("/callback?state=" + attempt.state() + "&error=access_denied")
+                .header("Cookie", attempt.cookie()).GET().build());
+        assertRedirect(cancelled, "/?google=cancelled");
+        assertThat(cancelled.headers().allValues("Set-Cookie")).isEmpty();
+        assertRedirect(callback(attempt, "replayed", null), "/?google=failed");
+        assertThat(send(completion(attempt, REVISION, prepare(), null)).statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void linkCancellationWrongEmailAndAlreadyLinkedSubjectPreserveTheOriginalSession() throws Exception {
+        String address = "link-target@gmail.com";
+        String other = "link-other@gmail.com";
+        jdbc.update("INSERT INTO users (email, password_hash, name, created_at) VALUES (?, 'fixture-hash', 'Test', NOW())",
+                address);
+        long id = jdbc.queryForObject("SELECT user_id FROM users WHERE email = ?", Long.class, address);
+        SessionGrant owner = sessions.issue(prepare(), sessions.captureReplacement(null), id, "EMAIL_PASSWORD");
+        String cookie = "yms_session=" + owner.browserCookie();
+        Attempt cancel = linkAttempt(owner);
+        assertRedirect(send(request("/callback?state=" + cancel.state() + "&error=access_denied")
+                .header("Cookie", cookies(cancel.cookie(), cookie)).GET().build()), "/profile-setup?google=link_cancelled");
+
+        stubIdentity("other", "taken-subject", other, true);
+        assertRedirect(callback(linkAttempt(owner), "other", cookie), "/profile-setup?google=link_failed");
+        Attempt signup = loginAttempt();
+        assertRedirect(callback(signup, "other", null), "/?google=complete");
+        assertThat(send(completion(signup, REVISION, prepare(), null)).statusCode()).isEqualTo(200);
+        stubIdentity("renamed-other", "taken-subject", address, true);
+        assertRedirect(callback(linkAttempt(owner), "renamed-other", cookie), "/profile-setup?google=link_failed");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM google_identities WHERE user_id = ?", Integer.class, id))
+                .isZero();
+        assertThat(sessions.authenticateBearer("Bearer " + owner.accessToken()).userId()).isEqualTo(id);
+    }
+
+    @Test
+    void invalidInvitationNumbersDoNotConsumeGoogleCompletion() throws Exception {
+        stubIdentity("invalid-id", "invalid-id-subject", "id-check@gmail.com", true);
+        Attempt attempt = loginAttempt();
+        assertRedirect(callback(attempt, "invalid-id", null), "/?google=complete");
+        String issuance = prepare();
+        for (Object invalid : List.of(0, -1, "1", 1.5)) {
+            HttpResponse<String> response = send(jsonPost("/complete",
+                    Map.of("attemptId", attempt.id(), "invitationId", invalid), REVISION, issuance)
+                    .header("Cookie", attempt.cookie()).build());
+            assertThat(response.statusCode()).isEqualTo(400);
+        }
+        assertThat(send(completion(attempt, REVISION, issuance, null)).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void externalGoogleMailOnlyCarriesTheRecipientsPendingInvitation() throws Exception {
+        String recipient = "invited-google@example.net";
+        jdbc.update("INSERT INTO users (email, name, created_at) VALUES ('mail-owner@example.net', 'Owner', NOW())");
+        jdbc.update("INSERT INTO workspaces (name, is_deleted, created_at) VALUES ('Google mail', FALSE, NOW())");
+        long workspace = jdbc.queryForObject("SELECT workspace_id FROM workspaces WHERE name = 'Google mail'", Long.class);
+        jdbc.update("""
+                INSERT INTO workspace_members (workspace_id, user_id, workspace_role, status, joined_at, created_at)
+                SELECT ?, user_id, 'OWNER', 'ACTIVE', NOW(), NOW() FROM users WHERE email = 'mail-owner@example.net'
+                """, workspace);
+        jdbc.update("""
+                INSERT INTO workspace_invitations (workspace_id, email, invited_by_member_id, status, sent_at, expires_at)
+                SELECT workspace_id, ?, workspace_member_id, 'PENDING', UTC_TIMESTAMP(), UTC_TIMESTAMP() + INTERVAL 1 DAY
+                  FROM workspace_members
+                 WHERE workspace_id = ?
+                """, recipient, workspace);
+        long id = jdbc.queryForObject("SELECT workspace_invitation_id FROM workspace_invitations WHERE workspace_id = ?",
+                Long.class, workspace);
+        for (String email : List.of(recipient, "uninvited-google@example.net")) {
+            stubIdentity("external-mail", "subject-" + email, email, false);
+            Attempt attempt = loginAttempt();
+            assertRedirect(callback(attempt, "external-mail", null), "/?google=complete");
+            HttpResponse<String> response = send(jsonPost("/complete",
+                    Map.of("attemptId", attempt.id(), "invitationId", id), REVISION, prepare())
+                    .header("Cookie", attempt.cookie()).build());
+            assertThat(response.statusCode()).isEqualTo(202);
+            String expected = email.equals(recipient) ? "?invitationId=" + id : "";
+            assertThat(googleHtml.poll(10, TimeUnit.SECONDS))
+                    .contains("href=\"" + ORIGIN + "/signup/google/confirm" + expected + "#token=");
+            assertThat(countUsers(email)).isZero();
+        }
+    }
+
     private void stubIdentity(String code, String subject, String email, boolean trusted) {
         when(oidc.authenticate(any(), org.mockito.ArgumentMatchers.eq(code), anyString()))
                 .thenReturn(new GoogleIdentity(ISSUER, subject, email, "테스터", trusted));
@@ -249,7 +335,7 @@ class GoogleAuthIntegrationTest {
         return send(request.build());
     }
 
-    private HttpRequest.Builder jsonPost(String route, Map<String, String> body, String revision, String issuance) {
+    private HttpRequest.Builder jsonPost(String route, Map<String, ?> body, String revision, String issuance) {
         return request(route).header("X-YMS-Auth-Revision", revision).header("X-YMS-Session-Issuance", issuance)
                 .header("Content-Type", "application/json").POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(body)));
     }

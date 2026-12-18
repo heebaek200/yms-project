@@ -6,7 +6,7 @@ type Profile = Pick<AuthUser, 'name' | 'roles'>;
 
 /** 로그인 세션에 연결된 사용자만 조회한다. */
 export function getProfile() {
-    return requestApi<Profile>({ url: '/users/me/profile' }).catch(toApiFailureResponse);
+    return requestApi<Profile & { googleLinked: boolean }>({ url: '/users/me/profile' }).catch(toApiFailureResponse);
 }
 
 /** 최초 역할 저장 여부는 서버 판정값을 사용한다. */
