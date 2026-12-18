@@ -5,6 +5,7 @@ import com.yms._core.error.ApiException;
 import com.yms.integration.google.GoogleIdentity;
 import com.yms.integration.mail.MailGateway;
 import com.yms.user.service.UserLookupService;
+import com.yms.workspace.repository.WorkspaceInvitationRepository;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Duration;
@@ -36,6 +37,7 @@ public class SignupMailService {
     private final SessionService sessions;
     private final UserLookupService users;
     private final MailGateway mail;
+    private final WorkspaceInvitationRepository invitations;
     private final ApplicationEventPublisher events;
     private final TaskExecutor tasks;
     private final String origin;
@@ -47,13 +49,14 @@ public class SignupMailService {
                              SessionService sessions, UserLookupService users, MailGateway mail,
                              ApplicationEventPublisher events, @Qualifier("verificationMailExecutor") TaskExecutor tasks,
                              @Value("${yms.web-origin:${YMS_WEB_ORIGIN:http://localhost:5173}}") String origin,
-                             Clock clock, PlatformTransactionManager transactions) {
+                             Clock clock, PlatformTransactionManager transactions, WorkspaceInvitationRepository invitations) {
         this.limits = limits;
         this.tokens = tokens;
         this.googleCookies = googleCookies;
         this.sessions = sessions;
         this.users = users;
         this.mail = mail;
+        this.invitations = invitations;
         this.events = events;
         this.tasks = tasks;
         this.origin = origin;
@@ -65,10 +68,10 @@ public class SignupMailService {
 
     /** Accepts a regular signup request without revealing whether its address is registered. */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public void acceptEmail(String email, InetAddress source) {
+    public void acceptEmail(String email, InetAddress source, Long invitationId) {
         String normalizedEmail = normalize(email);
         limits.reserveSignupMail(normalizedEmail, source);
-        events.publishEvent(new ReservedMail(normalizedEmail, null, null, null, clock.instant()));
+        events.publishEvent(new ReservedMail(normalizedEmail, null, null, null, clock.instant(), invitationId));
     }
 
     /** Accepts a verified OAuth result that still needs ownership verification by email. */
@@ -83,7 +86,7 @@ public class SignupMailService {
         limits.reserveSignupMail(normalizedEmail, source);
         String cookie = googleCookies.reuseOrCreate(previousCookie, identity);
         sessions.finishWithoutSession(issuanceToken);
-        events.publishEvent(new ReservedMail(normalizedEmail, identity, cookie, revision, clock.instant()));
+        events.publishEvent(new ReservedMail(normalizedEmail, identity, cookie, revision, clock.instant(), null));
         return new BrowserCookie(cookie, SignupTokenService.LIFETIME);
     }
 
@@ -100,20 +103,25 @@ public class SignupMailService {
     private void dispatch(ReservedMail request) {
         try {
             boolean google = request.google() != null;
-            String token = tokenWrites.execute(status -> {
+            String link = tokenWrites.execute(status -> {
                 // 가입 완료와 같은 주소 잠금으로 계정 확인과 새 링크 저장을 직렬화합니다.
                 limits.lockSignupAddress(request.email());
                 if (users.existsByEmail(request.email())) {
                     return null;
                 }
-                return google ? tokens.issueGoogle(request.google(), request.cookie(), request.revision(),
-                        request.reservedAt()) : tokens.issueEmail(request.email());
+                if (google) {
+                    return origin + "/signup/google/confirm#token=" + tokens.issueGoogle(request.google(),
+                            request.cookie(), request.revision(), request.reservedAt());
+                }
+                // 접수 응답에는 초대 유무를 드러내지 않고 검증된 번호만 메일로 전달합니다.
+                Long id = request.invitationId();
+                String query = id != null && invitations.isPendingForEmail(id, request.email(), clock.instant())
+                        ? "?invitationId=" + id : "";
+                return origin + "/signup/confirm" + query + "#token=" + tokens.issueEmail(request.email());
             });
-            if (token == null) {
+            if (link == null) {
                 return;
             }
-            String path = google ? "/signup/google/confirm" : "/signup/confirm";
-            String link = origin + path + "#token=" + token;
             mail.deliver(request.email(), "YMS 가입 이메일 확인", SignupMailContent.text(link),
                     SignupMailContent.html(link));
         } catch (RuntimeException exception) {
@@ -142,7 +150,8 @@ public class SignupMailService {
         }
     }
 
-    record ReservedMail(String email, GoogleIdentity google, String cookie, String revision, Instant reservedAt) {
+    record ReservedMail(String email, GoogleIdentity google, String cookie, String revision, Instant reservedAt,
+                        Long invitationId) {
         @Override
         public String toString() {
             return "ReservedMail";

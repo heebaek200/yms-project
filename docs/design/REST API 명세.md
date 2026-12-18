@@ -170,18 +170,19 @@ POST /api/auth/signup
 | 필드 | 타입 | 필수 | 제약 |
 | --- | --- | --- | --- |
 | email | String | Y | null 불가, 이메일 형식, 최대 255자 |
+| invitationId | Number | N | 양의 정수. 초대 경유 가입·재발송 시 전달하며 생략 또는 null 가능 |
 
 가입·로그인·초대는 [동일한 이메일 정규화와 비교 규칙](데이터베이스%20설계%20및%20ERD.md#41-users)을 사용합니다. 요청 화면의 메일 다시 보내기는 같은 API를 사용합니다. 가입된 주소와 신규 주소에 같은 접수·제한 응답을 반환하며 신규 주소에만 확인 메일을 보냅니다. 이 요청으로 계정이나 세션을 생성하지 않습니다.
 
 `202 Accepted` 응답은 `application/json`이며 `success: true`, `message: "입력한 주소에서 가입 확인 메일을 확인해 주세요."`, `data: null`을 반환합니다.
 
-오류는 이메일 형식 오류 시 `400 INVALID_INPUT_VALUE`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`, 요청을 접수할 수 없는 서비스 장애 시 `503 SERVICE_UNAVAILABLE`입니다.
+오류는 이메일 또는 초대 ID 형식 오류 시 `400 INVALID_INPUT_VALUE`, 요청 제한 초과 시 `429 AUTH_RATE_LIMITED`, 요청을 접수할 수 없는 서비스 장애 시 `503 SERVICE_UNAVAILABLE`입니다.
 
 ### 3.1.1. 이메일 확인 및 가입 완료
 
 POST /api/auth/signup/confirm
 
-메일 링크는 `/signup/confirm#token=<token>`으로 연결합니다. 화면에 진입하는 동작은 토큰을 소비하지 않습니다.
+메일 발급 시 요청한 초대가 가입 이메일과 일치하는 유효한 대기 초대이면 `/signup/confirm?invitationId={invitationId}#token=<token>`으로 연결합니다. 그 외에는 `/signup/confirm#token=<token>`을 사용합니다. 초대 유효 여부는 접수 응답에 노출하지 않으며 링크를 열기만 해서는 토큰을 소비하지 않습니다.
 
 요청 `application/json`:
 

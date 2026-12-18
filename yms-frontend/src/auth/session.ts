@@ -8,12 +8,6 @@ const issuanceHeader = 'X-YMS-Session-Issuance';
 const contextHeader = 'X-YMS-Session-Context';
 const unsupported = '저장소와 Web Locks를 허용한 브라우저에서 HTTPS 또는 localhost로 열어 주세요.';
 let revision = '';
-// 같은 탭에서 취소한 발급 시도만 익명 복원 후 이어갈 수 있다.
-let cancelledSignup: {
-    revision: string;
-    issuance: string;
-    resume: (previous: string, next: string) => void;
-} | undefined;
 
 /** 서버가 확정한 오류와 응답 유실을 구분한다. */
 export class AuthFailure extends Error {
@@ -85,13 +79,8 @@ async function recover(): Promise<void> {
     }
     if (shared !== localStorage.getItem(REVISION)) return recover();
     const wasAnonymous = localStorage.getItem(SIGNED_OUT) === shared;
-    const cancelled = cancelledSignup;
-    cancelledSignup = undefined;
     if (pending || !shared || !/^[A-Za-z0-9_-]{22}$/.test(shared) || wasAnonymous !== (session === null)) {
         rotate(!session);
-        if (cancelled && cancelled.issuance === pending && cancelled.revision === shared && wasAnonymous && !session) {
-            cancelled.resume(shared, revision);
-        }
     } else revision = shared;
     localStorage.removeItem(PENDING);
     publish(session);
@@ -139,8 +128,7 @@ export async function syncOnboarding(signal: string | null) {
 
 /** 로그인·가입 완료·로그아웃을 같은 출처의 모든 탭에서 한 번에 하나만 처리한다. */
 export async function changeSession(
-    path: 'login' | 'signup/confirm' | 'logout', body?: object, signal?: AbortSignal,
-    resumeSignup?: (previous: string, next: string) => void
+    path: 'login' | 'signup/confirm' | 'logout', body?: object, signal?: AbortSignal
 ) {
     const expected = revision;
     const before = current().session;
@@ -154,7 +142,6 @@ export async function changeSession(
             void restore();
             throw new AuthFailure('CHANGED', '로그인 상태가 변경되었습니다. 다시 확인해 주세요.');
         }
-        let issuance: string | undefined;
         try {
             let session: Session | null = null;
             if (path === 'logout') {
@@ -163,7 +150,6 @@ export async function changeSession(
                 await authPost(path, undefined, { [contextHeader]: before.sessionContext });
             } else {
                 const { issuanceToken } = await authPost<{ issuanceToken: string }>('session-issuance', undefined, {}, signal);
-                issuance = issuanceToken;
                 localStorage.setItem(PENDING, issuanceToken);
                 // 링크가 교체되면 미확정 시도를 정리하고 이전 응답을 새 화면에 반영하지 않는다.
                 signal?.throwIfAborted();
@@ -177,9 +163,6 @@ export async function changeSession(
             if (error instanceof AuthFailure && error.code !== 'AUTH_SESSION_CHANGED') {
                 localStorage.removeItem(PENDING);
             } else {
-                if (path === 'signup/confirm' && signal?.aborted && issuance && resumeSignup) {
-                    cancelledSignup = { revision: expected, issuance, resume: resumeSignup };
-                }
                 void restore();
             }
             throw error;

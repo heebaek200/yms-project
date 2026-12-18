@@ -148,32 +148,43 @@ test('a confirmation link cannot silently replace an authenticated account', asy
     assert.equal(store.current().session, user);
 });
 
-test('same-tab signup carries only a validated invitation ID through email confirmation', async () => {
+test('a signup link opened after closing the request tab restores the invitation without tab storage', async () => {
     const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
-    fetch.mock.mockImplementation(async url => {
-        if (url.endsWith('/signup')) return reply(null);
+    fetch.mock.mockImplementation(async (url, options) => {
+        if (url.endsWith('/signup')) {
+            assert.deepEqual(JSON.parse(options.body), { email: 'member@example.test', invitationId: 42 });
+            return reply(null);
+        }
         if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt' });
         return reply(user);
     });
     await signup.requestSignup('member@example.test', '?invitationId=42&redirect=other');
-    assert.doesNotMatch(JSON.stringify([...sessionStorage.items]), /member|redirect/);
+    assert.equal(sessionStorage.items.size, 0);
     const confirmation = await vite.ssrLoadModule('/src/auth/signup.ts?mail');
-    const path = await confirmation.confirmSignup({ name: '회원', password: 'example', token: 'a'.repeat(43) });
+    const browser = new EventTarget();
+    browser.location = new URL('https://yms.example/signup/confirm?invitationId=42&redirect=other#token=' + 'a'.repeat(43));
+    browser.history = { replaceState: (_, __, path) => { browser.location = new URL(path, browser.location); } };
+    const links = confirmation.createConfirmationLinks(browser);
+    const { token, signal } = links.snapshot();
+    assert.equal(browser.location.href, 'https://yms.example/signup/confirm?invitationId=42');
+    assert.equal(token, 'a'.repeat(43));
+    const path = await confirmation.confirmSignup({ name: '회원', password: 'example', token }, signal, browser.location.search);
     assert.equal(path, '/workspaces?invitationId=42');
     assert.equal(sessionStorage.items.size, 0);
+    links.dispose();
 });
 
-test('stale, malformed and expired signup destinations cannot carry over', async () => {
+test('malformed, duplicate and unsafe invitation IDs are never sent or used as destinations', async () => {
     const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
-    fetch.mock.mockImplementation(async () => reply(null));
-    await signup.requestSignup('member@example.test', '?invitationId=42/other');
-    assert.equal(signup.signupDestination(), '/');
-    await signup.requestSignup('member@example.test', '?invitationId=42');
-    assert.equal(signup.signupDestination(Date.now() + 7 * 86400000), '/');
-    await signup.requestSignup('member@example.test', '?invitationId=42');
-    localStorage.setItem(auth.REVISION, 'c'.repeat(22));
-    assert.equal(signup.signupDestination(), '/');
-    assert.equal(sessionStorage.items.size, 0);
+    fetch.mock.mockImplementation(async (_, options) => {
+        assert.deepEqual(JSON.parse(options.body), { email: 'member@example.test' });
+        return reply(null);
+    });
+    for (const query of ['?invitationId=42/other', '?invitationId=1&invitationId=2', '?invitationId=0',
+        '?invitationId=9007199254740992', '?redirect=other']) {
+        assert.equal(signup.invitationId(query), '');
+        await signup.requestSignup('member@example.test', query);
+    }
 });
 
 test('confirmation offers both choices without exposing a token or activating signup', async () => {
@@ -247,41 +258,40 @@ test('switching confirmation links during issuance prevents submission of the su
     assert.ok(!fetch.mock.calls.some(c => c.arguments[0].endsWith('/signup/confirm')));
 });
 
-test('resending on the confirmation page preserves an active invitation but a new signup clears it', async () => {
+test('a normal confirmation never uses a previous invitation stored in the tab', async () => {
     const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
-    fetch.mock.mockImplementation(async () => reply(null));
-    await signup.requestSignup('a@example.test', '?invitationId=42');
-    await signup.requestSignup('a@example.test', '', true);
-    assert.equal(signup.signupDestination(), '/workspaces?invitationId=42');
-    await signup.requestSignup('other@example.test', '');
-    assert.equal(signup.signupDestination(), '/');
+    sessionStorage.setItem('yms-signup-invitation', JSON.stringify({
+        id: '42', revision: localStorage.getItem(auth.REVISION), expires: Date.now() + 60000
+    }));
+    fetch.mock.mockImplementation(async url => url.endsWith('/session-issuance')
+        ? reply({ issuanceToken: 'attempt' }) : reply(user));
+    assert.equal(await signup.confirmSignup({ token: 'b'.repeat(43) }), '/');
 });
 
-test('an expired confirmation at 31 minutes allows resend without extending the invitation deadline', async t => {
+test('resending after expiry asks the server to revalidate the invitation from the mail link', async () => {
     const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
-    const start = Date.now();
-    const clock = t.mock.method(Date, 'now', () => start);
+    const query = '?invitationId=42';
     let attempts = 0;
     fetch.mock.mockImplementation(async (url, options) => {
-        if (url.endsWith('/signup')) return reply(null);
+        if (url.endsWith('/signup')) {
+            assert.deepEqual(JSON.parse(options.body), { email: 'a@example.test', invitationId: 42 });
+            return reply(null);
+        }
         if (url.endsWith('/session-issuance')) return reply({ issuanceToken: 'attempt-' + ++attempts });
         if (JSON.parse(options.body).token === 'a'.repeat(43)) {
             return Response.json({ success: false, errorCode: 'INVALID_SIGNUP_TOKEN' }, { status: 400 });
         }
         return reply(user);
     });
-    await signup.requestSignup('a@example.test', '?invitationId=42');
-    clock.mock.mockImplementation(() => start + 31 * 60000);
-    await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }), { code: 'INVALID_SIGNUP_TOKEN' });
-    await signup.requestSignup('a@example.test', '', true);
-    assert.equal(JSON.parse(sessionStorage.getItem('yms-signup-invitation')).expires, start + 7 * 86400000);
-    const path = await signup.confirmSignup({ token: 'b'.repeat(43) });
+    await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, undefined, query), { code: 'INVALID_SIGNUP_TOKEN' });
+    await signup.requestSignup('a@example.test', query);
+    const path = await signup.confirmSignup({ token: 'b'.repeat(43) }, undefined, query);
     assert.equal(path, '/workspaces?invitationId=42');
     assert.equal(sessionStorage.items.size, 0);
 });
 
 for (const restored of [null, user]) {
-    test('replacing an in-flight signup link ' + (restored ? 'discards the invitation on login' : 'keeps the anonymous invitation'), async () => {
+    test('replacing an in-flight signup link ' + (restored ? 'stops on login' : 'uses the replacement invitation'), async () => {
         const signup = await vite.ssrLoadModule('/src/auth/signup.ts');
         const controller = new AbortController();
         const initial = localStorage.getItem(auth.REVISION);
@@ -301,18 +311,15 @@ for (const restored of [null, user]) {
             assert.equal(JSON.parse(options.body).token, 'b'.repeat(43));
             return reply(user);
         });
-        await signup.requestSignup('a@example.test', '?invitationId=42');
-        await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, controller.signal), { name: 'AbortError' });
+        await assert.rejects(signup.confirmSignup({ token: 'a'.repeat(43) }, controller.signal, '?invitationId=41'),
+            { name: 'AbortError' });
         await auth.restore();
         assert.notEqual(localStorage.getItem(auth.REVISION), initial);
         assert.equal(localStorage.getItem('yms-auth-pending'), null);
         assert.deepEqual(store.current().session, restored);
-        if (restored) {
-            assert.equal(signup.signupDestination(), '/');
-            await assert.rejects(signup.confirmSignup({ token: 'b'.repeat(43) }), { code: 'SIGNED_IN' });
-        } else {
-            assert.equal(await signup.confirmSignup({ token: 'b'.repeat(43) }), '/workspaces?invitationId=42');
-        }
+        const replacement = signup.confirmSignup({ token: 'b'.repeat(43) }, undefined, '?invitationId=42');
+        if (restored) await assert.rejects(replacement, { code: 'SIGNED_IN' });
+        else assert.equal(await replacement, '/workspaces?invitationId=42');
         assert.equal(sessionStorage.items.size, 0);
     });
 }

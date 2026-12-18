@@ -20,6 +20,7 @@ import com.yms.auth.service.SignupMailService.ReservedMail;
 import com.yms.integration.google.GoogleIdentity;
 import com.yms.integration.mail.MailGateway;
 import com.yms.user.service.UserLookupService;
+import com.yms.workspace.repository.WorkspaceInvitationRepository;
 import java.net.InetAddress;
 import java.time.Clock;
 import java.time.Instant;
@@ -57,7 +58,8 @@ class SignupMailServiceTest {
     private final PlatformTransactionManager transactions = mock(PlatformTransactionManager.class);
     private final Queue<Runnable> mailbox = new ArrayDeque<>();
     private final SignupMailService service = new SignupMailService(limits, tokens, mock(GoogleSignupCookie.class),
-            mock(SessionService.class), users, mail, events, mailbox::add, ORIGIN, Clock.systemUTC(), transactions);
+            mock(SessionService.class), users, mail, events, mailbox::add, ORIGIN, Clock.systemUTC(), transactions,
+            mock(WorkspaceInvitationRepository.class));
 
     @BeforeEach
     void openTokenTransaction() {
@@ -69,8 +71,8 @@ class SignupMailServiceTest {
         when(users.existsByEmail(REGISTERED)).thenReturn(true);
         when(tokens.issueEmail(NEW_ADDRESS)).thenReturn("test-link-token");
 
-        assertThatCode(() -> service.acceptEmail(" Known@Example.com ", SOURCE)).doesNotThrowAnyException();
-        assertThatCode(() -> service.acceptEmail(NEW_ADDRESS, SOURCE)).doesNotThrowAnyException();
+        assertThatCode(() -> service.acceptEmail(" Known@Example.com ", SOURCE, null)).doesNotThrowAnyException();
+        assertThatCode(() -> service.acceptEmail(NEW_ADDRESS, SOURCE, null)).doesNotThrowAnyException();
         verify(limits).reserveSignupMail(REGISTERED, SOURCE);
         verify(limits).reserveSignupMail(NEW_ADDRESS, SOURCE);
         verifyNoInteractions(users, tokens, mail);
@@ -106,7 +108,7 @@ class SignupMailServiceTest {
         Instant reserved = Instant.parse("2026-12-12T07:00:00Z");
         when(tokens.issueGoogle(google, "cookie", "revision", reserved)).thenReturn("google-link-token");
 
-        service.afterCommit(new ReservedMail(NEW_ADDRESS, google, "cookie", "revision", reserved));
+        service.afterCommit(new ReservedMail(NEW_ADDRESS, google, "cookie", "revision", reserved, null));
         mailbox.remove().run();
 
         InOrder delivery = inOrder(transactions, limits, users, tokens, mail);
@@ -126,7 +128,7 @@ class SignupMailServiceTest {
         doThrow(new ApiException(ApiErrorCode.SERVICE_UNAVAILABLE)).when(mail).deliver(eq(NEW_ADDRESS),
                 eq("YMS 가입 이메일 확인"), contains("test-link-token"), contains("test-link-token"));
 
-        service.acceptEmail(NEW_ADDRESS, SOURCE);
+        service.acceptEmail(NEW_ADDRESS, SOURCE, null);
         ArgumentCaptor<ReservedMail> event = ArgumentCaptor.forClass(ReservedMail.class);
         verify(events).publishEvent(event.capture());
         service.afterCommit(event.getValue());

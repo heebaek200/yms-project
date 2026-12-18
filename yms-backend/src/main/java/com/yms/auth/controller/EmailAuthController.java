@@ -37,7 +37,7 @@ public class EmailAuthController {
     @PostMapping("/signup")
     public ResponseEntity<ApiResponse<Void>> signup(@Valid @RequestBody EmailSignupRequest input,
             HttpServletRequest request) {
-        auth.requestSignup(input.email(), AuthHttpSupport.clientIp(request));
+        auth.requestSignup(input.email(), input.invitationId(), AuthHttpSupport.clientIp(request));
         return ResponseEntity.status(HttpStatus.ACCEPTED).body(ApiResponse.success(SIGNUP_ACCEPTED, null));
     }
 
