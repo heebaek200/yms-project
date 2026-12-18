@@ -3,7 +3,7 @@ import { useLocation, useSearchParams } from 'react-router';
 import {
     confirmWorkspaceSettlement, createWorkspaceSettlement, deleteWorkspaceSettlementDraft, getWorkspaceSettlement,
     listWorkspaceSettlements, markWorkspaceSettlementPaid, recalculateWorkspaceSettlement
-} from '../api/settlements/settlements';
+} from '../api/rest/settlements';
 import FeedbackMessage from '../components/common/FeedbackMessage';
 import ModalDialog from '../components/common/ModalDialog';
 import SettlementCreateForm from '../components/settlements/SettlementCreateForm';

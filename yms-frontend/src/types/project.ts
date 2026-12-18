@@ -27,6 +27,7 @@ export type ProjectAccessRole =
     | 'WORKSPACE_OWNER';
 
 export type ProjectMemberSummary = {
+    projectMemberId?: number;
     workspaceMemberId: number;
     userId: number;
     name: string;
@@ -67,6 +68,7 @@ export type ProjectMemberHistoryItem = {
 };
 
 export type ProjectMemberListData = {
+    version?: number;
     projectId: number;
     projectTitle: string;
     channelName: string;
@@ -203,6 +205,7 @@ export type DefaultRateChangeConfirmation = {
 };
 
 export type ProjectSummary = {
+    version?: number;
     projectId: number;
     title: string;
     content: string | null;

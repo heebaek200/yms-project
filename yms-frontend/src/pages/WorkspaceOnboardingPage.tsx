@@ -1,20 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 
 import {
     createWorkspace,
-    type CreateWorkspaceRequest
-} from '../api/workspaces/workspaces';
-import {
+    type CreateWorkspaceRequest,
     acceptWorkspaceInvitation,
     getPendingWorkspaceInvitations,
-    rejectWorkspaceInvitation
-} from '../api/workspaces/invitations';
-import {
+    rejectWorkspaceInvitation,
     getWorkspaceMemberDepartureImpact,
-    getWorkspaceMembers,
+    getSelf,
     leaveWorkspace
-} from '../api/workspaces/members';
+} from '../api/rest/workspace';
 import Brand from '../components/common/Brand';
 import FeedbackMessage, {
     type FeedbackMessageType
@@ -37,7 +33,7 @@ import type {
     WorkspaceDepartureImpact,
     WorkspaceOwnedProjectImpact
 } from '../types/workspaceSettings';
-import { broadcastWorkspaceInvalidation } from '../workspace/workspaceSelectionStorage';
+import { notifyAccessLoss } from '../workspace/workspaceSelectionStorage';
 
 import './WorkspaceOnboardingPage.css';
 
@@ -127,7 +123,9 @@ function WorkspaceOnboardingPage() {
      * Workspace 목록 오류와 독립적으로 처리해 한 영역의 실패가 다른 영역을 가리지 않게 합니다.
      * 조회 실패 시 기존 목록을 비우고 해당 영역에 재시도 가능한 오류를 표시합니다.
      */
+    const invitationRevision = useRef(0);
     const loadInvitations = useCallback(async () => {
+        const revision = ++invitationRevision.current;
         if (!user) {
             setInvitations([]);
             setIsInvitationLoading(false);
@@ -138,14 +136,15 @@ function WorkspaceOnboardingPage() {
             setIsInvitationLoading(true);
             setInvitationLoadError('');
 
-            const response = await getPendingWorkspaceInvitations(user.email);
-            setInvitations(response.data);
+            const response = await getPendingWorkspaceInvitations();
+            if (revision === invitationRevision.current) setInvitations(response);
         } catch (error) {
             console.error(error);
+            if (revision !== invitationRevision.current) return;
             setInvitations([]);
             setInvitationLoadError('대기 중인 초대를 불러오지 못했습니다.');
         } finally {
-            setIsInvitationLoading(false);
+            if (revision === invitationRevision.current) setIsInvitationLoading(false);
         }
     }, [user]);
 
@@ -182,6 +181,7 @@ function WorkspaceOnboardingPage() {
 
     useEffect(() => {
         void loadInvitations();
+        return () => { invitationRevision.current += 1; };
     }, [loadInvitations]);
 
     /**
@@ -211,19 +211,13 @@ function WorkspaceOnboardingPage() {
         setIsDepartureLoading(true);
 
         try {
-            const memberResponse = await getWorkspaceMembers(workspace.workspaceId, {
-                status: 'ACTIVE'
-            });
-            const self = memberResponse.data.find(member => (
-                member.email.toLocaleLowerCase() === user.email.toLocaleLowerCase()
-            ));
-            if (!self) throw new Error('ACTIVE workspace member not found');
-            setDepartureActorUserId(self.userId);
+            const { myWorkspaceMemberId } = await getSelf(workspace.workspaceId);
+            setDepartureActorUserId(user.userId);
 
             const impactResponse = await getWorkspaceMemberDepartureImpact(
                 workspace.workspaceId,
-                self.workspaceMemberId,
-                self.userId
+                myWorkspaceMemberId,
+                user.userId
             );
             if (!impactResponse.success) {
                 setDepartureError(impactResponse.message);
@@ -318,7 +312,7 @@ function WorkspaceOnboardingPage() {
                 return;
             }
 
-            broadcastWorkspaceInvalidation(
+            notifyAccessLoss(
                 user.userId,
                 departureWorkspace.workspaceId
             );
@@ -460,7 +454,7 @@ function WorkspaceOnboardingPage() {
             setInvitationProcessing(invitationId, true);
             setFeedback(null);
 
-            const response = await acceptWorkspaceInvitation(invitationId, user);
+            const response = await acceptWorkspaceInvitation(invitationId);
 
             if (!response.success) {
                 setFeedback({ type: 'error', message: response.message });
@@ -499,10 +493,7 @@ function WorkspaceOnboardingPage() {
             setInvitationProcessing(invitationId, true);
             setFeedback(null);
 
-            const response = await rejectWorkspaceInvitation(
-                invitationId,
-                user.email
-            );
+            const response = await rejectWorkspaceInvitation(invitationId);
 
             if (!response.success) {
                 setFeedback({ type: 'error', message: response.message });

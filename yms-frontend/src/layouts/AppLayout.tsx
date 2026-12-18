@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType } from 'react-router';
 import AppHeader from '../components/common/AppHeader';
 import NotificationProvider from '../contexts/NotificationContext';
@@ -12,6 +12,7 @@ import {
     replaceNotificationHistoryWorkspace
 } from '../navigation/notificationNavigationHistory';
 
+import { projectAccessEvent } from '../api/rest/request';
 import './AppLayout.css';
 
 /**
@@ -20,6 +21,24 @@ import './AppLayout.css';
  * 로그인·초기 설정 화면에서는 불필요한 알림 조회가 발생하지 않습니다.
  */
 function AppLayout() {
+    const { currentWorkspace } = useWorkspace();
+    const { pathname } = useLocation();
+    const navigate = useNavigate();
+    const [accessRevision, setAccessRevision] = useState(0);
+
+    // 접근이 회수된 프로젝트의 기존 작업 금액과 열린 편집창을 즉시 폐기한다.
+    useLayoutEffect(() => {
+        const projectId = Number(/^\/projects\/(\d+)(?:\/|$)/.exec(pathname)?.[1]);
+        if (!projectId) return;
+        const revoke = (event: Event) => {
+            const { id, denied } = (event as CustomEvent<{ id: number; denied: boolean }>).detail;
+            if (id !== projectId) return;
+            setAccessRevision(value => value + 1);
+            if (denied) void navigate('/projects', { replace: true });
+        };
+        window.addEventListener(projectAccessEvent, revoke);
+        return () => window.removeEventListener(projectAccessEvent, revoke);
+    }, [pathname, navigate]);
     return (
         <NotificationProvider>
             <div className="app-layout">
@@ -27,7 +46,7 @@ function AppLayout() {
 
                 <main className="app-main">
                     <NotificationHistoryBoundary>
-                        <Outlet />
+                        <Outlet key={currentWorkspace?.workspaceId + '-' + currentWorkspace?.myRole + '-' + accessRevision} />
                     </NotificationHistoryBoundary>
                 </main>
             </div>

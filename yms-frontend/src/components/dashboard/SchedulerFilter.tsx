@@ -1,4 +1,4 @@
-import type { ScheduleRoleFilter, ScheduleStatusFilter } from '../../api/dashboard/schedule';
+import type { ScheduleRoleFilter, ScheduleStatusFilter } from '../../api/rest/workspace';
 import type { ChannelSummary } from '../../types/workspace';
 import { PROFESSIONAL_ROLE_OPTIONS } from '../../professionalRoles';
 import { PROJECT_STATUS_LABELS } from '../../projectStatuses';

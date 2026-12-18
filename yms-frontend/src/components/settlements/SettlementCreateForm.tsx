@@ -1,5 +1,5 @@
 import { useEffect, useState, type SubmitEvent } from 'react';
-import { listSettlementCandidates } from '../../api/settlements/settlements';
+import { listSettlementCandidates } from '../../api/rest/settlements';
 import type { SettlementCandidate, SettlementDraftRequest, SettlementPeriod } from '../../types/settlement';
 import { formatMoney } from '../../utils/decimal';
 import FeedbackMessage from '../common/FeedbackMessage';

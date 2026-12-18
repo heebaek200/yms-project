@@ -7,17 +7,13 @@ import {
     type ReactNode
 } from 'react';
 
-import { getWorkspaces } from '../api/workspaces/workspaces';
-import {
-    invalidateMockWorkspaceMembership,
-    subscribeMockWorkspaceMembershipChanges,
-    subscribeMockWorkspaceRoleChanges
-} from '../api/workspaces/members';
+import { getWorkspaces } from '../api/rest/workspace';
+import { membershipEvent } from '../api/rest/request';
 import { useAuth } from './AuthContext';
 import type { WorkspaceSummary } from '../types/workspace';
 import {
     WORKSPACE_INVALIDATION_EVENT_KEY,
-    broadcastWorkspaceInvalidation,
+    notifyAccessLoss,
     clearCurrentWorkspaceSelection,
     loadWorkspaceSelectionCandidate,
     parseWorkspaceInvalidationEvent,
@@ -71,26 +67,25 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         try {
             setIsLoading(true);
 
-            // Mock에서도 로그인 사용자별 실제 멤버십과 제작팀 권한을 구분해 조회합니다.
-            const response = await getWorkspaces(user.userId);
+            const response = await getWorkspaces();
 
             if (requestId !== latestRequestIdRef.current) {
-                return response.data;
+                return response;
             }
 
-            workspacesRef.current = response.data;
-            setWorkspaces(response.data);
+            workspacesRef.current = response;
+            setWorkspaces(response);
 
             // 탭별 선택값 또는 마지막 선택값을 서버 기준 참여 목록으로 다시 검증합니다.
             const storedWorkspaceId = loadWorkspaceSelectionCandidate(
                 user.userId
             );
-            const storedWorkspace = response.data.find(
+            const storedWorkspace = response.find(
                 workspace => workspace.workspaceId === storedWorkspaceId
             );
 
             if (storedWorkspaceId !== null && !storedWorkspace) {
-                broadcastWorkspaceInvalidation(
+                notifyAccessLoss(
                     user.userId,
                     storedWorkspaceId
                 );
@@ -105,7 +100,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
 
             setErrorMessage(null);
             setInitializedUserId(user.userId);
-            return response.data;
+            return response;
         } catch (error) {
             if (requestId !== latestRequestIdRef.current) {
                 return [];
@@ -147,77 +142,51 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         void refreshWorkspaces();
     }, [isAuthenticated, refreshWorkspaces, user]);
 
-    // 역할만 바뀌면 탭별 선택을 보존하고, 다른 제작팀을 보고 있는 탭은 현재 화면을 유지합니다.
+    // 포커스 복귀와 권한 오류 시 현재 탭의 선택을 바꾸지 않고 멤버십만 대조한다.
     useEffect(() => {
-        if (!user) return;
-
-        return subscribeMockWorkspaceRoleChanges(user.userId, (workspaceId, myRole) => {
-            const current = workspacesRef.current.find(item => item.workspaceId === workspaceId);
-            if (!current || current.myRole === myRole) return;
-
-            const updated = workspacesRef.current.map(item => (
-                item.workspaceId === workspaceId ? { ...item, myRole } : item
-            ));
-            workspacesRef.current = updated;
-            setWorkspaces(updated);
-        });
-    }, [user]);
-
-    /**
-     * 다른 탭에서 확인한 Workspace 권한 상실을 현재 탭의 목록과 선택에 반영합니다.
-     * 같은 계정의 같은 Workspace를 사용 중일 때만 현재 선택을 해제합니다.
-     * 다른 Workspace에서 작업 중인 탭의 현재 컨텍스트는 그대로 유지합니다.
-     */
-    useEffect(() => {
-        if (!user) {
-            return;
-        }
-
-        const removeWorkspaceAccess = (workspaceId: number) => {
-            removeInvalidWorkspaceSelection(user.userId, workspaceId);
-            workspacesRef.current = workspacesRef.current.filter(workspace => workspace.workspaceId !== workspaceId);
-            setWorkspaces(workspaces => workspaces.filter(workspace => workspace.workspaceId !== workspaceId));
-            setCurrentWorkspaceId(currentId => currentId === workspaceId ? null : currentId);
-        };
-        /** 다른 탭의 재가입은 목록만 복구하고 현재 탭의 선택이나 작업 화면은 전환하지 않습니다. */
-        const restoreWorkspaceAccess = async (workspaceId: number) => {
-            const response = await getWorkspaces(user.userId).catch(() => null);
-            if (previousUserIdRef.current !== user.userId) return;
-            if (!response) {
-                setErrorMessage('제작팀 목록을 불러오지 못했습니다.');
-                return;
+        if (!user || user.profileSetupRequired || user.policyConsentRequired) return;
+        let active = true;
+        let pending = false;
+        const revalidate = async () => {
+            if (pending) return;
+            pending = true;
+            const revision = latestRequestIdRef.current;
+            try {
+                const next = await getWorkspaces();
+                if (!active || revision !== latestRequestIdRef.current) return;
+                const previous = workspacesRef.current;
+                const merged = next.map(item => previous.find(old => old.workspaceId === item.workspaceId
+                    && old.myRole === item.myRole && old.name === item.name
+                    && old.activeProjectCount === item.activeProjectCount) ?? item);
+                workspacesRef.current = merged;
+                setWorkspaces(merged);
+                for (const old of previous) {
+                    if (next.some(item => item.workspaceId === old.workspaceId)) continue;
+                    notifyAccessLoss(user.userId, old.workspaceId);
+                    setCurrentWorkspaceId(id => id === old.workspaceId ? null : id);
+                }
+            } catch {
+                if (active && revision === latestRequestIdRef.current) setErrorMessage('제작팀 접근 권한을 확인하지 못했습니다.');
+            } finally {
+                pending = false;
             }
-            const restored = response.data.find(item => item.workspaceId === workspaceId);
-            if (!restored) return;
-            const updated = [...workspacesRef.current.filter(item => item.workspaceId !== workspaceId), restored];
-            workspacesRef.current = updated;
-            setWorkspaces(updated);
         };
-        const unsubscribe = subscribeMockWorkspaceMembershipChanges(user.userId, removeWorkspaceAccess, restoreWorkspaceAccess);
-        const handleWorkspaceInvalidation = (event: StorageEvent) => {
-            if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) {
-                return;
-            }
-
-            const invalidation = parseWorkspaceInvalidationEvent(
-                event.newValue
-            );
-
-            if (!invalidation || invalidation.userId !== user.userId) {
-                return;
-            }
-
-            // 실제 API 전환 전에는 수신 탭의 메모리 Mock도 제거해 이후 재조회에서 복구되지 않게 합니다.
-            if (invalidateMockWorkspaceMembership(
-                invalidation.workspaceId, user.userId, invalidation.projectChanges, invalidation.invalidatedAt
-            )) removeWorkspaceAccess(invalidation.workspaceId);
+        const onStorage = (event: StorageEvent) => {
+            if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) return;
+            const change = parseWorkspaceInvalidationEvent(event.newValue);
+            if (change?.userId !== user.userId) return;
+            removeInvalidWorkspaceSelection(user.userId, change.workspaceId);
+            setCurrentWorkspaceId(id => id === change.workspaceId ? null : id);
+            void revalidate();
         };
-
-        window.addEventListener('storage', handleWorkspaceInvalidation);
-
+        window.addEventListener('focus', revalidate);
+        window.addEventListener(membershipEvent, revalidate);
+        window.addEventListener('storage', onStorage);
         return () => {
-            unsubscribe();
-            window.removeEventListener('storage', handleWorkspaceInvalidation);
+            active = false;
+            window.removeEventListener('focus', revalidate);
+            window.removeEventListener(membershipEvent, revalidate);
+            window.removeEventListener('storage', onStorage);
         };
     }, [user]);
 

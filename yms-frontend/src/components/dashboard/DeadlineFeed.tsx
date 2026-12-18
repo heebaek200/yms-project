@@ -1,7 +1,7 @@
 import {
     type TaskStatus,
     type TodayDeadline
-} from '../../api/dashboard/schedule';
+} from '../../api/rest/workspace';
 
 import './DeadlineFeed.css';
 

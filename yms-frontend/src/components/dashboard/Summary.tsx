@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import {
     getDashboardSummary,
     type DashboardSummaryData
-} from '../../api/dashboard/summary';
+} from '../../api/rest/workspace';
 import { isRetryableReadError } from '../../api/errors';
 import FeedbackMessage from '../common/FeedbackMessage';
 import type { DashboardRequestContext } from '../../api/dashboard/types';

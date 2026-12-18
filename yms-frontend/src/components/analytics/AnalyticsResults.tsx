@@ -1,17 +1,15 @@
 import type { CSSProperties, ReactNode } from 'react';
 import { Link } from 'react-router';
 
-import type { AnalyticsData } from '../../api/analytics/analytics';
-import { FINANCIAL_ENTRY_TYPES } from '../../api/finance/financialEntries';
+import type { AnalyticsData } from '../../api/rest/finance';
+import { FINANCIAL_ENTRY_TYPES } from '../../api/rest/finance';
 import { formatMoney, getDecimalSign, roundDecimal } from '../../utils/decimal';
 
 import './AnalyticsResults.css';
 
 type Financial = AnalyticsData['financial'];
-type PerformanceAggregate = AnalyticsData['contentMetrics']['current'];
 type ProjectRow = AnalyticsData['projects'][number];
 type ProjectGroupRow = AnalyticsData['projectGroups'][number];
-type PublicationSync = AnalyticsData['publicationSync'][number];
 
 const PROJECT_STATUS_LABELS: Record<string, string> = {
     PLANNING: '준비 중', EDITING: '편집 중', REVIEW: '검수 중',
@@ -19,12 +17,6 @@ const PROJECT_STATUS_LABELS: Record<string, string> = {
 };
 const GROUP_STATUS_LABELS: Record<string, string> = {
     PLANNING: '준비 중', ACTIVE: '진행 중', COMPLETED: '완료', CANCELLED: '취소'
-};
-const COMPLETENESS_LABELS: Record<PerformanceAggregate['completeness'], string> = {
-    COMPLETE: '집계 완료', PARTIAL: '부분 집계', UNAVAILABLE: '미집계'
-};
-const LIFECYCLE_LABELS: Record<string, string> = {
-    CURRENT: '현재 게시물', SUPERSEDED: '대체된 게시물', REMOVED: '게시 종료'
 };
 const REVENUE_TYPE_LABELS = Object.fromEntries(
     FINANCIAL_ENTRY_TYPES.REVENUE.map(item => [item.value, item.label])
@@ -38,21 +30,6 @@ function formatWon(value: string): string {
 /** 양수 손익에는 부호를 붙이고 0원과 음수는 저장된 부호를 그대로 표시합니다. */
 function formatSignedWon(value: string): string {
     return `${getDecimalSign(value) > 0 ? '+' : ''}${formatWon(value)}`;
-}
-
-/** ISO 8601 시각을 한국어 날짜·시간으로 표시합니다. */
-function formatDateTime(value: string | null): string {
-    if (!value) return '미확인';
-    const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return value;
-    return date.toLocaleString('ko-KR', {
-        year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
-    });
-}
-
-/** 집계값이 없을 때 0으로 오해하지 않도록 미집계 문구를 사용합니다. */
-function formatCount(value: number | null): string {
-    return value === null ? '미집계' : value.toLocaleString('ko-KR');
 }
 
 /** 차트 비율에만 사용할 절댓값을 만들며 화면 수치는 원본 소수 문자열로 표시합니다. */
@@ -247,77 +224,22 @@ function FinancialSources({ data }: { data: AnalyticsData }) {
     </section>;
 }
 
-/** 현재 또는 누적 콘텐츠 집계와 완전성·포함 수를 같은 카드에 표시합니다. */
-function PerformanceCard({ title, aggregate, secondary = false }: { title: string; aggregate: PerformanceAggregate; secondary?: boolean }) {
-    return <article className={`analytics-performance-card${secondary ? ' analytics-performance-card--secondary' : ''}`}>
-        <header><h3>{title}</h3><span className={`analytics-badge analytics-badge--${aggregate.completeness.toLowerCase()}`}>{COMPLETENESS_LABELS[aggregate.completeness]}</span></header>
-        <dl><div><dt>조회수</dt><dd>{formatCount(aggregate.viewCount)}</dd></div><div><dt>좋아요</dt><dd>{formatCount(aggregate.likeCount)}</dd></div><div><dt>댓글</dt><dd>{formatCount(aggregate.commentCount)}</dd></div><div><dt>예상 플랫폼 수익</dt><dd>{aggregate.estimatedPlatformRevenue === null ? '미집계' : formatWon(aggregate.estimatedPlatformRevenue)}</dd></div></dl>
-        <p>{aggregate.includedPublicationCount}개 포함 · {aggregate.missingPublicationCount}개 미집계</p>
-    </article>;
-}
-
-/** 게시물 동기화의 마지막 성공·시도와 오류를 게시물별로 표시합니다. */
-function PublicationSyncHistory({ rows }: { rows: PublicationSync[] }) {
-    return <section className="analytics-sync" aria-labelledby="analytics-sync-title"><h3 id="analytics-sync-title">게시물 동기화 상태</h3>
-        {rows.length === 0 ? <p className="analytics-empty">집계 대상 게시물이 없습니다.</p> : <ul>{rows.map(row => <li key={row.publicationId} className={row.syncStatus === 'ERROR' ? 'analytics-sync__error' : undefined}>
-            <div className="analytics-sync__identity"><div><strong>{row.contentTitle}</strong><span>{row.channelName} · {LIFECYCLE_LABELS[row.lifecycleStatus] ?? row.lifecycleStatus}</span><code>{row.youtubeVideoId}</code></div><span className={`analytics-badge ${row.syncStatus === 'ERROR' ? 'analytics-badge--error' : row.syncStatus === 'SUCCESS' ? 'analytics-badge--complete' : ''}`}>{row.syncStatus === 'ERROR' ? '확인 필요' : row.syncStatus === 'SUCCESS' ? '동기화 성공' : '미시도'}</span></div>
-            <dl><div><dt>마지막 성공</dt><dd>{formatDateTime(row.lastSuccessAt)}</dd></div><div><dt>마지막 시도</dt><dd>{formatDateTime(row.lastAttemptedAt)}</dd></div></dl>{row.lastErrorMessage && <p>{row.lastErrorMessage}</p>}
-        </li>)}</ul>}
-    </section>;
-}
-
-/** Project별 최신 누적·현재 콘텐츠 지표를 보조 정보로 표시합니다. */
-function ProjectPerformance({ metrics }: { metrics: ProjectRow['contentMetrics'] }) {
-    if (!metrics) return <p className="analytics-project-performance__empty">콘텐츠 성과 제외</p>;
-    return <div className="analytics-project-performance">{[
-        { label: '누적', aggregate: metrics.cumulative }, { label: '현재', aggregate: metrics.current }
-    ].map(row => <div key={row.label}><span>{row.label} · {COMPLETENESS_LABELS[row.aggregate.completeness]}</span><strong>조회수 {formatCount(row.aggregate.viewCount)}</strong><small>좋아요 {formatCount(row.aggregate.likeCount)} · 댓글 {formatCount(row.aggregate.commentCount)}</small></div>)}</div>;
-}
-
-/** 삭제되지 않은 Project의 상태·Channel·현재/누적 성과를 표시합니다. */
-function ProjectStatusRows({ projects }: { projects: ProjectRow[] }) {
-    if (projects.length === 0) return <p className="analytics-empty">필터에 일치하는 삭제되지 않은 Project가 없습니다.</p>;
-    return <ul className="analytics-project-list">{projects.map(project => <li key={project.projectId}>
-        <div className="analytics-project-list__identity"><ProjectName project={project} /><span>{project.channelName}</span><span className="analytics-badge">{PROJECT_STATUS_LABELS[project.status] ?? project.status}</span></div><ProjectPerformance metrics={project.contentMetrics} />
-    </li>)}</ul>;
-}
-
-/** 분석 단위에 맞춰 그룹별 비삭제 Project 수와 Project 성과를 표시합니다. */
-function ProjectOverview({ data }: { data: AnalyticsData }) {
-    const activeProjects = data.projects.filter(project => !project.deleted);
-    return <section className="analytics-section" aria-labelledby="analytics-project-overview-title">
-        <SectionHeader id="analytics-project-overview-title" title="프로젝트 현황" description="삭제 Project는 제외하고 현재 상태와 최신 콘텐츠 성과를 표시합니다." />
-        {data.scopeType === 'PROJECT' ? <ProjectStatusRows projects={activeProjects} /> : <div className="analytics-project-groups">{data.projectGroups.map(group => {
-            const projects = activeProjects.filter(project => project.projectGroupId === group.projectGroupId);
-            return <article key={group.projectGroupId}><header><div><h3><Link to={`/project-groups/${group.projectGroupId}`}>{group.name}</Link></h3><span>{GROUP_STATUS_LABELS[group.status] ?? group.status}</span></div><span className="analytics-badge">포함 Project {projects.length}개</span></header>
-                <div className="analytics-group-performance"><span>그룹 누적 조회수 <strong>{formatCount(group.contentMetrics.cumulative.viewCount)}</strong> · {COMPLETENESS_LABELS[group.contentMetrics.cumulative.completeness]}</span><span>그룹 현재 조회수 <strong>{formatCount(group.contentMetrics.current.viewCount)}</strong> · {COMPLETENESS_LABELS[group.contentMetrics.current.completeness]}</span></div><ProjectStatusRows projects={projects} />
-            </article>;
-        })}</div>}
-    </section>;
-}
-
 /** 결과의 주요 구역 제목과 데이터 범위 설명을 표시합니다. */
 function SectionHeader({ id, title, description }: { id: string; title: string; description: string }) {
     return <div className="analytics-section__header"><div><h2 id={id}>{title}</h2><p>{description}</p></div></div>;
 }
 
-/** SCR-12 응답을 재무 비교, 콘텐츠 성과, 프로젝트 현황 순서로 표시합니다. */
+/** SCR-12의 실제 재무 합계와 귀속별 내역을 표시합니다. */
 export default function AnalyticsResults({ data }: { data: AnalyticsData }) {
     return <div className="analytics-results">
         <ScopeNotice data={data} />
         <FinancialSummary financial={data.financial} />
         <section className="analytics-section" aria-labelledby="analytics-financial-title">
-            <SectionHeader id="analytics-financial-title" title="재무 비교" description="실제 발생 금액만 사용하며 예상 플랫폼 수익은 포함하지 않습니다." />
+            <SectionHeader id="analytics-financial-title" title="재무 비교" description="완료한 작업의 비용과 실제 등록한 비용·수익을 비교합니다." />
             <div className="analytics-chart-grid"><CostRevenueChart financial={data.financial} /><RevenueComposition data={data} /></div>
             <UnitComparison data={data} />
             {data.scopeType === 'PROJECT_GROUP' && <GroupDirectFinancial groups={data.projectGroups} />}
             <FinancialSources data={data} />
         </section>
-        <section className="analytics-section" aria-labelledby="analytics-content-title">
-            <SectionHeader id="analytics-content-title" title="콘텐츠 성과" description="최신 동기화 성과입니다. 선택 기간은 재무에만 적용됩니다." />
-            <div className="analytics-performance-grid"><PerformanceCard title="누적 게시 성과" aggregate={data.contentMetrics.cumulative} /><PerformanceCard title="현재 성과" aggregate={data.contentMetrics.current} secondary /></div>
-            <PublicationSyncHistory rows={data.publicationSync} />
-        </section>
-        <ProjectOverview data={data} />
     </div>;
 }

@@ -3,8 +3,6 @@ import { Link, useBlocker, useLocation, useNavigationType, useParams, useSearchP
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse, ApiResponse } from '../api/types';
-import { resolveProjectAccess } from '../api/projects/projectAccess';
-import { getProjectMemberId, readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import {
     changeProjectTaskStatus,
     createProjectTask,
@@ -14,10 +12,11 @@ import {
     getProjectTasks,
     restoreProjectTask,
     updateProjectTask,
-    type ProjectTaskRequestContext
-} from '../api/projects/projectTasks';
-import { getWorkspaceProject, updateWorkspaceProjectStatus } from '../api/projects/projects';
-import { getWorkspaceTaskTypes } from '../api/workspaces/taskTypes';
+    type ProjectTaskRequestContext,
+    getWorkspaceProject,
+    updateWorkspaceProjectStatus
+} from '../api/rest/projects';
+import { getWorkspaceTaskTypes } from '../api/rest/workspace';
 import CompositionSafeSearchInput from '../components/common/CompositionSafeSearchInput';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
 import FilterCard from '../components/common/FilterCard';
@@ -25,7 +24,6 @@ import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { shouldFocusNotificationTarget } from '../navigation/notificationNavigationHistory';
 import { projectListDestination, readProjectListState } from '../navigation/projectListHistory';
 import { isConfirmedNavigation, navigateAfterConfirmation, registerUnsavedChangesGuard } from '../navigation/unsavedChangesGuard';
@@ -172,7 +170,7 @@ function ProjectTasksPage() {
     const activeMembers = useMemo(() => project?.members.filter(member => member.active && member.permission === 'EDIT') ?? [], [project]);
     // 참여 종료나 VIEW 변경 시 브라우저가 남은 첫 담당자를 실제 선택한 것처럼 표시하지 않게 합니다.
     const assigneeUnavailable = form !== null && !activeMembers.some(member =>
-        getProjectMemberId(projectId, member.workspaceMemberId) === form.assigneeProjectMemberId);
+        member.projectMemberId! === form.assigneeProjectMemberId);
     /** 작업 추가 UI도 API와 같은 Workspace 역할·Project 참여 권한으로 노출 여부를 판정합니다. */
     const canManageTasks = useMemo(() => {
         if (!project || !user || !currentWorkspace || project.archivedAt) return false;
@@ -228,37 +226,6 @@ function ProjectTasksPage() {
         return () => { mutationScope.current += 1; };
     }, [projectScope, location.key, canManageTasks]);
 
-    /** 변경 전의 작업 금액과 이력이 다시 노출되지 않도록 진행 중인 조회와 변경 결과까지 폐기합니다. */
-    const clearTaskAccess = useCallback(() => {
-        mutationScope.current += 1;
-        resetTaskDialog();
-        setSubmitting(false);
-        setFeedback(null);
-        setTaskList(null);
-        setProject(null);
-    }, [resetTaskDialog]);
-
-    // 기존 EDIT의 입력과 URL 검색 조건은 유지하되, 수정 권한이 사라진 작업의 대기 요청과 모달은 폐기합니다.
-    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
-        const changed = after ?? before;
-        if (source !== 'remote' || !changed || changed.workspaceId !== currentWorkspace?.workspaceId
-            || changed.projectId !== projectId) return;
-        latestTaskRequestIdRef.current += 1;
-        if (!after || after.archivedAt || !user || !resolveProjectAccess(after, user.userId)?.canEdit) {
-            clearTaskAccess();
-        }
-        setLoading(true);
-        setReadAttempt(attempt => attempt + 1);
-    }), [currentWorkspace?.workspaceId, projectId, clearTaskAccess, user]);
-
-    useWorkspaceAdminLoss(() => {
-        // 원격 참여 권한 변경과 강등이 연이어 오면 화면의 이전 EDIT 판정을 재사용할 수 없습니다.
-        const latest = currentWorkspace && readProject(currentWorkspace.workspaceId, projectId);
-        if (latest && !latest.archivedAt && user && resolveProjectAccess(latest, user.userId)?.canEdit) return;
-        latestTaskRequestIdRef.current += 1;
-        clearTaskAccess();
-        setLoading(true);
-    });
 
     // 브라우저 이력 이동이 확정되면 이전 목록의 작업을 조작할 수 없도록 새 화면을 그리기 전에 닫습니다.
     useLayoutEffect(() => {
@@ -366,7 +333,7 @@ function ProjectTasksPage() {
     /** taskId 직접 진입만 별도로 조회해 일반 검색 Query 변경이 화면 전체 초기화를 일으키지 않게 합니다. */
     useEffect(() => {
         setDirectTaskError(null);
-        if (!currentWorkspace || !context || !directTaskId || !Number.isInteger(projectId)) return;
+        if (project?.workspaceId !== currentWorkspace?.workspaceId || project?.projectId !== projectId || !currentWorkspace || !context || !directTaskId || !Number.isInteger(projectId)) return;
         let cancelled = false;
         void getProjectTask(currentWorkspace.workspaceId, projectId, directTaskId, context).catch(toApiFailureResponse).then(response => {
             if (cancelled) return;
@@ -386,7 +353,7 @@ function ProjectTasksPage() {
             }
         });
         return () => { cancelled = true; };
-    }, [context, currentWorkspace, deletedOpen, directTaskId, location.state, projectId, readAttempt, setSearchParams]);
+    }, [project, context, currentWorkspace, deletedOpen, directTaskId, location.state, projectId, readAttempt, setSearchParams]);
 
     useEffect(() => {
         if (loading || project?.projectId !== projectId || project.workspaceId !== currentWorkspace?.workspaceId) return;
@@ -440,7 +407,7 @@ function ProjectTasksPage() {
         if (!task) {
             const type = taskTypes.find(item => item.active);
             const member = activeMembers[0];
-            const nextForm = createEmptyForm(type?.taskTypeId, member ? getProjectMemberId(projectId, member.workspaceMemberId) : 0);
+            const nextForm = createEmptyForm(type?.taskTypeId, member ? member.projectMemberId! : 0);
             initialFormRef.current = nextForm;
             setForm(nextForm);
             return;
@@ -569,7 +536,7 @@ function ProjectTasksPage() {
         if (!currentWorkspace || !context || !project || submitting || dialog?.kind !== 'upload') return;
         const scope = mutationScope.current;
         setSubmitting(true);
-        const updated = await updateWorkspaceProjectStatus(currentWorkspace.workspaceId, projectId, 'UPLOADED', context)
+        const updated = await updateWorkspaceProjectStatus(currentWorkspace.workspaceId, projectId, 'UPLOADED', context, project.version)
             .catch(toApiFailureResponse);
         setSubmitting(false);
         if (scope !== mutationScope.current) return;
@@ -748,7 +715,7 @@ function ProjectTasksPage() {
                             setFieldErrors(current => ({ ...current, assigneeProjectMemberId: '' }));
                         }}>
                         {assigneeUnavailable && <option value="" disabled>담당자를 다시 선택해 주세요.</option>}
-                        {activeMembers.map(member => <option key={member.workspaceMemberId} value={getProjectMemberId(projectId, member.workspaceMemberId)}>{member.name}</option>)}
+                        {activeMembers.map(member => <option key={member.workspaceMemberId} value={member.projectMemberId!}>{member.name}</option>)}
                     </select>
                     {fieldErrors.assigneeProjectMemberId && <span id="task-assignee-error" role="alert">{fieldErrors.assigneeProjectMemberId}</span>}
                 </label>

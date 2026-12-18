@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import {
     getDashboardOperations,
     type DashboardOperationsData
-} from '../../api/dashboard/operations';
+} from '../../api/rest/workspace';
 import { PROJECT_STATUS_LABELS } from '../../projectStatuses';
 import FeedbackMessage from '../common/FeedbackMessage';
 

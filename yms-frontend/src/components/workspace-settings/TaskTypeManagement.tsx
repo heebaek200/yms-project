@@ -5,7 +5,7 @@ import {
     deleteWorkspaceTaskType,
     getWorkspaceTaskTypes,
     updateWorkspaceTaskType
-} from '../../api/workspaces/taskTypes';
+} from '../../api/rest/workspace';
 import type { WorkspaceTaskType } from '../../types/workspaceSettings';
 import { useAuth } from '../../contexts/AuthContext';
 import FeedbackMessage, { type FeedbackMessageType } from '../common/FeedbackMessage';

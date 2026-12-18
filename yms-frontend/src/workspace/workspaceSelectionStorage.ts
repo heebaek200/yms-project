@@ -112,9 +112,15 @@ export function removeInvalidWorkspaceSelection(
  * 같은 탭의 저장값을 먼저 제거하고 일회성 localStorage 이벤트를 발생시킵니다.
  * 이벤트 수신 탭은 같은 Workspace를 사용할 때만 선택을 해제합니다.
  */
-export function broadcastWorkspaceInvalidation(
+export function broadcastWorkspaceInvalidation(userId: number, workspaceId: number) {
+    notifyAccessLoss(userId, workspaceId, readDepartureProjectChanges(workspaceId, userId));
+}
+
+/** 서버 멤버십 변경은 사용자와 제작팀만 알리고 각 탭이 직접 재조회한다. */
+export function notifyAccessLoss(
     userId: number,
-    workspaceId: number
+    workspaceId: number,
+    projectChanges?: MockDepartureProjectChange[]
 ) {
     removeInvalidWorkspaceSelection(userId, workspaceId);
 
@@ -122,7 +128,7 @@ export function broadcastWorkspaceInvalidation(
     const event: WorkspaceInvalidationEvent = {
         userId,
         workspaceId,
-        projectChanges: readDepartureProjectChanges(workspaceId, userId),
+        projectChanges,
         eventId: `${invalidatedAt}-${Math.random()}`,
         invalidatedAt
     };

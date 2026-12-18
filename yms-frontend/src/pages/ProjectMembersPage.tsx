@@ -3,8 +3,6 @@ import { useParams } from 'react-router';
 
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
-import { resolveProjectAccess } from '../api/projects/projectAccess';
-import { readProject, subscribeProjectChanges } from '../api/projects/projectStore';
 import {
     addProjectMembers,
     getProjectMemberCandidates,
@@ -14,13 +12,12 @@ import {
     transferProjectOwnership,
     updateProjectMemberPermission,
     type ProjectMemberRequestContext
-} from '../api/projects/projectMembers';
+} from '../api/rest/projects';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
 import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import { useWorkspaceAdminLoss } from '../hooks/useWorkspaceAdminLoss';
 import { PROFESSIONAL_ROLE_LABELS } from '../professionalRoles';
 import type {
     ProjectMemberCandidate,
@@ -84,7 +81,7 @@ function ProjectMembersPage() {
         activeViewContextRef.current += 1;
     }, [viewContextKey]);
 
-    /** 최신 참여자 상태를 다시 조회해 화면과 Mock API의 경쟁 조건 판정을 일치시킵니다. */
+    /** 최신 참여자 상태를 다시 조회해 서버가 확인한 권한과 버전을 반영합니다. */
     const refresh = useCallback(async (showLoading = true) => {
         if (!currentWorkspace || !context || !Number.isInteger(projectId)) return false;
         const requestId = ++latestMemberRequestIdRef.current;
@@ -121,14 +118,6 @@ function ProjectMembersPage() {
     }, []);
 
     useEffect(resetView, [resetView, viewContextKey]);
-    useWorkspaceAdminLoss(() => {
-        // 소유권 이전과 강등이 연이어 오면 직전 목록이 아직 이전 소유자를 가리킬 수 있습니다.
-        const project = currentWorkspace && readProject(currentWorkspace.workspaceId, projectId);
-        if (!project || !user || !resolveProjectAccess(project, user.userId)?.canManageProject) {
-            activeViewContextRef.current += 1;
-            resetView();
-        }
-    });
 
     /** 현재 문맥의 참여 후보를 다시 읽고 필요하면 여전히 유효한 선택만 보존합니다. */
     const loadCandidates = useCallback(async (candidateId?: number, preserveSelection = false) => {
@@ -150,44 +139,6 @@ function ProjectMembersPage() {
         return true;
     }, [context, currentWorkspace, projectId]);
 
-    // 권한을 잃거나 보관되면 대기 중인 관리 응답까지 폐기합니다. 관리가 가능하면 유효한 추가 입력을 보존합니다.
-    useLayoutEffect(() => subscribeProjectChanges((before, after, source) => {
-        if (!before || before.workspaceId !== currentWorkspace?.workspaceId || before.projectId !== projectId) return;
-        const ownerChanged = before.ownerWorkspaceMemberId !== after?.ownerWorkspaceMemberId;
-        const archiveChanged = before.archivedAt !== after?.archivedAt;
-        if (!ownerChanged && !archiveChanged && after) {
-            if (source !== 'remote') return;
-            // 상태만 변경됐을 때는 열려 있는 참여자 확인창과 이력에 영향을 주지 않습니다.
-            const membersChanged = before.members.length !== after.members.length || before.members.some((member, index) => {
-                const next = after.members[index];
-                return member.workspaceMemberId !== next.workspaceMemberId || member.active !== next.active
-                    || member.permission !== next.permission;
-            });
-            if (!membersChanged) {
-                if (before.status !== after.status) void refresh(false);
-                return;
-            }
-        }
-        if (!after || !user || !resolveProjectAccess(after, user.userId)?.canManageProject || archiveChanged) {
-            if (source === 'remote') activeViewContextRef.current += 1;
-            resetView();
-            void refresh();
-            return;
-        }
-        if (source === 'remote') {
-            if (addOpen) void loadCandidates(undefined, true);
-            // 이전 대상이나 확인 당시 권한이 달라졌다면 새 참여자 목록에서 다시 선택해야 합니다.
-            const unchanged = (member: ProjectMemberItem) => after.members.some(item =>
-                item.workspaceMemberId === member.workspaceMemberId && item.active && !item.isOwner
-                && item.permission === member.permission);
-            setConfirmAction(current => current && unchanged(current.member) ? current : null);
-            setTransfer(current => current && !ownerChanged && unchanged(current.member) ? current : null);
-            latestHistoryRequestIdRef.current += 1;
-            setHistoryMember(null);
-            setHistories([]);
-        }
-        void refresh(false);
-    }), [addOpen, currentWorkspace?.workspaceId, loadCandidates, projectId, user, refresh, resetView]);
 
     /** 참여 후보를 최신 상태로 불러오고 선택값을 초기화한 뒤 추가 모달을 엽니다. */
     async function openAdd(candidateId?: number) {
@@ -218,7 +169,7 @@ function ProjectMembersPage() {
         if (activeViewContextRef.current !== requestContextKey) return;
         setSubmitting(false);
         if (!response.success) {
-            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED') {
+            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED' || response.errorCode === 'PROJECT_VERSION_CONFLICT') {
                 await recoverStateConflict(response.message, true);
                 return;
             }
@@ -241,7 +192,7 @@ function ProjectMembersPage() {
         if (activeViewContextRef.current !== requestContextKey) return;
         setSubmitting(false);
         if (!response.success) {
-            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED') {
+            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED' || response.errorCode === 'PROJECT_VERSION_CONFLICT') {
                 await recoverStateConflict(response.message);
                 return;
             }
@@ -262,7 +213,7 @@ function ProjectMembersPage() {
         if (activeViewContextRef.current !== requestContextKey) return;
         setSubmitting(false);
         if (!response.success) {
-            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED') {
+            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED' || response.errorCode === 'PROJECT_VERSION_CONFLICT') {
                 await recoverStateConflict(response.message);
                 return;
             }
@@ -294,11 +245,11 @@ function ProjectMembersPage() {
         if (!currentWorkspace || !context || !transfer || transfer.email !== transfer.member.email) return;
         const requestContextKey = activeViewContextRef.current;
         setSubmitting(true);
-        const response = await transferProjectOwnership(currentWorkspace.workspaceId, projectId, transfer.member.projectMemberId, context);
+        const response = await transferProjectOwnership(projectId, transfer.member.projectMemberId, data?.version);
         if (activeViewContextRef.current !== requestContextKey) return;
         setSubmitting(false);
         if (!response.success) {
-            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED') {
+            if (response.errorCode === 'PROJECT_MEMBER_STATE_CHANGED' || response.errorCode === 'PROJECT_VERSION_CONFLICT') {
                 await recoverStateConflict(response.message);
                 return;
             }
@@ -416,7 +367,7 @@ function ProjectMembersPage() {
             </ModalDialog>}
 
             {data.canManage && historyMember && <ModalDialog titleId="project-member-history-title" title={`${historyMember.name} 님의 참여 이력`} description="최초 기준선 이후의 권한, 참여 상태와 소유권 변경 기록입니다." onRequestClose={() => setHistoryMember(null)}>
-                {modalError ?? <ol className="project-member-history">{histories.length === 0 ? <li>표시할 변경 이력이 없습니다.</li> : histories.map(history => <li key={history.historyId}><strong>{history.label}</strong><span>{history.fromPermission && history.toPermission && history.fromPermission !== history.toPermission ? `${history.fromPermission} → ${history.toPermission} · ` : ''}{history.changeSource === 'WORKSPACE_MEMBERSHIP' ? '제작팀 멤버십 · ' : ''}{formatDate(history.changedAt)} · {history.changedByName}</span></li>)}</ol>}
+                {modalError ?? <ol className="project-member-history">{histories.length === 0 ? <li>표시할 변경 이력이 없습니다.</li> : histories.map(history => <li key={history.eventType + ':' + history.historyId}><strong>{history.label}</strong><span>{history.fromPermission && history.toPermission && history.fromPermission !== history.toPermission ? `${history.fromPermission} → ${history.toPermission} · ` : ''}{history.changeSource === 'WORKSPACE_MEMBERSHIP' ? '제작팀 멤버십 · ' : ''}{formatDate(history.changedAt)} · {history.changedByName}</span></li>)}</ol>}
             </ModalDialog>}
             </ProjectDetailHeader>
         </section>

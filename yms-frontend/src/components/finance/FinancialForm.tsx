@@ -1,4 +1,4 @@
-import { FINANCIAL_ENTRY_TYPES, type FinancialEntryKind } from '../../api/finance/financialEntries';
+import { FINANCIAL_ENTRY_TYPES, type FinancialEntryKind } from '../../api/rest/finance';
 import { normalizeEditableMoneyInput } from '../../utils/decimal';
 import FeedbackMessage from '../common/FeedbackMessage';
 import type { FinancialFormValues } from './financialFormFields';
