@@ -540,9 +540,10 @@ function WorkspaceOnboardingPage() {
                             참여 중인 제작팀에 입장하거나 새 제작팀을 만들 수 있습니다.
                         </p>
                     </div>
-                    <nav className="policy-links"><a href="/terms" target="_blank" rel="noopener">이용약관</a>
+                    <nav className="workspace-onboarding-header__actions" aria-label="정책 및 계정">
+                        <a href="/terms" target="_blank" rel="noopener">이용약관</a>
                         <a href="/privacy" target="_blank" rel="noopener">개인정보 처리방침</a>
-                        <button onClick={signOut}>로그아웃</button>
+                        <button type="button" className="onboarding-logout" onClick={signOut}>로그아웃</button>
                     </nav>
                 </header>
 

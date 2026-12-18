@@ -82,7 +82,7 @@ class GoogleAuthIntegrationTest {
                 googleLinks.offer(body.substring(body.lastIndexOf("#token=") + 7));
             }
             return null;
-        }).when(gateway).deliver(anyString(), anyString(), anyString());
+        }).when(gateway).deliver(anyString(), anyString(), anyString(), anyString());
     }
 
     @AfterEach
@@ -129,7 +129,7 @@ class GoogleAuthIntegrationTest {
     void externalConfirmationSurvivesRateLimitAndIsBoundToTheBrowserAndRevision() throws Exception {
         String address = "external-confirm@example.net";
         stubIdentity("external", "subject-two", address, false);
-        signupMail.acceptEmail(address, InetAddress.getByName("127.0.0.1"));
+        signupMail.acceptEmail(address, InetAddress.getByName("127.0.0.1"), null);
         Attempt first = loginAttempt();
         assertRedirect(callback(first, "external", null), "/?google=complete");
         String issuance = prepare();

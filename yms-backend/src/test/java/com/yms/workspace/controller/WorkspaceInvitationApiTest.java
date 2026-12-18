@@ -93,13 +93,16 @@ class WorkspaceInvitationApiTest {
                     Long.class, email);
             assertThat(body).contains("Test workspace", "http://localhost:5173/workspaces?invitationId=" + target + "\n",
                     "이메일");
+            String html = context.getArgument(3, String.class);
+            assertThat(html).contains("Test workspace", "href=\"http://localhost:5173/workspaces?invitationId=" + target + "\"",
+                    "제작팀 초대 확인하기", "한국 시간");
             throw new IllegalStateException("SMTP unavailable for this test");
-        }).when(mail).deliver(eq(email), anyString(), anyString());
+        }).when(mail).deliver(eq(email), eq("YMS 제작팀 초대"), anyString(), anyString());
         try (HttpClient client = HttpClient.newHttpClient()) {
             HttpResponse<String> response = send(client, owner, "POST", sentPath(workspace), email(email));
             long id = data(response, 201).path("invitationId").longValue();
             assertThat(json.readTree(response.body()).path("message").stringValue()).contains("메일 발송을 확인할 수 없습니다");
-            verify(mail).deliver(eq(email), anyString(), anyString());
+            verify(mail).deliver(eq(email), eq("YMS 제작팀 초대"), anyString(), anyString());
             assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM notifications WHERE workspace_invitation_id = ?",
                     Integer.class, id)).isZero();
             Account receiver = account(NEXT_ID.getAndIncrement(), email);

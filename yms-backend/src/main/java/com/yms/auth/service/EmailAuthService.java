@@ -64,9 +64,9 @@ public class EmailAuthService {
     }
 
     /** 가입 여부를 노출하지 않고 소유 확인 메일 요청을 접수합니다. */
-    public void requestSignup(String email, InetAddress source) {
+    public void requestSignup(String email, Long invitationId, InetAddress source) {
         try {
-            mail.acceptEmail(normalizeEmail(email), source);
+            mail.acceptEmail(normalizeEmail(email), source, invitationId);
         } catch (DataAccessException | TransactionException failure) {
             throw new ApiException(ApiErrorCode.SERVICE_UNAVAILABLE);
         }

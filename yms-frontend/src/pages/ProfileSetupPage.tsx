@@ -197,7 +197,7 @@ function ProfileSetupPage() {
             <section className="setup-panel">
                 <header className="setup-header">
                     <Brand />
-                    <button type="button" onClick={signOut}>로그아웃</button>
+                    <button type="button" className="onboarding-logout" onClick={signOut}>로그아웃</button>
                     <h1>프로필 설정</h1>
                 </header>
 

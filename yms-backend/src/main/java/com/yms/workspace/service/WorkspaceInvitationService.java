@@ -4,8 +4,6 @@ import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Locale;
@@ -60,7 +58,6 @@ public class WorkspaceInvitationService {
     private static final String CREATED = "멤버 초대를 생성했습니다.";
     private static final String MAIL_FAILED = "초대를 생성했습니다. 메일 발송을 확인할 수 없습니다. "
             + "다시 보내려면 기존 초대를 취소하고 새 초대를 생성해 주세요.";
-    private static final DateTimeFormatter MAIL_DATE = DateTimeFormatter.ISO_OFFSET_DATE_TIME.withZone(ZoneId.of("Asia/Seoul"));
 
     private final WorkspaceInvitationRepository invitations;
     private final WorkspaceInvitationRateLockRepository rateLocks;
@@ -147,10 +144,9 @@ public class WorkspaceInvitationService {
         }
         if (stored.mailRequired()) {
             try {
-                mail.deliver(email, "YMS 제작팀 초대", "제작팀: " + stored.workspaceName() + "\n만료: "
-                        + MAIL_DATE.format(stored.data().expiresAt()) + "\n" + webOrigin
-                        + "/workspaces?invitationId=" + stored.data().invitationId() + "\n"
-                        + "이 초대를 수락하려면 초대를 받은 이메일 주소로 가입해 주세요.");
+                InvitationMailContent content = new InvitationMailContent(stored.workspaceName(),
+                        stored.data().expiresAt(), webOrigin + "/workspaces?invitationId=" + stored.data().invitationId());
+                mail.deliver(email, "YMS 제작팀 초대", content.text(), content.html());
             } catch (RuntimeException failure) {
                 LOG.warn("제작팀 초대 메일을 SMTP에 전달하지 못했습니다.");
                 return new Created(stored.data(), MAIL_FAILED);

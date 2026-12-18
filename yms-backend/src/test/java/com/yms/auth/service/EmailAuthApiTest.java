@@ -7,6 +7,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
@@ -81,6 +82,58 @@ class EmailAuthApiTest {
     private TaskExecutor mailTasks;
 
     @Test
+    void onlyMatchingPendingInvitationsTravelWithTheSignupLink() throws Exception {
+        String owner = "invite-owner@example.test";
+        addAccount(owner, "unused");
+        jdbc.update("INSERT INTO workspaces (name, is_deleted, created_at) VALUES ('Signup links', FALSE, UTC_TIMESTAMP())");
+        long workspace = jdbc.queryForObject("SELECT workspace_id FROM workspaces WHERE name = 'Signup links'", Long.class);
+        jdbc.update("""
+                INSERT INTO workspace_members (workspace_id, user_id, workspace_role, status, joined_at, created_at)
+                SELECT ?, user_id, 'OWNER', 'ACTIVE', UTC_TIMESTAMP(), UTC_TIMESTAMP() FROM users WHERE email = ?
+                """, workspace, owner);
+        long member = jdbc.queryForObject("SELECT workspace_member_id FROM workspace_members WHERE workspace_id = ?",
+                Long.class, workspace);
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            String accepted = null;
+            for (String scenario : List.of("valid", "other", "expired", "cancelled", "unlimited")) {
+                String email = scenario + "-invite@example.test";
+                jdbc.update("""
+                        INSERT INTO workspace_invitations (workspace_id, email, invited_by_member_id, status, sent_at, expires_at)
+                        VALUES (?, ?, ?, ?, UTC_TIMESTAMP(), TIMESTAMPADD(DAY, ?, UTC_TIMESTAMP()))
+                        """, workspace, email, member, scenario.equals("cancelled") ? "CANCELLED" : "PENDING",
+                        scenario.equals("unlimited") ? null : (scenario.equals("expired") ? -1 : 1));
+                long id = jdbc.queryForObject("SELECT workspace_invitation_id FROM workspace_invitations WHERE email = ?",
+                        Long.class, email);
+                String recipient = scenario.equals("other") ? "different@example.test" : email;
+                HttpResponse<String> response = post(client, "/signup",
+                        Map.of("email", " " + recipient.toUpperCase(Locale.ROOT) + " ", "invitationId", id), null);
+                assertThat(response.statusCode()).isEqualTo(202);
+                if (accepted == null) {
+                    accepted = response.body();
+                }
+                assertThat(response.body()).isEqualTo(accepted);
+                CapturingMail.Delivery sent = mail.deliveries.poll(5, TimeUnit.SECONDS);
+                assertThat(sent).isNotNull();
+                assertThat(sent.recipient()).isEqualTo(recipient);
+                String query = scenario.equals("valid") || scenario.equals("unlimited") ? "?invitationId=" + id : "";
+                String prefix = ORIGIN + "/signup/confirm" + query + "#token=";
+                assertThat(sent.body()).contains(prefix);
+                assertThat(sent.html()).contains("href=\"" + prefix);
+            }
+        }
+    }
+
+    @Test
+    void invalidInvitationNumbersAreRejectedBeforeMailReservation() throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            for (Object id : List.of(0, -1, 1.5, "42")) {
+                assertError(post(client, "/signup", Map.of("email", "invalid-id@example.test", "invitationId", id),
+                        null), 400, "INVALID_INPUT_VALUE");
+            }
+        }
+    }
+
+    @Test
     void acceptsAnAddressPrivatelyThenCreatesAnAccountAndConsumesEverySignupLink() throws Exception {
         String known = "registered@example.test";
         String fresh = "verified@example.test";
@@ -100,6 +153,7 @@ class EmailAuthApiTest {
             assertThat(sent.recipient()).isEqualTo(fresh);
             assertThat(sent.body()).contains(ORIGIN + "/signup/confirm#token=");
             String link = sent.body().substring(sent.body().lastIndexOf("#token=") + 7).strip();
+            assertThat(sent.html()).contains("href=\"" + ORIGIN + "/signup/confirm#token=" + link + "\"");
             String anotherLink = signupTokens.issueEmail(fresh);
             String issuance = prepare();
             String password = " 1234 ";
@@ -373,11 +427,11 @@ class EmailAuthApiTest {
         private final BlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
 
         @Override
-        public void deliver(String recipient, String subject, String body) {
-            deliveries.add(new Delivery(recipient, body));
+        public void deliver(String recipient, String subject, String body, String html) {
+            deliveries.add(new Delivery(recipient, body, html));
         }
 
-        private record Delivery(String recipient, String body) {
+        private record Delivery(String recipient, String body, String html) {
         }
     }
 }

@@ -4,7 +4,7 @@ import { requestSignup, confirmSignup } from '../../auth/signup';
 import { useCooldown } from '../../auth/useCooldown';
 
 /** 가입 여부를 구분하지 않고 주소만 접수한다. */
-export default function SignupForm({ resend = false }: { resend?: boolean }) {
+export default function SignupForm() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [sent, setSent] = useState(false);
@@ -17,7 +17,7 @@ export default function SignupForm({ resend = false }: { resend?: boolean }) {
         setBusy(true);
         setError('');
         try {
-            await requestSignup(email, location.search, resend);
+            await requestSignup(email, location.search);
             setSent(true);
             wait(60);
         } catch (failure) {
@@ -78,7 +78,7 @@ function ConfirmSignup({ token, signal }: { token: string; signal: AbortSignal }
         setBusy(true);
         setError('');
         try {
-            const destination = await confirmSignup({ token, name, password }, signal);
+            const destination = await confirmSignup({ token, name, password }, signal, location.search);
             // 새 문서에서 쿠키로 복원하고 가입 토큰을 보유한 화면은 기록에서 제거한다.
             if (!signal.aborted) window.location.replace(destination);
         } catch (failure) {
@@ -97,7 +97,7 @@ function ConfirmSignup({ token, signal }: { token: string; signal: AbortSignal }
         <h1>이메일 가입 완료</h1>
         {invalid ? <>
             <p>유효하지 않거나 만료된 링크입니다. 이미 사용했다면 로그인하고, 가입 전이라면 메일을 다시 요청해 주세요.</p>
-            <SignupForm resend />
+            <SignupForm />
         </> : <form className="login-form" onSubmit={submit}>
             <label className="form-field">이름 또는 닉네임<input name="name" required maxLength={50} autoComplete="nickname" /></label>
             <label className="form-field">비밀번호<input name="password" type="password" required autoComplete="new-password" /></label>
