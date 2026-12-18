@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from 'react';
 import { current, subscribe, updateUser, type Session } from '../auth/authStorage';
-import { changeSession, restore, REVISION, syncTabs } from '../auth/session';
+import { changeSession, ONBOARDING, restore, REVISION, syncOnboarding, syncTabs } from '../auth/session';
 import type { AuthUser } from '../types/auth';
 
 type AuthContextValue = {
@@ -26,6 +26,7 @@ export default function AuthProvider({ children }: { children: ReactNode }) {
     useEffect(() => {
         void restore();
         const changed = (event: StorageEvent) => {
+            if (event.key === ONBOARDING) void syncOnboarding(event.newValue);
             if (event.key === REVISION || event.key === null) syncTabs();
         };
         window.addEventListener('storage', changed);

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { requestApi } from '../api/client';
 import { normalizeApiError } from '../api/errors';
-import { sameSession } from '../auth/session';
+import { announceOnboarding, sameSession } from '../auth/session';
 import { current, publish } from '../auth/authStorage';
 import './AuthForm.css';
 
@@ -73,6 +73,7 @@ export function ConsentPage() {
             const session = current().session;
             if (session && user && sameSession(user) && data.policyVersion === version) {
                 publish({ ...session, policyConsentRequired: false });
+                announceOnboarding(user, 'policy');
             }
         } catch (failure) {
             if (normalizeApiError(failure).errorCode === 'POLICY_VERSION_CHANGED') {

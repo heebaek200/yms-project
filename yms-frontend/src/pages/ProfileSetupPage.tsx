@@ -8,7 +8,7 @@ import './AuthForm.css';
 import './ProfileSetupPage.css';
 import { getProfile, updateProfile } from '../api/users/profile';
 import { invitationId } from '../auth/signup';
-import { sameSession } from '../auth/session';
+import { announceOnboarding, sameSession } from '../auth/session';
 import { useNavigate } from 'react-router';
 
 /**
@@ -175,6 +175,9 @@ function ProfileSetupPage() {
                 profileSetupRequired: response.data.profileSetupRequired
             });
 
+            if (user.profileSetupRequired && !response.data.profileSetupRequired) {
+                announceOnboarding(user, 'profile');
+            }
             const target = invitationId(location.search);
             const query = target ? '?invitationId=' + target : '';
             navigate('/workspaces' + query, { replace: true });

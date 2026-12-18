@@ -7,9 +7,9 @@ import {
 import { RouterProvider } from 'react-router/dom';
 import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
-import type { ReactNode } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 
-import { invitationId } from '../auth/signup';
+import { createConfirmationLinks, invitationId } from '../auth/signup';
 import { SignupEntry } from '../components/auth/SignupForm';
 import { ConsentPage } from '../pages/PolicyPage';
 import MailInvitationPage from '../pages/MailInvitationPage';
@@ -169,24 +169,28 @@ function WorkspaceRequiredRoute({
 
 
 // 확인 토큰은 라우터 및 방문 기록에 남기지 않는다.
-const confirmation = location.pathname === '/signup/confirm';
-const token = confirmation ? new URLSearchParams(location.hash.slice(1)).get('token') ?? '' : '';
-if (confirmation) history.replaceState(history.state, '', '/signup/confirm');
+const links = createConfirmationLinks(window);
+if (import.meta.hot) import.meta.hot.dispose(links.dispose);
 
 /** 정책 동의를 모든 업무 경로보다 먼저 검사하며 초대 ID만 다음 화면에 전달한다. */
 function SessionGate() {
+    const link = useSyncExternalStore(links.subscribe, links.snapshot);
     const { user, signOut } = useAuth();
     const { pathname, search } = useLocation();
     const id = invitationId(search);
     const query = id ? '?invitationId=' + id : '';
     if (pathname === '/signup/confirm') {
-        return <SignupEntry email={user?.email} token={token} signOut={signOut} />;
+        return <SignupEntry key={link.key} email={user?.email} token={link.token} signal={link.signal} signOut={signOut} />;
     }
     if (!user) return id ? <LoginPage /> : <Outlet />;
     if (user.policyConsentRequired) {
         return pathname === '/policy-consent' ? <ConsentPage /> : <Navigate to={'/policy-consent' + query} replace />;
     }
     if (pathname === '/policy-consent') return <Navigate to={id ? '/workspaces' + query : '/'} replace />;
+    // 다른 탭에서 최초 프로필을 저장한 경우 초대 탭의 설정 화면도 완료한다.
+    if (pathname === '/profile-setup' && id && confirmationTarget === id && !user.profileSetupRequired) {
+        return <Navigate to={'/workspaces' + query} replace />;
+    }
     if (pathname === '/workspaces' && id && confirmationTarget === id) {
         return user.profileSetupRequired ? <Navigate to={'/profile-setup' + query} replace /> : <MailInvitationPage key={id} id={id} />;
     }

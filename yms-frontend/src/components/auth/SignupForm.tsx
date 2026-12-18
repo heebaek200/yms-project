@@ -4,7 +4,7 @@ import { requestSignup, confirmSignup } from '../../auth/signup';
 import { useCooldown } from '../../auth/useCooldown';
 
 /** 가입 여부를 구분하지 않고 주소만 접수한다. */
-export default function SignupForm() {
+export default function SignupForm({ resend = false }: { resend?: boolean }) {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [sent, setSent] = useState(false);
@@ -17,7 +17,7 @@ export default function SignupForm() {
         setBusy(true);
         setError('');
         try {
-            await requestSignup(email, location.search);
+            await requestSignup(email, location.search, resend);
             setSent(true);
             wait(60);
         } catch (failure) {
@@ -42,8 +42,13 @@ export default function SignupForm() {
 }
 
 /** 기존 계정을 교체하려면 사용자가 직접 로그아웃해야 한다. */
-export function SignupEntry({ email, token, signOut }: { email?: string; token: string; signOut: () => void }) {
-    if (!email) return <ConfirmSignup token={token} />;
+export function SignupEntry({ email, token, signal, signOut }: {
+    email?: string;
+    token: string;
+    signal: AbortSignal;
+    signOut: () => void;
+}) {
+    if (!email) return <ConfirmSignup token={token} signal={signal} />;
     return <main className="login-page"><section className="login-panel login-form">
         <h1>이미 로그인되어 있습니다</h1>
         <p>현재 계정은 {email}입니다. 새 계정을 만들려면 로그아웃 후 이 화면에서 가입을 계속해 주세요.</p>
@@ -53,7 +58,7 @@ export function SignupEntry({ email, token, signOut }: { email?: string; token: 
 }
 
 /** 메일을 여는 동작은 토큰을 소비하지 않는다. */
-function ConfirmSignup({ token }: { token: string }) {
+function ConfirmSignup({ token, signal }: { token: string; signal: AbortSignal }) {
     const [invalid, setInvalid] = useState(!/^[A-Za-z0-9_-]{43}$/.test(token));
     const [error, setError] = useState('');
     const [busy, setBusy] = useState(false);
@@ -73,10 +78,11 @@ function ConfirmSignup({ token }: { token: string }) {
         setBusy(true);
         setError('');
         try {
-            const destination = await confirmSignup({ token, name, password });
+            const destination = await confirmSignup({ token, name, password }, signal);
             // 새 문서에서 쿠키로 복원하고 가입 토큰을 보유한 화면은 기록에서 제거한다.
-            window.location.replace(destination);
+            if (!signal.aborted) window.location.replace(destination);
         } catch (failure) {
+            if (signal.aborted) return;
             if (failure instanceof AuthFailure) {
                 wait(failure.retryAfter);
                 if (failure.code === 'INVALID_SIGNUP_TOKEN') setInvalid(true);
@@ -91,7 +97,7 @@ function ConfirmSignup({ token }: { token: string }) {
         <h1>이메일 가입 완료</h1>
         {invalid ? <>
             <p>유효하지 않거나 만료된 링크입니다. 이미 사용했다면 로그인하고, 가입 전이라면 메일을 다시 요청해 주세요.</p>
-            <SignupForm />
+            <SignupForm resend />
         </> : <form className="login-form" onSubmit={submit}>
             <label className="form-field">이름 또는 닉네임<input name="name" required maxLength={50} autoComplete="nickname" /></label>
             <label className="form-field">비밀번호<input name="password" type="password" required autoComplete="new-password" /></label>

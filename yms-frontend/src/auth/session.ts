@@ -1,5 +1,6 @@
 import { current, publish, type Session } from './authStorage';
 
+export const ONBOARDING = 'yms-onboarding-change';
 export const REVISION = 'yms-auth-revision';
 const SIGNED_OUT = 'yms-auth-signed-out';
 const PENDING = 'yms-auth-pending';
@@ -20,10 +21,13 @@ export class AuthFailure extends Error {
 }
 
 /** 쿠키 변경 요청은 시간 초과로 fetch가 종료될 때까지 잠금을 보유한다. */
-export async function authPost<T>(path: string, body?: object, headers: Record<string, string> = {}): Promise<T> {
+export async function authPost<T>(
+    path: string, body?: object, headers: Record<string, string> = {}, signal?: AbortSignal
+): Promise<T> {
+    const timeout = AbortSignal.timeout(15000);
     const response = await fetch('/api/auth/' + path, {
         method: 'POST', credentials: 'same-origin', redirect: 'error',
-        signal: AbortSignal.timeout(15000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
         headers: body ? { ...headers, 'Content-Type': 'application/json' } : headers,
         body: JSON.stringify(body)
     });
@@ -45,6 +49,7 @@ function rotate(anonymous: boolean) {
     // 같은 만료를 복원한 탭들은 다시 알리지 않는다. 변경값을 마지막에 게시한다.
     if (anonymous) localStorage.setItem(SIGNED_OUT, value);
     else localStorage.removeItem(SIGNED_OUT);
+    localStorage.removeItem(ONBOARDING);
     localStorage.setItem(REVISION, value);
     revision = value;
 }
@@ -105,14 +110,33 @@ export function syncTabs() {
     }
 }
 
+/** 인증 변경값과 완료 단계만 알리고 다른 탭은 쿠키로 최신 동의 및 프로필 상태를 조회한다. */
+export function announceOnboarding(owner: Pick<Session, 'sessionContext' | 'userId'>, step: 'policy' | 'profile') {
+    if (sameSession(owner)) localStorage.setItem(ONBOARDING, revision + ':' + step);
+}
+
+/** 로그인 복원 중 도착한 완료 알림도 복원 후 확인하며, 업무 화면의 편집 상태는 유지한다. */
+export async function syncOnboarding(signal: string | null) {
+    if (!signal) return;
+    if (restoring) await restoring;
+    const session = current().session;
+    if (!session || !sameSession(session)) return;
+    const policyDone = signal === revision + ':policy' && session.policyConsentRequired;
+    const profileDone = signal === revision + ':profile' && (session.policyConsentRequired || session.profileSetupRequired);
+    if (policyDone || profileDone) await restore();
+}
+
 /** 로그인·가입 완료·로그아웃을 같은 출처의 모든 탭에서 한 번에 하나만 처리한다. */
-export async function changeSession(path: 'login' | 'signup/confirm' | 'logout', body?: object) {
+export async function changeSession(
+    path: 'login' | 'signup/confirm' | 'logout', body?: object, signal?: AbortSignal
+) {
     const expected = revision;
     const before = current().session;
     if (path === 'signup/confirm' && before) {
         throw new AuthFailure('SIGNED_IN', '현재 계정에서 로그아웃한 뒤 가입을 계속해 주세요.');
     }
     await navigator.locks.request('yms-auth', { ifAvailable: true }, async lock => {
+        signal?.throwIfAborted();
         if (!lock) throw new AuthFailure('BUSY', '다른 탭에서 인증 중입니다. 상태를 다시 확인해 주세요.');
         if (!expected || expected !== localStorage.getItem(REVISION) || localStorage.getItem(PENDING)) {
             void restore();
@@ -125,9 +149,12 @@ export async function changeSession(path: 'login' | 'signup/confirm' | 'logout',
                 localStorage.setItem(PENDING, 'logout');
                 await authPost(path, undefined, { [contextHeader]: before.sessionContext });
             } else {
-                const { issuanceToken } = await authPost<{ issuanceToken: string }>('session-issuance');
+                const { issuanceToken } = await authPost<{ issuanceToken: string }>('session-issuance', undefined, {}, signal);
                 localStorage.setItem(PENDING, issuanceToken);
-                session = await authPost<Session>(path, body, { [issuanceHeader]: issuanceToken });
+                // 링크가 교체되면 미확정 시도를 정리하고 이전 응답을 새 화면에 반영하지 않는다.
+                signal?.throwIfAborted();
+                session = await authPost<Session>(path, body, { [issuanceHeader]: issuanceToken }, signal);
+                signal?.throwIfAborted();
             }
             rotate(!session);
             localStorage.removeItem(PENDING);
