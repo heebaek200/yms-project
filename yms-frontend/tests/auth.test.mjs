@@ -317,6 +317,28 @@ for (const restored of [null, user]) {
     });
 }
 
+for (const [scenario, expiresAt, id] of [
+    ['no expiration', null, 42],
+    ['client clock two minutes ahead', '2026-12-18T00:01:00Z', 42],
+    ['another invitation only', '2026-12-19T00:00:00Z', 43]
+]) {
+    test('mail invitation uses the server pending list and exact ID: ' + scenario, async t => {
+        const { getMailInvitation } = await vite.ssrLoadModule('/src/api/workspaces/mailInvitation.ts');
+        store.publish(user);
+        t.mock.method(Date, 'now', () => Date.parse('2026-12-18T00:02:00Z'));
+        const invitation = { invitationId: id, status: 'PENDING', expiresAt };
+        const previous = apiClient.defaults.adapter;
+        t.after(() => { apiClient.defaults.adapter = previous; });
+        apiClient.defaults.adapter = async config => {
+            assert.equal(config.method, 'get');
+            assert.equal(config.url, '/workspace-invitations');
+            assert.deepEqual(config.params, { status: 'PENDING' });
+            return { config, data: { success: true, data: [invitation] } };
+        };
+        assert.deepEqual(await getMailInvitation('42'), id === 42 ? invitation : undefined);
+    });
+}
+
 test('onboarding changes refresh waiting tabs from the server only for the matching revision', async () => {
     const pending = { ...user, policyConsentRequired: true, profileSetupRequired: true };
     fetch.mock.mockImplementation(async () => reply(pending));
