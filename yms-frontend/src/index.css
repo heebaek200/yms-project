@@ -165,6 +165,20 @@ input:not([type="checkbox"], [type="radio"]), textarea, select {
     margin-left: .1em;
 }
 
+/* 프로필 설정과 제작팀 선택에서 로그아웃을 보조 동작으로 표시합니다. */
+.onboarding-logout {
+    padding: 0 12px;
+    border: 1px solid var(--color-input-border);
+    background: var(--color-background);
+    color: var(--color-text-muted);
+    white-space: nowrap;
+}
+
+.onboarding-logout:hover {
+    background: var(--color-surface-hover);
+    color: var(--color-text);
+}
+
 /* 탭은 라우트 링크와 화면 내 버튼의 원래 조작 방식을 유지합니다. */
 :is(.auth-tabs, .workspace-settings-tabs, .project-area-tabs, .project-detail-tabs, .project-view-tabs, .finance-tabs) {
     display: flex;

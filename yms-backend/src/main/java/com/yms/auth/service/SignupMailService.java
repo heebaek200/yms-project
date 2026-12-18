@@ -113,8 +113,9 @@ public class SignupMailService {
                 return;
             }
             String path = google ? "/signup/google/confirm" : "/signup/confirm";
-            mail.deliver(request.email(), "YMS 가입 이메일 확인",
-                    "아래 링크에서 30분 이내에 가입을 완료해 주세요.\n\n" + origin + path + "#token=" + token);
+            String link = origin + path + "#token=" + token;
+            mail.deliver(request.email(), "YMS 가입 이메일 확인", SignupMailContent.text(link),
+                    SignupMailContent.html(link));
         } catch (RuntimeException exception) {
             // The accepted reservation still counts, and the next request can reserve a new attempt.
             LOG.warn("가입 확인 메일을 발송하지 못했습니다.");

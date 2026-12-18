@@ -1,3 +1,15 @@
+/* 로고와 로그아웃은 양쪽 끝에 두고 제목은 카드 전체 너비에서 가운데 정렬합니다. */
+.setup-header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
+    gap: var(--card-gap);
+}
+
+.setup-header > h1 {
+    grid-column: 1 / -1;
+}
+
 .form-field input:read-only {
     background: var(--color-background);
     color: var(--color-text-muted);

@@ -82,7 +82,7 @@ class GoogleAuthIntegrationTest {
                 googleLinks.offer(body.substring(body.lastIndexOf("#token=") + 7));
             }
             return null;
-        }).when(gateway).deliver(anyString(), anyString(), anyString());
+        }).when(gateway).deliver(anyString(), anyString(), anyString(), anyString());
     }
 
     @AfterEach

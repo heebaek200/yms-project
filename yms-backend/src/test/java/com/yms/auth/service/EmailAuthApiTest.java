@@ -100,6 +100,7 @@ class EmailAuthApiTest {
             assertThat(sent.recipient()).isEqualTo(fresh);
             assertThat(sent.body()).contains(ORIGIN + "/signup/confirm#token=");
             String link = sent.body().substring(sent.body().lastIndexOf("#token=") + 7).strip();
+            assertThat(sent.html()).contains("href=\"" + ORIGIN + "/signup/confirm#token=" + link + "\"");
             String anotherLink = signupTokens.issueEmail(fresh);
             String issuance = prepare();
             String password = " 1234 ";
@@ -373,11 +374,11 @@ class EmailAuthApiTest {
         private final BlockingQueue<Delivery> deliveries = new LinkedBlockingQueue<>();
 
         @Override
-        public void deliver(String recipient, String subject, String body) {
-            deliveries.add(new Delivery(recipient, body));
+        public void deliver(String recipient, String subject, String body, String html) {
+            deliveries.add(new Delivery(recipient, body, html));
         }
 
-        private record Delivery(String recipient, String body) {
+        private record Delivery(String recipient, String body, String html) {
         }
     }
 }
