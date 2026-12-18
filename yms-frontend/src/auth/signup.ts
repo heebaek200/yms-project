@@ -1,7 +1,8 @@
 import { authPost, changeSession, REVISION } from './session';
 
 const DESTINATION = 'yms-signup-invitation';
-const LINK_LIFETIME = 30 * 60 * 1000;
+// 탭의 복귀 정보만 최대 7일 보관한다. 실제 만료와 수신자는 서버의 대기 초대 목록으로 확인한다.
+const INVITATION_LIFETIME = 7 * 24 * 60 * 60 * 1000;
 
 function validId(value: unknown): value is string {
     return typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value));
@@ -25,32 +26,41 @@ export async function requestSignup(email: string, search: string, resend = fals
         sessionStorage.removeItem(DESTINATION);
         return;
     }
-    sessionStorage.setItem(DESTINATION, JSON.stringify({ id, revision, expires: Date.now() + LINK_LIFETIME }));
+    sessionStorage.setItem(DESTINATION, JSON.stringify({ id, revision, expires: Date.now() + INVITATION_LIFETIME }));
 }
 
 /** 만료되었거나 다른 로그인 상태에서 남긴 목적지는 폐기한다. */
-export function signupDestination(now = Date.now()) {
+function readInvitation(expected: string | null, now: number) {
     const saved = sessionStorage.getItem(DESTINATION);
     if (saved) {
         try {
             const { id, revision, expires } = JSON.parse(saved);
-            if (validId(id)
-                && revision && revision === localStorage.getItem(REVISION)
-                && Number.isFinite(expires) && expires > now) {
-                return '/workspaces?invitationId=' + id;
+            if (validId(id) && expected && revision === expected && Number.isFinite(expires) && expires > now) {
+                return { id, expires };
             }
         } catch {
             // 손상된 브라우저 데이터로 가입 자체를 차단하지 않는다.
         }
         sessionStorage.removeItem(DESTINATION);
     }
-    return '/';
+}
+
+/** 링크 교체로 익명 상태가 복원된 경우에만 기존 만료 시각으로 다시 연결한다. */
+function resumeInvitation(previous: string, next: string) {
+    const invitation = readInvitation(previous, Date.now());
+    if (invitation) sessionStorage.setItem(DESTINATION, JSON.stringify({ ...invitation, revision: next }));
+}
+
+/** 현재 인증 상태에 연결된 초대만 복귀 경로로 사용한다. */
+export function signupDestination(now = Date.now()) {
+    const invitation = readInvitation(localStorage.getItem(REVISION), now);
+    return invitation ? '/workspaces?invitationId=' + invitation.id : '/';
 }
 
 /** 세션이 바뀌기 전에 목적지를 확인하고 가입 성공 시에만 소비한다. */
 export async function confirmSignup(input: { token: string; name: string; password: string }, signal?: AbortSignal) {
     const destination = signupDestination();
-    await changeSession('signup/confirm', input, signal);
+    await changeSession('signup/confirm', input, signal, resumeInvitation);
     signal?.throwIfAborted();
     sessionStorage.removeItem(DESTINATION);
     return destination;
