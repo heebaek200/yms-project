@@ -126,21 +126,34 @@ export async function syncOnboarding(signal: string | null) {
     if (policyDone || profileDone) await restore();
 }
 
-/** 로그인·가입 완료·로그아웃을 같은 출처의 모든 탭에서 한 번에 하나만 처리한다. */
-export async function changeSession(
-    path: 'login' | 'signup/confirm' | 'logout', body?: object, signal?: AbortSignal
-) {
+/** 로그인과 Google 이동을 같은 잠금에서 처리하고 시작 이후 변경된 세션은 건드리지 않는다. */
+export function withAuthLock<T>(action: (revision: string, session: Session | null) => Promise<T>) {
     const expected = revision;
-    const before = current().session;
-    if (path === 'signup/confirm' && before) {
-        throw new AuthFailure('SIGNED_IN', '현재 계정에서 로그아웃한 뒤 가입을 계속해 주세요.');
-    }
-    await navigator.locks.request('yms-auth', { ifAvailable: true }, async lock => {
-        signal?.throwIfAborted();
+    return navigator.locks.request('yms-auth', { ifAvailable: true }, async lock => {
         if (!lock) throw new AuthFailure('BUSY', '다른 탭에서 인증 중입니다. 상태를 다시 확인해 주세요.');
         if (!expected || expected !== localStorage.getItem(REVISION) || localStorage.getItem(PENDING)) {
             void restore();
             throw new AuthFailure('CHANGED', '로그인 상태가 변경되었습니다. 다시 확인해 주세요.');
+        }
+        return action(expected, current().session);
+    });
+}
+
+/** 메일 확인 대기 응답은 세션을 발급하지 않으므로 기존 브라우저 변경값을 유지한다. */
+export async function changeSession(
+    path: 'login' | 'signup/confirm' | 'logout' | 'google/complete' | 'google/confirm-email',
+    body?: object, signal?: AbortSignal, startRevision?: string
+) {
+    // 복원 중 publish가 화면을 먼저 마운트해도 같은 탭의 복원 잠금이 풀린 뒤 자동 완료한다.
+    if (path === 'google/complete' && restoring) await restoring;
+    return withAuthLock(async (expected, before) => {
+        signal?.throwIfAborted();
+        const google = path.startsWith('google/');
+        if (google && (before || (path === 'google/complete' && expected !== startRevision))) {
+            throw new AuthFailure('CHANGED', '로그인 상태가 변경되었습니다. Google 로그인을 다시 시작해 주세요.');
+        }
+        if (path === 'signup/confirm' && before) {
+            throw new AuthFailure('SIGNED_IN', '현재 계정에서 로그아웃한 뒤 가입을 계속해 주세요.');
         }
         try {
             let session: Session | null = null;
@@ -153,8 +166,15 @@ export async function changeSession(
                 localStorage.setItem(PENDING, issuanceToken);
                 // 링크가 교체되면 미확정 시도를 정리하고 이전 응답을 새 화면에 반영하지 않는다.
                 signal?.throwIfAborted();
-                session = await authPost<Session>(path, body, { [issuanceHeader]: issuanceToken }, signal);
+                const headers: Record<string, string> = { [issuanceHeader]: issuanceToken };
+                if (google) headers['X-YMS-Auth-Revision'] = expected;
+                const result = await authPost<Session | { emailVerificationRequired: true }>(path, body, headers, signal);
                 signal?.throwIfAborted();
+                if ('emailVerificationRequired' in result) {
+                    localStorage.removeItem(PENDING);
+                    return 'mail' as const;
+                }
+                session = result;
             }
             rotate(!session);
             localStorage.removeItem(PENDING);

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { after, beforeEach, test } from 'node:test';
 import { createServer } from 'vite';
+import { EventEmitter } from 'node:events';
 
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
 after(() => vite.close());
@@ -32,6 +33,147 @@ beforeEach(async t => {
     t.mock.method(globalThis, 'fetch', async () => expired());
     await auth.restore();
     assert.equal(store.current().phase, 'ready');
+});
+
+const google = await vite.ssrLoadModule('/src/auth/google.ts');
+const attemptId = 'a'.repeat(22);
+const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=example';
+
+test('the development proxy removes Google callback parameters only after forwarding fails', async () => {
+    const { default: config } = await import('../vite.config.ts');
+    const proxy = new EventEmitter();
+    config.server.proxy['^/api(?:/|$)'].configure(proxy);
+    const request = { url: '/api/auth/google/callback?code=example&state=example' };
+    proxy.emit('error', new Error('offline'), request);
+    assert.equal(request.url, '/api/auth/google/callback');
+});
+
+function googleBrowser(t, search = '') {
+    const location = { pathname: '/', search, assign: t.mock.fn() };
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: location });
+    t.after(() => { delete globalThis.location; });
+    return { location, history: { replaceState: t.mock.fn() } };
+}
+
+test('Google returns to the inviting tab and duplicate effects share one completion', async t => {
+    const browser = googleBrowser(t, '?invitationId=42');
+    const revision = localStorage.getItem(auth.REVISION);
+    let calls = 0;
+    fetch.mock.mockImplementation(async (path, options) => {
+        if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
+        assert.equal(options.headers['X-YMS-Auth-Revision'], revision);
+        if (path.endsWith('/google/start')) return reply({ attemptId, authorizationUrl });
+        assert.equal(path, '/api/auth/google/complete');
+        assert.equal(options.headers['X-YMS-Session-Issuance'], 'test');
+        assert.deepEqual(JSON.parse(options.body), { attemptId });
+        calls++;
+        return reply(user);
+    });
+    await google.startGoogle(false);
+    assert.deepEqual(browser.location.assign.mock.calls[0].arguments, [authorizationUrl]);
+    assert.ok(!JSON.stringify([...sessionStorage.items]).includes('state='));
+    browser.location.search = '?google=complete';
+    const { attempt } = google.readGoogleReturn(browser);
+    assert.equal(browser.history.replaceState.mock.calls[0].arguments[2], '/workspaces?invitationId=42');
+    assert.equal(google.readGoogleReturn(browser).attempt, undefined);
+    const finish = google.googleCompletion(attempt);
+    await Promise.all([finish(), finish()]);
+    assert.equal(calls, 1);
+    assert.equal(store.current().session.userId, 1);
+});
+
+test('automatic Google completion waits for the restoring tab to release its own lock', async () => {
+    let locked = false;
+    navigator.locks.request = async (_, ...args) => {
+        if (locked) return args.at(-1)(null);
+        locked = true;
+        try { return await args.at(-1)({}); }
+        finally { locked = false; }
+    };
+    let pending;
+    const unsubscribe = store.subscribe(() => {
+        if (store.current().phase !== 'ready') return;
+        unsubscribe();
+        pending = google.googleCompletion({ attemptId, revision: localStorage.getItem(auth.REVISION) })();
+    });
+    fetch.mock.mockImplementation(async path => {
+        if (path.endsWith('/session')) return expired();
+        if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
+        return reply(user);
+    });
+    await auth.restore();
+    await pending;
+    assert.equal(store.current().session.userId, 1);
+});
+
+test('Google cancels stale or busy attempts before posting and preserves the active account', async t => {
+    const browser = googleBrowser(t);
+    fetch.mock.mockImplementation(async () => reply({ attemptId, authorizationUrl }));
+    await google.startGoogle(false);
+    const revision = localStorage.getItem(auth.REVISION);
+    localStorage.setItem(auth.REVISION, 'b'.repeat(22));
+    browser.location.search = '?google=complete';
+    assert.equal(google.readGoogleReturn(browser).attempt, undefined);
+    localStorage.setItem(auth.REVISION, revision);
+    store.publish(user);
+    const calls = fetch.mock.callCount();
+    await assert.rejects(google.googleCompletion({ attemptId, revision })(), { code: 'CHANGED' });
+    navigator.locks.request = (_, options, action) => action(null);
+    await assert.rejects(google.startGoogle(true), { code: 'BUSY' });
+    assert.equal(fetch.mock.callCount(), calls);
+    assert.equal(store.current().session, user);
+});
+
+test('Google rate limit allows explicit retry and mail acceptance keeps the original revision', async () => {
+    const revision = localStorage.getItem(auth.REVISION);
+    const finish = google.googleCompletion({ attemptId, revision });
+    let calls = 0;
+    fetch.mock.mockImplementation(async path => {
+        if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
+        if (++calls === 1) return Response.json({ success: false, errorCode: 'AUTH_RATE_LIMITED' },
+            { status: 429, headers: { 'Retry-After': '45' } });
+        return Response.json({ success: true, data: { emailVerificationRequired: true } }, { status: 202 });
+    });
+    await assert.rejects(finish(), { retryAfter: 45 });
+    assert.equal(await finish(), 'mail');
+    assert.equal(store.current().session, null);
+    assert.equal(localStorage.getItem(auth.REVISION), revision);
+    assert.equal(localStorage.getItem('yms-auth-pending'), null);
+});
+
+test('Google confirmation strips the fragment and waits for explicit consent before posting', async t => {
+    const { createConfirmationLinks } = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const browser = new EventTarget();
+    const token = 'a'.repeat(43);
+    browser.location = { pathname: '/signup/google/confirm', hash: '#token=' + token };
+    browser.history = { replaceState: t.mock.fn() };
+    const calls = fetch.mock.callCount();
+    const links = createConfirmationLinks(browser);
+    assert.equal(browser.history.replaceState.mock.calls[0].arguments[2], '/signup/google/confirm');
+    assert.equal(fetch.mock.callCount(), calls);
+    fetch.mock.mockImplementation(async (path, options) => {
+        if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
+        assert.equal(path, '/api/auth/google/confirm-email');
+        assert.equal(options.headers['X-YMS-Auth-Revision'], localStorage.getItem(auth.REVISION));
+        assert.deepEqual(JSON.parse(options.body), { token });
+        return reply(user);
+    });
+    await auth.changeSession('google/confirm-email', { token: links.snapshot().token });
+    assert.equal(store.current().session.userId, 1);
+    links.dispose();
+});
+
+test('Google profile link uses the signed-in session and refuses a non-Google redirect', async t => {
+    const browser = googleBrowser(t);
+    store.publish(user);
+    fetch.mock.mockImplementation(async (path, options) => {
+        assert.equal(path, '/api/auth/google/link');
+        assert.equal(options.headers.Authorization, 'Bearer old');
+        return reply({ authorizationUrl: 'https://example.test/' });
+    });
+    await assert.rejects(google.startGoogle(true));
+    assert.equal(browser.location.assign.mock.callCount(), 0);
+    assert.equal(store.current().session, user);
 });
 
 test('email signup only submits email and exposes Retry-After', async () => {

@@ -202,6 +202,42 @@ class GoogleAuthIntegrationTest {
                 "/profile-setup?google=linked");
     }
 
+    @Test
+    void cancellingOrReplayingACallbackCannotIssueASession() throws Exception {
+        Attempt attempt = loginAttempt();
+        HttpResponse<String> cancelled = send(request("/callback?state=" + attempt.state() + "&error=access_denied")
+                .header("Cookie", attempt.cookie()).GET().build());
+        assertRedirect(cancelled, "/?google=cancelled");
+        assertThat(cancelled.headers().allValues("Set-Cookie")).isEmpty();
+        assertRedirect(callback(attempt, "replayed", null), "/?google=failed");
+        assertThat(send(completion(attempt, REVISION, prepare(), null)).statusCode()).isEqualTo(400);
+    }
+
+    @Test
+    void linkCancellationWrongEmailAndAlreadyLinkedSubjectPreserveTheOriginalSession() throws Exception {
+        String address = "link-target@gmail.com";
+        String other = "link-other@gmail.com";
+        jdbc.update("INSERT INTO users (email, password_hash, name, created_at) VALUES (?, 'fixture-hash', 'Test', NOW())",
+                address);
+        long id = jdbc.queryForObject("SELECT user_id FROM users WHERE email = ?", Long.class, address);
+        SessionGrant owner = sessions.issue(prepare(), sessions.captureReplacement(null), id, "EMAIL_PASSWORD");
+        String cookie = "yms_session=" + owner.browserCookie();
+        Attempt cancel = linkAttempt(owner);
+        assertRedirect(send(request("/callback?state=" + cancel.state() + "&error=access_denied")
+                .header("Cookie", cookies(cancel.cookie(), cookie)).GET().build()), "/profile-setup?google=link_cancelled");
+
+        stubIdentity("other", "taken-subject", other, true);
+        assertRedirect(callback(linkAttempt(owner), "other", cookie), "/profile-setup?google=link_failed");
+        Attempt signup = loginAttempt();
+        assertRedirect(callback(signup, "other", null), "/?google=complete");
+        assertThat(send(completion(signup, REVISION, prepare(), null)).statusCode()).isEqualTo(200);
+        stubIdentity("renamed-other", "taken-subject", address, true);
+        assertRedirect(callback(linkAttempt(owner), "renamed-other", cookie), "/profile-setup?google=link_failed");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM google_identities WHERE user_id = ?", Integer.class, id))
+                .isZero();
+        assertThat(sessions.authenticateBearer("Bearer " + owner.accessToken()).userId()).isEqualTo(id);
+    }
+
     private void stubIdentity(String code, String subject, String email, boolean trusted) {
         when(oidc.authenticate(any(), org.mockito.ArgumentMatchers.eq(code), anyString()))
                 .thenReturn(new GoogleIdentity(ISSUER, subject, email, "테스터", trusted));

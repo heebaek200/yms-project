@@ -34,7 +34,7 @@ export function createConfirmationLinks(browser: Window) {
 
     function readLink() {
         const { pathname, hash } = browser.location;
-        if (pathname !== '/signup/confirm' || !hash) return;
+        if (!['/signup/confirm', '/signup/google/confirm'].includes(pathname) || !hash) return;
         const tokens = new URLSearchParams(hash.slice(1)).getAll('token');
         const id = invitationId(browser.location.search);
         browser.history.replaceState(browser.history.state, '', id ? pathname + '?invitationId=' + id : pathname);
