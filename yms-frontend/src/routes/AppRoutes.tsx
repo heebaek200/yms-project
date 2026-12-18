@@ -9,7 +9,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useSyncExternalStore, type ReactNode } from 'react';
 
-import { createConfirmationLinks, invitationId } from '../auth/signup';
+import { createConfirmationLinks, invitationId, signupDestination } from '../auth/signup';
 import { SignupEntry } from '../components/auth/SignupForm';
 import { GoogleEmailConfirmation, GoogleReturnGuard } from '../components/auth/GoogleAuth';
 import { ConsentPage } from '../pages/PolicyPage';
@@ -187,7 +187,7 @@ function SessionRoutes() {
     const id = invitationId(search);
     const query = id ? '?invitationId=' + id : '';
     if (pathname === '/signup/google/confirm') {
-        return user ? <Navigate to="/" replace /> :
+        return user ? <Navigate to={signupDestination(search)} replace /> :
             <GoogleEmailConfirmation key={link.key} token={link.token} signal={link.signal} />;
     }
     if (pathname === '/signup/confirm') {

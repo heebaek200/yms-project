@@ -16,14 +16,19 @@ export async function requestSignup(email: string, search: string) {
     await authPost('signup', id ? { email, invitationId: Number(id) } : { email });
 }
 
+/** 이메일과 Google 가입 모두 메일에서 전달된 번호만 사용하여 본인의 초대로 복귀한다. */
+export function signupDestination(search: string) {
+    const id = invitationId(search);
+    return id ? '/workspaces?invitationId=' + id : '/';
+}
+
 /** 신청 탭을 닫아도 확인 링크의 초대 번호로 복귀한다. 실제 초대는 로그인 후 서버 목록에서 확인한다. */
 export async function confirmSignup(
     input: { token: string; name: string; password: string }, signal?: AbortSignal, search = ''
 ) {
-    const id = invitationId(search);
     await changeSession('signup/confirm', input, signal);
     signal?.throwIfAborted();
-    return id ? '/workspaces?invitationId=' + id : '/';
+    return signupDestination(search);
 }
 
 /** 새 가입 링크의 토큰을 메모리로 옮긴 뒤 주소에서 제거하고 이전 폼의 진행 중인 요청을 취소한다. */

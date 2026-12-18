@@ -109,20 +109,20 @@ public class GoogleAuthService {
 
     /** 검증된 OAuth 결과를 한 번 사용해 기존 계정 로그인, 신규 계정 생성 또는 메일 접수를 처리합니다. */
     public Completion complete(String sessionCookie, String attemptCookie, String signupCookie,
-            String attemptId, String revision, String issuance, InetAddress source) {
+            String attemptId, Long invitationId, String revision, String issuance, InetAddress source) {
         requireEncoded(attemptId, 16);
         requireEncoded(revision, 16);
         issuances.verifyOpen(issuance);
         sessions.requireAnonymous(sessionCookie);
         return attempts.completeLogin(attemptCookie, attemptId, revision, identity -> {
             try {
-                return writeCompletion(identity, sessionCookie, signupCookie, revision, issuance, source);
+                return writeCompletion(identity, sessionCookie, signupCookie, revision, issuance, source, invitationId);
             } catch (DataIntegrityViolationException failure) {
                 if (!hasConstraint(failure, EMAIL_UNIQUE, SUBJECT_UNIQUE)) {
                     throw failure;
                 }
                 // 별도 이메일에서 같은 Google 계정이 먼저 연결됐으면 새 트랜잭션에서 기존 연결로 로그인합니다.
-                return writeCompletion(identity, sessionCookie, signupCookie, revision, issuance, source);
+                return writeCompletion(identity, sessionCookie, signupCookie, revision, issuance, source, invitationId);
             }
         });
     }
@@ -167,7 +167,7 @@ public class GoogleAuthService {
     }
 
     private Completion writeCompletion(GoogleIdentity identity, String sessionCookie, String signupCookie,
-            String revision, String issuance, InetAddress source) {
+            String revision, String issuance, InetAddress source, Long invitationId) {
         return Objects.requireNonNull(writes.execute(status -> {
             sessions.requireOpenIssuance(issuance);
             sessions.requireAnonymous(sessionCookie);
@@ -180,7 +180,7 @@ public class GoogleAuthService {
                 throw new ApiException(ApiErrorCode.INVALID_GOOGLE_RESULT);
             }
             if (!identity.ownsEmail()) {
-                return new MailRequired(mail.acceptGoogle(identity, signupCookie, revision, issuance, source));
+                return new MailRequired(mail.acceptGoogle(identity, signupCookie, revision, issuance, source, invitationId));
             }
             limits.lockSignupAddress(identity.email());
             Optional<com.yms.auth.entity.GoogleIdentity> current = find(identity);

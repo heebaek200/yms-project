@@ -37,6 +37,9 @@ beforeEach(async t => {
 
 const google = await vite.ssrLoadModule('/src/auth/google.ts');
 const attemptId = 'a'.repeat(22);
+const googleAttempt = () => ({
+    attemptId, revision: localStorage.getItem(auth.REVISION), expiresAt: Date.now() + 600000, invitation: ''
+});
 const authorizationUrl = 'https://accounts.google.com/o/oauth2/v2/auth?state=example';
 
 test('the development proxy removes Google callback parameters only after forwarding fails', async () => {
@@ -65,7 +68,7 @@ test('Google returns to the inviting tab and duplicate effects share one complet
         if (path.endsWith('/google/start')) return reply({ attemptId, authorizationUrl });
         assert.equal(path, '/api/auth/google/complete');
         assert.equal(options.headers['X-YMS-Session-Issuance'], 'test');
-        assert.deepEqual(JSON.parse(options.body), { attemptId });
+        assert.deepEqual(JSON.parse(options.body), { attemptId, invitationId: 42 });
         calls++;
         return reply(user);
     });
@@ -94,7 +97,7 @@ test('automatic Google completion waits for the restoring tab to release its own
     const unsubscribe = store.subscribe(() => {
         if (store.current().phase !== 'ready') return;
         unsubscribe();
-        pending = google.googleCompletion({ attemptId, revision: localStorage.getItem(auth.REVISION) })();
+        pending = google.googleCompletion(googleAttempt())();
     });
     fetch.mock.mockImplementation(async path => {
         if (path.endsWith('/session')) return expired();
@@ -117,7 +120,7 @@ test('Google cancels stale or busy attempts before posting and preserves the act
     localStorage.setItem(auth.REVISION, revision);
     store.publish(user);
     const calls = fetch.mock.callCount();
-    await assert.rejects(google.googleCompletion({ attemptId, revision })(), { code: 'CHANGED' });
+    await assert.rejects(google.googleCompletion(googleAttempt())(), { code: 'CHANGED' });
     navigator.locks.request = (_, options, action) => action(null);
     await assert.rejects(google.startGoogle(true), { code: 'BUSY' });
     assert.equal(fetch.mock.callCount(), calls);
@@ -126,7 +129,7 @@ test('Google cancels stale or busy attempts before posting and preserves the act
 
 test('Google rate limit allows explicit retry and mail acceptance keeps the original revision', async () => {
     const revision = localStorage.getItem(auth.REVISION);
-    const finish = google.googleCompletion({ attemptId, revision });
+    const finish = google.googleCompletion(googleAttempt());
     let calls = 0;
     fetch.mock.mockImplementation(async path => {
         if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
@@ -141,15 +144,93 @@ test('Google rate limit allows explicit retry and mail acceptance keeps the orig
     assert.equal(localStorage.getItem('yms-auth-pending'), null);
 });
 
+test('Google retry survives a reload without automatically completing or crossing sessions', async t => {
+    const browser = googleBrowser(t, '?invitationId=42');
+    const revision = localStorage.getItem(auth.REVISION);
+    const attempt = { attemptId, revision, invitation: '42', expiresAt: Date.now() + 600000 };
+    browser.location.pathname = '/workspaces';
+    let calls = 0;
+    fetch.mock.mockImplementation(async (path, options) => {
+        if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
+        assert.deepEqual(JSON.parse(options.body), { attemptId, invitationId: 42 });
+        if (++calls === 1) return Response.json({ success: false, errorCode: 'AUTH_RATE_LIMITED' },
+            { status: 429, headers: { 'Retry-After': '1' } });
+        return reply({ emailVerificationRequired: true });
+    });
+    const limited = google.googleCompletion(attempt);
+    await assert.rejects(limited(), { retryAfter: 1 });
+    const retry = google.readGoogleReturn(browser);
+    assert.equal(retry.status, 'retry');
+    assert.equal(calls, 1);
+    const saved = new Map(sessionStorage.items);
+    await google.googleCompletion(retry.attempt)();
+    assert.equal(calls, 2);
+    assert.equal(google.readGoogleReturn(browser), undefined);
+    for (const [key, value] of saved) sessionStorage.setItem(key, value);
+    localStorage.setItem(auth.REVISION, 'c'.repeat(22));
+    assert.equal(google.readGoogleReturn(browser), undefined);
+    localStorage.setItem(auth.REVISION, revision);
+    assert.equal(google.readGoogleReturn(browser), undefined);
+    for (const [key, value] of saved) sessionStorage.setItem(key, value);
+    t.mock.method(Date, 'now', () => attempt.expiresAt);
+    assert.equal(google.readGoogleReturn(browser), undefined);
+    await assert.rejects(limited(), { code: 'INVALID_GOOGLE_RESULT' });
+    assert.equal(calls, 2);
+});
+
+test('link refreshes an expired access token once under the original lock without nested locks', async t => {
+    const browser = googleBrowser(t);
+    store.publish(user);
+    let locks = 0;
+    navigator.locks.request = (_, options, action) => {
+        assert.equal(++locks, 1);
+        return action({});
+    };
+    const calls = [];
+    fetch.mock.mockImplementation(async (path, options) => {
+        calls.push(path);
+        if (path.endsWith('/session')) {
+            assert.equal(options.headers['X-YMS-Session-Context'], user.sessionContext);
+            return reply({ ...user, accessToken: 'fresh' });
+        }
+        if (options.headers.Authorization === 'Bearer old') return expired();
+        assert.equal(options.headers.Authorization, 'Bearer fresh');
+        return reply({ authorizationUrl });
+    });
+    await google.startGoogle(true);
+    assert.deepEqual(calls, ['/api/auth/google/link', '/api/auth/session', '/api/auth/google/link']);
+    assert.equal(browser.location.assign.mock.callCount(), 1);
+});
+
+test('link never retries with another account and stops after a second 401', async t => {
+    const browser = googleBrowser(t);
+    store.publish(user);
+    let links = 0;
+    let replace = false;
+    fetch.mock.mockImplementation(async path => {
+        if (path.endsWith('/session')) return reply({ ...user, userId: replace ? 2 : 1, accessToken: 'fresh' });
+        links++;
+        return expired();
+    });
+    await assert.rejects(google.startGoogle(true));
+    assert.equal(links, 2);
+    replace = true;
+    store.publish(user);
+    await assert.rejects(google.startGoogle(true));
+    await auth.restore();
+    assert.equal(links, 3);
+    assert.equal(browser.location.assign.mock.callCount(), 0);
+});
+
 test('Google confirmation strips the fragment and waits for explicit consent before posting', async t => {
-    const { createConfirmationLinks } = await vite.ssrLoadModule('/src/auth/signup.ts');
+    const { createConfirmationLinks, signupDestination } = await vite.ssrLoadModule('/src/auth/signup.ts');
     const browser = new EventTarget();
     const token = 'a'.repeat(43);
-    browser.location = { pathname: '/signup/google/confirm', hash: '#token=' + token };
+    browser.location = { pathname: '/signup/google/confirm', search: '?invitationId=42', hash: '#token=' + token };
     browser.history = { replaceState: t.mock.fn() };
     const calls = fetch.mock.callCount();
     const links = createConfirmationLinks(browser);
-    assert.equal(browser.history.replaceState.mock.calls[0].arguments[2], '/signup/google/confirm');
+    assert.equal(browser.history.replaceState.mock.calls[0].arguments[2], '/signup/google/confirm?invitationId=42');
     assert.equal(fetch.mock.callCount(), calls);
     fetch.mock.mockImplementation(async (path, options) => {
         if (path.endsWith('/session-issuance')) return reply({ issuanceToken: 'test' });
@@ -160,6 +241,9 @@ test('Google confirmation strips the fragment and waits for explicit consent bef
     });
     await auth.changeSession('google/confirm-email', { token: links.snapshot().token });
     assert.equal(store.current().session.userId, 1);
+    const clean = new URL(browser.history.replaceState.mock.calls[0].arguments[2], 'https://example.test');
+    assert.equal(signupDestination(clean.search), '/workspaces?invitationId=42');
+    assert.equal(signupDestination(''), '/');
     links.dispose();
 });
 

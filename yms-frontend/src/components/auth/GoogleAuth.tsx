@@ -7,7 +7,8 @@ import {
 
 // 라우터가 초기 주소를 읽기 전에 결과를 꺼낸다. 새 로그인 화면에서는 이전 결과를 재처리하지 않는다.
 const callback = readGoogleReturn(window);
-const complete = callback?.status === 'complete' && callback.attempt ? googleCompletion(callback.attempt) : null;
+const complete = callback?.attempt && ['complete', 'retry'].includes(callback.status)
+    ? googleCompletion(callback.attempt) : null;
 let handled = false;
 
 /** 다른 탭이 로그인한 동안 돌아온 콜백은 복원된 계정을 바꾸거나 성공으로 표시하지 않는다. */
@@ -35,6 +36,7 @@ function returnMessage(link: boolean, linked: boolean) {
     }
     if (callback.status === 'link_required') return linkRequired;
     if (callback.status === 'cancelled') return 'Google 로그인을 취소했습니다.';
+    if (callback.status === 'retry') return '이전 Google 인증을 완료하려면 다시 시도해 주세요.';
     return complete ? '' : 'Google 인증이 실패했거나 만료됐습니다. 다시 시도해 주세요.';
 }
 
@@ -44,7 +46,7 @@ export function GoogleAction({ linked, disabled, edited }: { linked?: boolean; d
     const [message, setMessage] = useState(() => returnMessage(link, !!linked));
     const [initial] = useState(() => !handled && !link && !message && complete);
     const [busy, setBusy] = useState(!!initial);
-    const [retry, setRetry] = useState(false);
+    const [retry, setRetry] = useState(() => !handled && !link && callback?.status === 'retry' && !!complete);
     const { seconds, wait } = useCooldown(link ? 'google-link' : 'google-login');
 
     async function run(finish: boolean) {

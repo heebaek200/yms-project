@@ -1,39 +1,61 @@
-import { AuthFailure, authPost, changeSession, REVISION, withAuthLock } from './session';
+import { AuthFailure, authPost, changeSession, REVISION, startGoogleLink, withAuthLock } from './session';
 import { invitationId } from './signup';
 
 const ATTEMPT = 'yms-google-attempt';
+const RETRY = 'yms-google-retry';
 const idPattern = /^[A-Za-z0-9_-]{22}$/;
 const changed = '다른 탭에서 로그인 상태가 변경됐습니다. 현재 계정을 확인해 주세요.';
 export const linkRequired = '이미 가입한 이메일입니다. 이메일로 로그인한 뒤 프로필 설정에서 Google 계정을 연결해 주세요.';
 
-type Attempt = { revision: string; attemptId: string; invitation: string };
+type Attempt = { revision: string; attemptId: string; invitation: string; expiresAt: number };
 
 /** 쿠키와 별도로 탭별 시작 정보를 저장하고 Google 인증 화면으로 이동한다. */
 export function startGoogle(link: boolean) {
     return withAuthLock(async (revision, session) => {
         if (link !== !!session) throw new AuthFailure('CHANGED', changed);
-        const headers: Record<string, string> = session
-            ? { Authorization: 'Bearer ' + session.accessToken }
-            : { 'X-YMS-Auth-Revision': revision };
-        const result = await authPost<{ authorizationUrl: string; attemptId?: string }>(
-            link ? 'google/link' : 'google/start', undefined, headers
-        );
+        const expiresAt = Date.now() + 10 * 60_000;
+        const result = session ? await startGoogleLink(session) :
+            await authPost<{ authorizationUrl: string; attemptId: string }>(
+                'google/start', undefined, { 'X-YMS-Auth-Revision': revision }
+            );
         const url = new URL(result.authorizationUrl);
         if (url.origin !== 'https://accounts.google.com' || url.username || url.password
             || (!link && !idPattern.test(result.attemptId ?? ''))) throw new Error();
         if (revision !== localStorage.getItem(REVISION)) throw new AuthFailure('CHANGED', changed);
+        sessionStorage.removeItem(RETRY);
         sessionStorage.setItem(ATTEMPT, JSON.stringify({
-            revision, attemptId: link ? '' : result.attemptId, invitation: invitationId(location.search)
+            revision, attemptId: link ? '' : result.attemptId, invitation: invitationId(location.search), expiresAt
         }));
         location.assign(url.href);
     });
+}
+
+/** 재시도는 동일 탭·로그인 상태·초대 경로에서 사용자가 다시 누르는 경우만 허용한다. */
+function readRetry(pathname: string, search: string) {
+    try {
+        const raw = sessionStorage.getItem(RETRY);
+        if (!raw) return;
+        const attempt: Attempt = JSON.parse(raw);
+        if (attempt && idPattern.test(attempt.attemptId) && attempt.revision === localStorage.getItem(REVISION)
+            && Number.isFinite(attempt.expiresAt) && attempt.expiresAt > Date.now()) {
+            const id = invitationId(search);
+            if (attempt.invitation === id && pathname === (id ? '/workspaces' : '/')) {
+                return { status: 'retry', attempt };
+            }
+            return;
+        }
+        sessionStorage.removeItem(RETRY);
+    } catch {
+        // 저장소 접근이 차단된 경우 세션 복원 화면에서 안내한다.
+    }
 }
 
 /** 라우터 생성 전에 결과 표시만 남기고 탭의 시도는 한 번만 꺼낸다. */
 export function readGoogleReturn(browser: Window) {
     const { pathname, search } = browser.location;
     const values = new URLSearchParams(search).getAll('google');
-    if (!values.length || (pathname !== '/' && pathname !== '/profile-setup')) return;
+    if (!values.length) return readRetry(pathname, search);
+    if (pathname !== '/' && pathname !== '/profile-setup') return;
     const status = values.length === 1 ? values[0] : 'failed';
     let attempt: Attempt | undefined;
     try {
@@ -55,9 +77,21 @@ export function readGoogleReturn(browser: Window) {
 export function googleCompletion(attempt: Attempt) {
     let request: ReturnType<typeof changeSession> | undefined;
     return () => {
-        request ??= changeSession('google/complete', { attemptId: attempt.attemptId }, undefined, attempt.revision)
+        if (request) return request;
+        sessionStorage.removeItem(RETRY);
+        if (!Number.isFinite(attempt.expiresAt) || attempt.expiresAt <= Date.now()) {
+            return Promise.reject(new AuthFailure('INVALID_GOOGLE_RESULT', '인증이 만료됐습니다.'));
+        }
+        const id = invitationId('?invitationId=' + encodeURIComponent(attempt.invitation ?? ''));
+        const body = { attemptId: attempt.attemptId, ...(id ? { invitationId: Number(id) } : {}) };
+        request = changeSession('google/complete', body, undefined, attempt.revision)
             .catch(error => {
-                if (canRetryGoogle(error)) request = undefined;
+                if (canRetryGoogle(error)) {
+                    request = undefined;
+                    if (attempt.revision === localStorage.getItem(REVISION)) {
+                        sessionStorage.setItem(RETRY, JSON.stringify(attempt));
+                    }
+                }
                 throw error;
             });
         return request;

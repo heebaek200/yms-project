@@ -199,24 +199,43 @@ export function sameSession(original: Pick<Session, 'sessionContext' | 'userId'>
 
 /** 동시 만료 요청은 첫 복원 결과를 공유한다. */
 export async function refresh(original: Session) {
-    return navigator.locks.request('yms-auth', async () => {
-        if (!sameSession(original) || localStorage.getItem(PENDING)) return false;
-        if (current().session?.accessToken !== original.accessToken) return true;
-        try {
-            const next = await authPost<Session>('session', undefined, { [contextHeader]: original.sessionContext });
-            if (!sameSession(original) || next.sessionContext !== original.sessionContext || next.userId !== original.userId) {
-                void restore();
-                return false;
-            }
-            publish(next);
-            return true;
-        } catch (error) {
-            if (error instanceof AuthFailure && error.code === 'UNAUTHORIZED_SESSION') {
-                if (!sameSession(original)) return false;
-                rotate(true);
-                publish(null);
-            } else void restore();
+    return navigator.locks.request('yms-auth', () => refreshLocked(original));
+}
+
+/** 이미 yms-auth 잠금을 보유한 호출자가 같은 세션만 복원한다. */
+async function refreshLocked(original: Session) {
+    if (!sameSession(original) || localStorage.getItem(PENDING)) return false;
+    if (current().session?.accessToken !== original.accessToken) return true;
+    try {
+        const next = await authPost<Session>('session', undefined, { [contextHeader]: original.sessionContext });
+        if (!sameSession(original) || next.sessionContext !== original.sessionContext || next.userId !== original.userId) {
+            void restore();
             return false;
         }
-    });
+        publish(next);
+        return true;
+    } catch (error) {
+        if (error instanceof AuthFailure && error.code === 'UNAUTHORIZED_SESSION') {
+            if (!sameSession(original)) return false;
+            rotate(true);
+            publish(null);
+        } else void restore();
+        return false;
+    }
+}
+
+/** Google 연결 시작은 쿠키를 변경하므로 복원과 재시도까지 기존 배타 잠금 안에서 수행한다. */
+export async function startGoogleLink(original: Session) {
+    const send = (session: Session) => authPost<{ authorizationUrl: string; attemptId?: never }>(
+        'google/link', undefined, { Authorization: 'Bearer ' + session.accessToken }
+    );
+    try {
+        return await send(original);
+    } catch (error) {
+        if (!(error instanceof AuthFailure) || error.code !== 'UNAUTHORIZED_SESSION') throw error;
+        if (!await refreshLocked(original)) throw error;
+        const session = current().session;
+        if (!session || !sameSession(original)) throw error;
+        return send(session);
+    }
 }
