@@ -1,3 +1,4 @@
+import ProjectAccessCheck from '../components/common/ProjectAccessCheck';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useBlocker, useLocation, useNavigationType, useParams, useSearchParams } from 'react-router';
 
@@ -14,7 +15,7 @@ import {
     updateProjectTask,
     type ProjectTaskRequestContext,
     getWorkspaceProject,
-    updateWorkspaceProjectStatus
+    completeUpload
 } from '../api/rest/projects';
 import { getWorkspaceTaskTypes } from '../api/rest/workspace';
 import CompositionSafeSearchInput from '../components/common/CompositionSafeSearchInput';
@@ -536,8 +537,9 @@ function ProjectTasksPage() {
         if (!currentWorkspace || !context || !project || submitting || dialog?.kind !== 'upload') return;
         const scope = mutationScope.current;
         setSubmitting(true);
-        const updated = await updateWorkspaceProjectStatus(currentWorkspace.workspaceId, projectId, 'UPLOADED', context, project.version)
-            .catch(toApiFailureResponse);
+        const updated = await completeUpload(project, context, () => {
+            if (scope === mutationScope.current) retryRead();
+        }).catch(toApiFailureResponse);
         setSubmitting(false);
         if (scope !== mutationScope.current) return;
         setDialog(null);
@@ -611,6 +613,8 @@ function ProjectTasksPage() {
     const taskActionsPending = submitting || listLoading;
     return (
         <section className="project-area-page project-tasks-page">
+            {context && project.projectId === projectId && project.workspaceId === currentWorkspace?.workspaceId &&
+                <ProjectAccessCheck project={project} context={context} />}
             <ProjectDetailHeader projectId={projectId} title={project.title} channelName={project.channelName} ownerName={project.ownerName} status={project.status}>
             {project.archivedAt && <FeedbackMessage type="info" message="보관된 프로젝트의 작업은 조회만 할 수 있습니다." />}
             {projectError && <FeedbackMessage type="error" message={projectError.message} onRetry={retryProject} />}

@@ -1,7 +1,8 @@
 import type * as Projects from '../projects/projects';
 import type * as Members from '../projects/projectMembers';
 import type * as Tasks from '../projects/projectTasks';
-import type { ProjectDetailResponse, ProjectMemberItem, ProjectMemberListData } from '../../types/project';
+import type { WorkspaceRole } from '../../types/workspace';
+import type { VideoContentProjectCandidate, ProjectDetailResponse, ProjectMemberItem, ProjectMemberListData } from '../../types/project';
 import type { ProjectTaskListPage, SaveProjectTaskRequest } from '../../types/projectTask';
 import type { ApiResponse } from '../types';
 import { send, workspace } from './request';
@@ -47,21 +48,51 @@ export const getWorkspaceProject: typeof Projects.getWorkspaceProject = (id, pro
     detail(id, context.userId, path(project));
 
 /** 선택하지 않은 일정은 null로 보내고 화면 전용 필드를 제외한다. */
-function fields({ title, channelId, projectGroupId, content, videoType, status, dueDate, plannedUploadDate }: Projects.SaveProjectRequest) {
-    return { title, channelId, projectGroupId, content, defaultVideoType: videoType, status,
+function fields(body: Projects.SaveProjectRequest, role: WorkspaceRole) {
+    const { title, channelId, projectGroupId, content, videoType, status, dueDate, plannedUploadDate } = body;
+    // 일반 참여자는 그룹을 해제할 권한도 없으므로 null도 전송하지 않는다.
+    const group = role === 'OWNER' || role === 'ADMIN' ? { projectGroupId } : {};
+    return { title, channelId, ...group, content, defaultVideoType: videoType, status,
         dueDate: dueDate || null, plannedUploadDate: plannedUploadDate || null };
 }
 export const createWorkspaceProject: typeof Projects.createWorkspaceProject = (id, body, context) =>
-    detail(id, context.userId, workspace(id) + '/projects', 'POST', fields(body));
+    detail(id, context.userId, workspace(id) + '/projects', 'POST', fields(body, context.workspaceRole));
 export const updateWorkspaceProject = (id: number, project: number, body: Projects.SaveProjectRequest,
-    context: { userId: number }, expectedVersion?: number) =>
-    detail(id, context.userId, path(project), 'PATCH', { ...fields(body), expectedVersion });
+    context: { userId: number; workspaceRole: WorkspaceRole }, expectedVersion?: number) =>
+    detail(id, context.userId, path(project), 'PATCH', { ...fields(body, context.workspaceRole), expectedVersion });
 export const updateWorkspaceProjectStatus = (id: number, project: number, status: ProjectDetailResponse['status'],
     context: { userId: number }, expectedVersion?: number) =>
     detail(id, context.userId, path(project), 'PATCH', { status, expectedVersion });
+
+/** 마지막 작업 완료 후 프로젝트 충돌 시 최신 상세를 다시 읽고 자동 재저장은 하지 않는다. */
+export async function completeUpload(project: ProjectDetailResponse, context: Tasks.ProjectTaskRequestContext,
+    reload: () => void) {
+    const response = await updateWorkspaceProjectStatus(project.workspaceId, project.projectId, 'UPLOADED', context, project.version);
+    if (!response.success && response.errorCode === 'PROJECT_VERSION_CONFLICT') reload();
+    return response;
+}
+
 export const setWorkspaceProjectArchived = (id: number, project: number, archive: boolean,
     context: { userId: number }, expectedVersion?: number) =>
     detail(id, context.userId, path(project) + '/archive', archive ? 'POST' : 'DELETE', { expectedVersion });
+
+/** 연결 목록은 검색 결과와 별도이며 보관 프로젝트도 포함한다. */
+export async function primaryCandidates(source: ProjectDetailResponse, content: number, manager: boolean): Promise<ApiResponse<number[]>> {
+    const sourceProjectId = source.projectId;
+    const response = await send<{ connectedProjects: VideoContentProjectCandidate[] }>(
+        '/video-contents/' + content + '/project-candidates', 'GET', undefined, { sourceProjectId, size: 1 });
+    if (!response.success) return response;
+    const active = response.data.connectedProjects.filter(row => row.projectId !== sourceProjectId && !row.archived);
+    // 원본이 보관 상태이면 후보 API는 모든 canManage를 false로 내려주므로 최종 권한은 삭제 API에서 확인한다.
+    const eligible = active.filter(row => manager || (row.projectGroupId === source.projectGroupId
+        && (source.archivedAt || row.canManage)));
+    if (active.length && !eligible.length) return {
+        success: false, errorCode: 'INSUFFICIENT_PROJECT_PERMISSIONS', errors: null,
+        message: '성과를 이전할 수 있는 프로젝트가 없습니다. 제작팀 관리자에게 요청해 주세요.'
+    };
+    return { ...response, data: eligible.map(row => row.projectId) };
+}
+
 export const deleteWorkspaceProject = (project: number, expectedVersion: number | undefined,
     primaryProjectReassignments: Projects.DeleteProjectRequest['primaryProjectReassignments']) =>
     send<{ projectId: number }>(path(project), 'DELETE', { expectedVersion, primaryProjectReassignments });

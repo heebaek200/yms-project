@@ -1,9 +1,11 @@
+import { deleteViewedProject } from '../navigation/projectDeletion';
+import ProjectAccessCheck from '../components/common/ProjectAccessCheck';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useBlocker, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { getWorkspaceChannels } from '../api/rest/workspace';
 import { isRetryableReadError, toApiFailureResponse } from '../api/errors';
 import type { ApiFailureResponse } from '../api/types';
-import { createWorkspaceProject, deleteWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/rest/projects';
+import { createWorkspaceProject, getProjectGroupOptions, getWorkspaceProject, getWorkspaceProjects, setWorkspaceProjectArchived, updateWorkspaceProject, updateWorkspaceProjectStatus, type SaveProjectRequest } from '../api/rest/projects';
 import {
     changeVideoContentPrimaryProject,
     connectVideoContentProject,
@@ -181,6 +183,10 @@ function ProjectsPage() {
     useLayoutEffect(() => {
         activeViewContextRef.current = viewContextKey;
         activeWorkspaceIdRef.current = currentWorkspace?.workspaceId ?? null;
+        return () => {
+            activeViewContextRef.current = '';
+            activeWorkspaceIdRef.current = null;
+        };
     }, [currentWorkspace?.workspaceId, viewContextKey]);
 
 
@@ -443,23 +449,12 @@ function ProjectsPage() {
     /** 논리 삭제 안내를 확인한 뒤 목록으로 돌아갑니다. */
     const remove = async () => {
         if (!currentWorkspace || !detail) return;
-        const primaryProjectReassignments: Array<{ videoContentId: number; newPrimaryProjectId: number }> = [];
-        for (const content of detail.videoContents.filter(item => item.primaryProjectId === detail.projectId)) {
-            const candidates = content.connectedProjectIds.filter(id => id !== detail.projectId);
-            if (candidates.length === 1) {
-                if (!window.confirm(`${content.title} 콘텐츠의 성과 집계 프로젝트를 #${candidates[0]}로 이전하고 삭제할까요?`)) return;
-                primaryProjectReassignments.push({ videoContentId: content.videoContentId, newPrimaryProjectId: candidates[0] });
-            } else if (candidates.length > 1) {
-                const selected = Number(window.prompt(`${content.title} 콘텐츠의 새 성과 집계 프로젝트 ID를 입력해 주세요.\n선택 가능: ${candidates.join(', ')}`, String(candidates[0])));
-                if (!candidates.includes(selected)) {
-                    setFeedback({ type: 'error', message: '연결된 프로젝트 중에서 새 성과 집계 프로젝트를 선택해 주세요.' });
-                    return;
-                }
-                primaryProjectReassignments.push({ videoContentId: content.videoContentId, newPrimaryProjectId: selected });
-            }
-        }
-        if (!window.confirm('프로젝트를 삭제할까요? 비용·수익·정산과 콘텐츠·YouTube 동영상 이력은 유지됩니다.')) return;
-        const response = await deleteWorkspaceProject(detail.projectId, detail.version, primaryProjectReassignments);
+        const isCurrent = () => activeViewContextRef.current === viewContextKey;
+        if (submitting) return;
+        setSubmitting(true);
+        const response = await deleteViewedProject(detail, isAdmin, isCurrent).catch(toApiFailureResponse);
+        setSubmitting(false);
+        if (!response || !isCurrent()) return;
         if (!response.success && response.errorCode.includes('VERSION')) void loadDetail();
         if (response.success) {
             const { to, state } = projectListDestination(location.state);
@@ -729,6 +724,8 @@ function ProjectsPage() {
             ? <FeedbackMessage type="info" message="사용 중인 채널이 없습니다." />
             : null;
     return <section className="project-area-page">
+        {!loading && detail && detail.projectId === projectId && detail.workspaceId === currentWorkspace?.workspaceId &&
+            <ProjectAccessCheck project={detail} context={context} />}
         {!modalOpen && !youtubeModal && projectId === null && channelNotice}
         {projectId === null
             ? <><ProjectAreaTabs /><ProjectList projects={projectList?.items ?? []} channels={channels} groups={groups} loading={loading} error={error?.message ?? null} onRetry={error?.retryable ? loadList : undefined} params={params} totalPages={projectList?.totalPages ?? 1} onFilter={setFilter} onResetFilters={() => setParams(new URLSearchParams(), { replace: true })} onCreate={requestCreateForm} /></>
@@ -1100,7 +1097,7 @@ function ProjectDetailView({ detail, loading, error, onRetry, feedback, isWorksp
                             {detail.archivedAt ? '복원' : '보관'}
                         </button>
                     </span>}
-                    {canManage && <button className="project-button project-button--danger" onClick={onDelete}>삭제</button>}
+                    {canManage && <button className="project-button project-button--danger" disabled={statusSubmitting} onClick={onDelete}>삭제</button>}
                 </div>
             )}
             {!videoView && canEdit && <section className="project-status-editor" aria-labelledby="project-status-editor-title">

@@ -1,3 +1,5 @@
+import FeedbackMessage from '../components/common/FeedbackMessage';
+import { watchAccess } from '../navigation/accessRefresh';
 import {
     useCallback,
     useEffect,
@@ -36,6 +38,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
     const [currentWorkspaceId, setCurrentWorkspaceId] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(false);
+    const [backgroundError, setBackgroundError] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [initializedUserId, setInitializedUserId] =
         useState<number | null>(null);
@@ -56,6 +59,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             setWorkspaces([]);
             setCurrentWorkspaceId(null);
             setIsLoading(false);
+            setBackgroundError(false);
             setErrorMessage(null);
             setInitializedUserId(null);
             return [];
@@ -98,6 +102,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 saveWorkspaceSelection(user.userId, nextWorkspaceId);
             }
 
+            setBackgroundError(false);
             setErrorMessage(null);
             setInitializedUserId(user.userId);
             return response;
@@ -134,6 +139,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             workspacesRef.current = [];
             setWorkspaces([]);
             setCurrentWorkspaceId(null);
+            setBackgroundError(false);
             setErrorMessage(null);
         }
 
@@ -145,47 +151,37 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     // 포커스 복귀와 권한 오류 시 현재 탭의 선택을 바꾸지 않고 멤버십만 대조한다.
     useEffect(() => {
         if (!user || user.profileSetupRequired || user.policyConsentRequired) return;
-        let active = true;
-        let pending = false;
-        const revalidate = async () => {
-            if (pending) return;
-            pending = true;
-            const revision = latestRequestIdRef.current;
-            try {
-                const next = await getWorkspaces();
-                if (!active || revision !== latestRequestIdRef.current) return;
-                const previous = workspacesRef.current;
-                const merged = next.map(item => previous.find(old => old.workspaceId === item.workspaceId
-                    && old.myRole === item.myRole && old.name === item.name
-                    && old.activeProjectCount === item.activeProjectCount) ?? item);
-                workspacesRef.current = merged;
-                setWorkspaces(merged);
-                for (const old of previous) {
-                    if (next.some(item => item.workspaceId === old.workspaceId)) continue;
-                    notifyAccessLoss(user.userId, old.workspaceId);
-                    setCurrentWorkspaceId(id => id === old.workspaceId ? null : id);
-                }
-            } catch {
-                if (active && revision === latestRequestIdRef.current) setErrorMessage('제작팀 접근 권한을 확인하지 못했습니다.');
-            } finally {
-                pending = false;
+        let revision = latestRequestIdRef.current;
+        const stop = watchAccess(() => {
+            revision = latestRequestIdRef.current;
+            return getWorkspaces();
+        }, next => {
+            if (revision !== latestRequestIdRef.current) return;
+            const previous = workspacesRef.current;
+            const merged = next.map(item => previous.find(old => old.workspaceId === item.workspaceId
+                && old.myRole === item.myRole && old.name === item.name
+                && old.activeProjectCount === item.activeProjectCount) ?? item);
+            workspacesRef.current = merged;
+            setWorkspaces(merged);
+            for (const old of previous) {
+                if (next.some(item => item.workspaceId === old.workspaceId)) continue;
+                notifyAccessLoss(user.userId, old.workspaceId);
+                setCurrentWorkspaceId(id => id === old.workspaceId ? null : id);
             }
-        };
+        }, failed => {
+            if (revision === latestRequestIdRef.current) setBackgroundError(failed);
+        }, membershipEvent);
         const onStorage = (event: StorageEvent) => {
             if (event.key !== WORKSPACE_INVALIDATION_EVENT_KEY) return;
             const change = parseWorkspaceInvalidationEvent(event.newValue);
             if (change?.userId !== user.userId) return;
             removeInvalidWorkspaceSelection(user.userId, change.workspaceId);
             setCurrentWorkspaceId(id => id === change.workspaceId ? null : id);
-            void revalidate();
+            window.dispatchEvent(new Event(membershipEvent));
         };
-        window.addEventListener('focus', revalidate);
-        window.addEventListener(membershipEvent, revalidate);
         window.addEventListener('storage', onStorage);
         return () => {
-            active = false;
-            window.removeEventListener('focus', revalidate);
-            window.removeEventListener(membershipEvent, revalidate);
+            stop();
             window.removeEventListener('storage', onStorage);
         };
     }, [user]);
@@ -232,6 +228,8 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             }}
         >
             {children}
+            {backgroundError && <FeedbackMessage type="error" message="제작팀 접근 권한을 확인하지 못했습니다."
+                onRetry={() => window.dispatchEvent(new Event(membershipEvent))} />}
         </WorkspaceContext>
     );
 }

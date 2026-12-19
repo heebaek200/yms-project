@@ -44,6 +44,8 @@ try {
     publish(owner);
     const { channelId } = await ok(teams.createWorkspaceChannel(id, actor, { name: 'Main' }));
     const { taskTypeId } = await ok(teams.createWorkspaceTaskType(id, actor, { name: 'Review test' }));
+    owner.workspaceRole = 'OWNER';
+    worker.workspaceRole = 'MEMBER';
     const created = await ok(projects.createWorkspaceProject(id, { title: 'Pilot', channelId, videoType: 'LONG', status: 'EDITING' }, owner));
     const key = created.projectId;
     assert.equal((await projects.getWorkspaceProject(other, key, owner)).success, false);
@@ -67,6 +69,13 @@ try {
     assert.equal(limited.members.find(row => row.userId === worker.userId).permission, 'VIEW');
     publish(owner);
     await ok(projects.updateProjectMemberPermission(id, key, participant.projectMemberId, 'EDIT'));
+    publish(worker);
+    const edited = await ok(projects.updateWorkspaceProject(id, key, {
+        title: 'Edited pilot', channelId, videoType: 'LONG', status: 'EDITING', projectGroupId: null
+    }, worker, current.version));
+    assert.equal(edited.title, 'Edited pilot');
+    publish(owner);
+    assert.equal((await ok(projects.getWorkspaceProject(id, key, owner))).projectGroupId, group.projectGroupId);
     const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' });
     const fields = { taskTypeId, assigneeProjectMemberId, workerAmount: '7000.00', startDate: today, endDate: today };
     const { task } = await ok(projects.createProjectTask(id, key, fields));
