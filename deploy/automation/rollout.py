@@ -50,6 +50,19 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def config_matches(directory):
+    """최초 Windows 배포본의 Compose 줄바꿈만 LF로 환산하고 원본은 유지한다."""
+    for name, expected in FILES.items():
+        path = directory / name
+        if name == 'compose.yaml':
+            actual = hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).hexdigest()
+        else:
+            actual = digest(path)
+        if actual != expected:
+            return False
+    return True
+
+
 def migrations(image, directory):
     """실행하지 않은 이미지에서 Flyway SQL과 애플리케이션 스키마 설정을 대조한다."""
     container = run('docker', 'create', '--network', 'none', image)
@@ -183,7 +196,7 @@ def rollout(params, temp):
         return 'stale'
     if params['Mode'] == 'auto':
         watermark.write_text(json.dumps(order))
-    if any(digest(ROOT / name) != value for name, value in FILES.items()):
+    if not config_matches(ROOT):
         return 'config'
     if shutil.disk_usage(STATE).free < 2 * 1024**3:
         return 'disk'
