@@ -45,6 +45,13 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
     useJUnitPlatform()
+    // 프론트엔드 요청 계약이 바뀌면 서버 코드가 같아도 통합 테스트를 다시 실행한다.
+    def frontendRest = providers.environmentVariable('YMS_FRONTEND_REST_TEST').orElse('false')
+    inputs.property('frontendRest', frontendRest)
+    if (frontendRest.get() == 'true') {
+        inputs.files('../yms-frontend/tests/rest.integration.mjs', '../yms-frontend/package-lock.json')
+        inputs.dir('../yms-frontend/src')
+    }
     // 각 통합 테스트 컨텍스트가 사용하는 MySQL을 함께 정리해 로컬·CI의 컨테이너 메모리를 제한한다.
     systemProperty 'spring.test.context.cache.maxSize', '4'
 }

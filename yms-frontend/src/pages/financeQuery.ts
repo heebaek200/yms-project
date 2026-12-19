@@ -1,4 +1,4 @@
-import { FINANCE_SCOPE_LABELS, FINANCE_TARGET_KEYS, type FinanceQuery, type FinanceScope } from '../api/finance/financialEntries';
+import { FINANCE_SCOPE_LABELS, FINANCE_TARGET_KEYS, type FinanceQuery, type FinanceScope } from '../api/rest/finance';
 
 const TARGET_SCOPES = Object.keys(FINANCE_TARGET_KEYS) as (keyof typeof FINANCE_TARGET_KEYS)[];
 

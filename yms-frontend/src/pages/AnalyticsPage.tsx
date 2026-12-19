@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router';
 import {
     getWorkspaceAnalytics, listAnalyticsTargets,
     type AnalyticsQuery, type AnalyticsTargets
-} from '../api/analytics/analytics';
+} from '../api/rest/finance';
 import type { ApiResponse } from '../api/types';
 import AnalyticsResults from '../components/analytics/AnalyticsResults';
 import FeedbackMessage from '../components/common/FeedbackMessage';
@@ -154,8 +154,11 @@ function AnalyticsWorkspace({ workspaceId, userId }: { workspaceId: number; user
 
     return (
         <div className="analytics-page project-area-page">
-            <header className="analytics-page__header"><h1>콘텐츠 성과 및 재무 분석</h1></header>
-            <AnalyticsFilters query={query} targets={targets.result?.data} targetsLoading={!targets.result}
+            <header className="analytics-page__header"><h1>재무 분석</h1></header>
+            <AnalyticsFilters query={query} targets={targets.result?.data && {
+                ...targets.result.data,
+                projects: [...targets.result.data.projects, ...(data?.projects.filter(row => row.deleted) ?? [])]
+            }} targetsLoading={!targets.result}
                 update={filters => setParams(writeAnalyticsQuery({ ...query, ...filters }))}
                 reset={() => setParams(new URLSearchParams())} />
             {targets.result?.error && (

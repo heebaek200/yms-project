@@ -77,6 +77,8 @@ jobs:
           java-version: '21'
       - name: Check backend with MySQL and build bootJar
         working-directory: yms-backend
+        env:
+          YMS_FRONTEND_REST_TEST: 'true'
         run: ./gradlew --no-daemon check bootJar
 
   publish:

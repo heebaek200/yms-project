@@ -13,7 +13,6 @@ import { createConfirmationLinks, invitationId, signupDestination } from '../aut
 import { SignupEntry } from '../components/auth/SignupForm';
 import { GoogleEmailConfirmation, GoogleReturnGuard } from '../components/auth/GoogleAuth';
 import { ConsentPage } from '../pages/PolicyPage';
-import MailInvitationPage from '../pages/MailInvitationPage';
 import LoginPage from '../pages/LoginPage';
 import ProfileSetupPage from '../pages/ProfileSetupPage';
 import WorkspaceOnboardingPage from '../pages/WorkspaceOnboardingPage';
@@ -202,8 +201,8 @@ function SessionRoutes() {
     if (pathname === '/profile-setup' && id && confirmationTarget === id && !user.profileSetupRequired) {
         return <Navigate to={'/workspaces' + query} replace />;
     }
-    if (pathname === '/workspaces' && id && confirmationTarget === id) {
-        return user.profileSetupRequired ? <Navigate to={'/profile-setup' + query} replace /> : <MailInvitationPage key={id} id={id} />;
+    if (pathname === '/workspaces' && id && user.profileSetupRequired) {
+        return <Navigate to={'/profile-setup' + query} replace />;
     }
     return <Outlet />;
 }

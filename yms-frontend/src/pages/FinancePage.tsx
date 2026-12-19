@@ -6,7 +6,7 @@ import {
     listFinancialEntries, listFinancialTargets, updateFinancialEntry, voidFinancialEntry,
     type FinanceScope, type FinanceTargetOption, type FinancialEntry,
     type FinancialEntryKind
-} from '../api/finance/financialEntries';
+} from '../api/rest/finance';
 import FeedbackMessage from '../components/common/FeedbackMessage';
 import FilterCard from '../components/common/FilterCard';
 import FinancialForm from '../components/finance/FinancialForm';
@@ -220,9 +220,15 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         setModalError(null);
         try {
             const response = entry
-                ? await updateFinancialEntry(workspaceId, userId, editor.kind, entry.entryId, request)
+                ? await updateFinancialEntry(workspaceId, userId, editor.kind, entry.entryId, request, entry.version)
                 : await createFinancialEntry(workspaceId, userId, editor.kind, request);
             if (!response.success) {
+                if (response.errorCode.includes('CONFLICT')) {
+                    setEditor(null);
+                    setFeedback({ type: 'error', message: response.message });
+                    setReload(value => value + 1);
+                    return;
+                }
                 const fields: FormErrors = {};
                 for (const error of response.errors ?? []) {
                     if (error.field === 'target' || Object.hasOwn(EMPTY_FINANCIAL_FORM, error.field)) {
@@ -258,11 +264,11 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
         setSaving(true);
         setFeedback(null);
         try {
-            const response = await voidFinancialEntry(workspaceId, userId, entry.kind, entry.entryId);
+            const response = await voidFinancialEntry(workspaceId, userId, entry.kind, entry.entryId, entry.version);
             setFeedback(response.success
                 ? { type: 'success', message: response.message ?? '항목을 무효 처리했습니다.' }
                 : { type: 'error', message: response.message });
-            if (response.success) setReload(value => value + 1);
+            if (response.success || response.errorCode.includes('CONFLICT')) setReload(value => value + 1);
         } catch {
             setFeedback({ type: 'error', message: '무효 처리하지 못했습니다. 잠시 후 다시 시도해 주세요.' });
         } finally {

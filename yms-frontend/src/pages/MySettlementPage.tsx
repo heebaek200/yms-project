@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useLocation, useSearchParams } from 'react-router';
-import { getMySettlement, listMySettlements, type MySettlementDetail, type MySettlementPageData } from '../api/settlements/mySettlements';
+import { isRetryableReadError } from '../api/errors';
+import { getMySettlement, listMySettlements, type MySettlementDetail, type MySettlementPageData } from '../api/rest/settlements';
 import type { ApiResponse } from '../api/types';
 import FilterCard from '../components/common/FilterCard';
 import { SettlementItems, SettlementStatusBadge } from '../components/settlements/SettlementDetails';
@@ -129,7 +130,7 @@ function MyDetail({ workspaceId, id, notificationFocusKey, close }: {
         <header className="project-group-section__header"><h2 tabIndex={-1} ref={heading} data-modal-detail>정산 상세</h2><button className={button} onClick={close}>닫기</button></header>
         {!id && <p role="alert">조회할 수 없는 정산입니다.</p>}
         {id && !result && <p role="status">정산 상세를 불러오는 중입니다.</p>}
-        {result && !result.success && <div><p role="alert">{result.message}</p>{result.errorCode === 'NETWORK_ERROR' && <button className={button} onClick={() => { setResult(undefined); retry(n => n + 1); }}>다시 불러오기</button>}</div>}
+        {result && !result.success && <div><p role="alert">{result.message}</p>{isRetryableReadError(result.errorCode) && <button className={button} onClick={() => { setResult(undefined); retry(n => n + 1); }}>다시 불러오기</button>}</div>}
         {detail && <><div><SettlementStatusBadge status={detail.status} /><p>{detail.periodStart} ~ {detail.periodEnd}</p>
             <strong>{amountLabel[detail.status]} {formatMoney(detail.totalAmount)}원</strong></div>
             <SettlementItems items={detail.settlementItems} linkProjects={false} /></>}

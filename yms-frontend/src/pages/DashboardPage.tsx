@@ -1,3 +1,4 @@
+import { useListState } from '../hooks/useListState';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useNavigationType } from 'react-router';
 import FeedbackMessage from '../components/common/FeedbackMessage';
@@ -7,9 +8,9 @@ import DashboardSummary from '../components/dashboard/Summary';
 import DashboardSchedule from '../components/dashboard/Schedule';
 import DashboardNotifications from '../components/dashboard/Notifications';
 import DashboardOperations from '../components/dashboard/Operations';
-import type { ScheduleRoleFilter, ScheduleStatusFilter } from '../api/dashboard/schedule';
+import type { ScheduleRoleFilter, ScheduleStatusFilter } from '../api/rest/workspace';
 import SchedulerFilter from '../components/dashboard/SchedulerFilter';
-import { getWorkspaceChannels } from '../api/workspaces/channels';
+import { getWorkspaceChannels } from '../api/rest/workspace';
 import { useWorkspace } from '../hooks/useWorkspace';
 import { useAuth } from '../contexts/AuthContext';
 import { WORKSPACE_ADMIN_ROLES } from '../routes/navigation';
@@ -73,24 +74,24 @@ function DashboardContent() {
         void refreshWorkspaces();
     }, [currentWorkspace, location, navigate, refreshWorkspaces, user]);
 
-    const [status, setStatus] = useState<ScheduleStatusFilter>('ALL');
+    const [status, setStatus] = useListState<ScheduleStatusFilter>('Dashboard.status', 'ALL');
 
-    const [role, setRole] = useState<ScheduleRoleFilter>('ALL');
+    const [role, setRole] = useListState<ScheduleRoleFilter>('Dashboard.role', 'ALL');
 
-    const [mineOnly, setMineOnly] = useState(false);
+    const [mineOnly, setMineOnly] = useListState('Dashboard.mineOnly', false);
 
-    const [channelId, setChannelId] = useState<number | null>(null);
+    const [channelId, setChannelId] = useListState<number | null>('Dashboard.channelId', null);
 
     const [channels, setChannels] = useState<ChannelSummary[]>([]);
 
     const [channelRetry, setChannelRetry] = useState(0);
     const [channelErrorMessage, setChannelErrorMessage] = useState<string | null>(null);
 
-    const [keyword, setKeyword] = useState('');
+    const [keyword, setKeyword] = useListState('Dashboard.keyword', '');
 
     const [debouncedKeyword, setDebouncedKeyword] = useState('');
 
-    // 역할 변경 시 다시 조회합니다. 실제 조회 범위는 각 Mock API에서 최신 멤버십으로 결정합니다.
+    // 역할 변경 시 다시 조회합니다. 실제 조회 범위는 서버에서 최신 멤버십으로 결정합니다.
     const dashboardContext = useMemo(() => ({
         userId: user?.userId ?? 0,
         workspaceRole: currentWorkspace?.myRole ?? 'MEMBER' as const
@@ -113,17 +114,6 @@ function DashboardContent() {
         };
 
     }, [keyword]);
-
-    // 제작팀을 전환할 때만 필터를 비우고 채널 재시도 중에는 선택한 조건을 유지합니다.
-    useEffect(() => {
-        setStatus('ALL');
-        setRole('ALL');
-        setMineOnly(false);
-        setChannelId(null);
-        setChannels([]);
-        setKeyword('');
-        setDebouncedKeyword('');
-    }, [currentWorkspace]);
 
     useEffect(() => {
         if (!currentWorkspace) return;

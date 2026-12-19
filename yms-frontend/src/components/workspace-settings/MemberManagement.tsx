@@ -1,3 +1,4 @@
+import { useListState } from '../../hooks/useListState';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
@@ -7,15 +8,13 @@ import {
     getInvitationEmailError,
     getWorkspaceSentInvitationPage,
     type WorkspaceInvitationListRequest,
-    isWorkspaceInvitationExpired
-} from '../../api/workspaces/memberInvitations';
-import {
+    isWorkspaceInvitationExpired,
     getWorkspaceMemberDepartureImpact,
     getWorkspaceMemberPage,
     type WorkspaceMemberListRequest,
     removeWorkspaceMember,
     updateWorkspaceMemberRole
-} from '../../api/workspaces/members';
+} from '../../api/rest/workspace';
 import type { ApiResponse } from '../../api/types';
 import type { WorkspaceListPage } from '../../api/workspaces/workspaceListPage';
 import { useAuth } from '../../contexts/AuthContext';
@@ -106,7 +105,10 @@ function useManagementPage<Filters extends object, Item>(
     defaults: Filters,
     fetchPage: (id: number, query: Filters & { page: number }, actor: number) => Promise<ApiResponse<WorkspaceListPage<Item>>>
 ) {
-    const [filters, setFilters] = useState(defaults);
+    const name = defaults === MEMBER_DEFAULTS ? 'members' : 'invitations';
+    const [filters, setFilters] = useListState(name, defaults);
+    const [savedPage, setSavedPage] = useListState(name + '.page', 1);
+    const targetPage = useRef(savedPage);
     const [result, setResult] = useState<WorkspaceListPage<Item> | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
@@ -127,6 +129,8 @@ function useManagementPage<Filters extends object, Item>(
                 setError(response.message);
                 return;
             }
+            targetPage.current = response.data.page;
+            setSavedPage(response.data.page);
             setResult(response.data);
             return response.data;
         } catch (cause) {
@@ -136,17 +140,17 @@ function useManagementPage<Filters extends object, Item>(
         } finally {
             if (id === requestId.current) setLoading(false);
         }
-    }, [actorId, fetchPage, filters, workspaceId]);
+    }, [actorId, fetchPage, filters, workspaceId, setSavedPage]);
 
     useEffect(() => {
-        void load(1);
+        void load(targetPage.current);
     }, [load]);
 
     return {
         items: result?.items ?? [],
         filters,
-        change: (values: Partial<Filters>) => setFilters(current => ({ ...current, ...values })),
-        reset: () => setFilters({ ...defaults }),
+        change: (values: Partial<Filters>) => { targetPage.current = 1; setFilters(current => ({ ...current, ...values })); },
+        reset: () => { targetPage.current = 1; setFilters({ ...defaults }); },
         resetDisabled: page === 1 && (Object.keys(defaults) as (keyof Filters)[])
             .every(key => defaults[key] === filters[key]),
         loading,
@@ -186,7 +190,7 @@ function memberFocus(member: WorkspaceMember, action: 'role' | 'remove') {
 
 /**
  * 제작팀 멤버와 발송 초대를 한 탭에서 독립된 목록으로 관리합니다.
- * 서버 Mock의 권한 검증을 최종 기준으로 두고 화면에서는 불가능한 액션을 미리 숨깁니다.
+ * 서버의 권한 검증을 최종 기준으로 두고 화면에서는 불가능한 액션을 미리 숨깁니다.
  */
 function MemberManagement({
     workspaceId,
@@ -397,7 +401,7 @@ function MemberManagement({
 
     /**
      * 일반 권한 변경은 바로 저장하고 OWNER 경계를 넘는 변경은 전용 확인 단계로 보냅니다.
-     * 승격과 강등 모두 대상 이메일을 다시 확인해야 서버 Mock 호출이 실행됩니다.
+     * 승격과 강등 모두 대상 이메일을 다시 확인해야 서버 호출이 실행됩니다.
      */
     const handleRoleSubmit = async (
         event: React.SubmitEvent<HTMLFormElement>
@@ -578,14 +582,7 @@ function MemberManagement({
             setIsSubmitting(true);
             setInviteEmailError('');
             setModalError(null);
-            const response = await createWorkspaceMemberInvitation(
-                workspaceId,
-                currentWorkspace?.name ?? '',
-                currentWorkspace?.activeProjectCount ?? 0,
-                inviteEmail,
-                user.name,
-                user.userId
-            );
+            const response = await createWorkspaceMemberInvitation(workspaceId, inviteEmail);
 
             if (!response.success) {
                 const fieldError = getInvitationEmailError(response);

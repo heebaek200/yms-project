@@ -1,3 +1,4 @@
+import { useListState } from '../hooks/useListState';
 import {
     useCallback,
     useEffect,
@@ -19,7 +20,7 @@ import {
     updateFinancialEntry,
     voidFinancialEntry,
     type FinancialEntryKind
-} from '../api/finance/financialEntries';
+} from '../api/rest/finance';
 import {
     addProjectsToProjectGroup,
     createWorkspaceProjectGroup,
@@ -28,9 +29,9 @@ import {
     getWorkspaceProjectGroup,
     getWorkspaceProjectGroups,
     removeProjectFromProjectGroup,
-    subscribeGroupProjectChanges,
+    selection,
     updateWorkspaceProjectGroup
-} from '../api/projectGroups/projectGroups';
+} from '../api/rest/groups';
 import FeedbackMessage, {
     type FeedbackMessageType
 } from '../components/common/FeedbackMessage';
@@ -175,10 +176,10 @@ function ProjectGroupPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [loadError, setLoadError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<FeedbackState | null>(null);
-    const [keyword, setKeyword] = useState('');
-    const [statusFilter, setStatusFilter] = useState<ProjectGroupStatus | 'ALL'>('ALL');
-    const [startDateFilter, setStartDateFilter] = useState('');
-    const [endDateFilter, setEndDateFilter] = useState('');
+    const [keyword, setKeyword] = useListState('ProjectGroup.keyword', '');
+    const [statusFilter, setStatusFilter] = useListState<ProjectGroupStatus | 'ALL'>('ProjectGroup.statusFilter', 'ALL');
+    const [startDateFilter, setStartDateFilter] = useListState('ProjectGroup.startDateFilter', '');
+    const [endDateFilter, setEndDateFilter] = useListState('ProjectGroup.endDateFilter', '');
 
     const [isGroupModalOpen, setIsGroupModalOpen] = useState(false);
     const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
@@ -396,12 +397,6 @@ function ProjectGroupPage() {
         }
     }, [loadDetail, loadGroups, projectGroupId]);
 
-    // 원본 금액을 직접 표시하지 않고 현재 권한과 필터로 다시 조회합니다.
-    useEffect(() => {
-        if (!currentWorkspace) return;
-        return subscribeGroupProjectChanges(currentWorkspace.workspaceId, projectGroupId, projectGroupId === null ? loadGroups : loadDetail);
-    }, [currentWorkspace, loadDetail, loadGroups, projectGroupId]);
-
     // 저장 성공 이동에 사용한 일회성 예외는 목적 Route가 반영되는 즉시 해제합니다.
     useEffect(() => {
         allowSavedNavigationRef.current = false;
@@ -609,6 +604,16 @@ function ProjectGroupPage() {
         setIsProjectsLoading(false);
     }, [isFormDirty]);
 
+    /** 동시 수정 후 기존 확인을 폐기하고 새 버전을 조회한다. */
+    async function recoverConflict(message: string) {
+        setIsConnectModalOpen(false);
+        setIsGroupModalOpen(false);
+        setFinancialModalKind(null);
+        setFeedback({ type: 'error', message, projectGroupId: detail?.projectGroupId ?? null });
+        if (detail) await loadDetail();
+        else await loadGroups();
+    }
+
     /** ProjectGroup 생성·수정 결과를 저장하고 성공 시 상세 Route 또는 화면을 갱신합니다. */
     const handleGroupSubmit = async (event: React.SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
@@ -624,7 +629,7 @@ function ProjectGroupPage() {
         try {
             setGroupErrors({});
             setModalError(null);
-            let response = detail
+            const response = detail
                 ? await updateWorkspaceProjectGroup(
                     currentWorkspace.workspaceId,
                     userId,
@@ -634,32 +639,19 @@ function ProjectGroupPage() {
                 : await createWorkspaceProjectGroup(
                     currentWorkspace.workspaceId,
                     userId,
-                    groupForm
+                    { name: groupForm.name, description: groupForm.description,
+                        startDate: groupForm.startDate || null, endDate: groupForm.endDate || null,
+                        ...selection(groupForm.projectIds, availableProjects) }
                 );
 
             if (!isCurrentViewContext(requestContextKey)) {
                 return;
             }
-            // 새 그룹 연결로 콘텐츠 성과가 이동할 때만 확인한 뒤 생성 요청을 다시 보냅니다.
-            if (
-                !detail
-                && !response.success
-                && response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED'
-            ) {
-                if (!window.confirm(`${response.message}\n\n계속 만들까요?`)) {
-                    return;
-                }
-                response = await createWorkspaceProjectGroup(
-                    currentWorkspace.workspaceId,
-                    userId,
-                    { ...groupForm, confirmContentPerformanceMove: true }
-                );
-            }
 
-            if (!isCurrentViewContext(requestContextKey)) {
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
                 return;
             }
-
             if (!response.success) {
                 const nextErrors: FieldErrors<GroupFormValues> = {};
                 response.errors?.forEach(error => {
@@ -725,36 +717,21 @@ function ProjectGroupPage() {
         const requestContextKey = activeViewContextRef.current;
         try {
             setModalError(null);
-            let response = await addProjectsToProjectGroup(
+            const response = await addProjectsToProjectGroup(
                 currentWorkspace.workspaceId,
                 userId,
                 detail.projectGroupId,
-                { projectIds: groupForm.projectIds }
+                selection(groupForm.projectIds, availableProjects)
             );
 
             if (!isCurrentViewContext(requestContextKey)) {
                 return;
             }
-            // 일괄 연결 전체를 재시도하여 확인 전 일부 Project만 연결되는 상황을 막습니다.
-            if (!response.success && response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED') {
-                if (!window.confirm(`${response.message}\n\n계속 연결할까요?`)) {
-                    return;
-                }
-                response = await addProjectsToProjectGroup(
-                    currentWorkspace.workspaceId,
-                    userId,
-                    detail.projectGroupId,
-                    {
-                        projectIds: groupForm.projectIds,
-                        confirmContentPerformanceMove: true
-                    }
-                );
-            }
 
-            if (!isCurrentViewContext(requestContextKey)) {
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
                 return;
             }
-
             if (!response.success) {
                 setModalError(response.message);
                 return;
@@ -794,32 +771,19 @@ function ProjectGroupPage() {
 
         const requestContextKey = activeViewContextRef.current;
         try {
-            let response = await removeProjectFromProjectGroup(
+            const response = await removeProjectFromProjectGroup(
                 currentWorkspace.workspaceId,
                 userId,
                 detail.projectGroupId,
-                project.projectId
+                project.projectId, project.version
             );
             if (!isCurrentViewContext(requestContextKey)) {
                 return;
             }
-            // 콘텐츠 성과도 그룹 집계에서 빠질 때는 그 영향을 별도로 확인하고 재시도합니다.
-            if (!response.success && response.errorCode === 'CONTENT_PERFORMANCE_MOVE_CONFIRMATION_REQUIRED') {
-                if (!window.confirm(`${response.message}\n\n계속 연결을 해제할까요?`)) {
-                    return;
-                }
-                response = await removeProjectFromProjectGroup(
-                    currentWorkspace.workspaceId,
-                    userId,
-                    detail.projectGroupId,
-                    project.projectId,
-                    { confirmContentPerformanceMove: true }
-                );
-            }
-            if (!isCurrentViewContext(requestContextKey)) {
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
                 return;
             }
-
             if (!response.success) {
                 setFeedback({
                     type: 'error',
@@ -878,7 +842,7 @@ function ProjectGroupPage() {
                     financialModalKind,
                     editingEntry.entryId,
                     request,
-                    detail.projectGroupId
+                    editingEntry.version
                 )
                 : await createFinancialEntry(
                     currentWorkspace.workspaceId,
@@ -891,6 +855,10 @@ function ProjectGroupPage() {
                 return;
             }
 
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
+                return;
+            }
             if (!response.success) {
                 const nextErrors: FieldErrors<FinancialFormValues> = {};
                 response.errors?.forEach(error => {
@@ -954,12 +922,16 @@ function ProjectGroupPage() {
                 user.userId,
                 kind,
                 entry.entryId,
-                detail.projectGroupId
+                entry.version
             );
             if (!isCurrentViewContext(requestContextKey)) {
                 return;
             }
 
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
+                return;
+            }
             if (!response.success) {
                 setFeedback({
                     type: 'error',
@@ -1014,6 +986,10 @@ function ProjectGroupPage() {
                 return;
             }
 
+            if (!response.success && response.errorCode.endsWith('_VERSION_CONFLICT')) {
+                await recoverConflict(response.message);
+                return;
+            }
             if (!response.success) {
                 setFeedback({
                     type: 'error',
@@ -1181,7 +1157,8 @@ function ProjectGroupPage() {
                     description={`${detail.name} 프로젝트 그룹에 직접 귀속됩니다.`}
                     onRequestClose={closeModal}
                 >
-                    <FinancialForm fixedGroup
+                    <FinancialForm
+ fixedGroup
                         formRef={financialFormRef}
                         kind={financialModalKind}
                         values={financialForm}
@@ -1316,7 +1293,6 @@ function ProjectGroupListView({
                                     <div><dt>기간</dt><dd>{formatDate(group.startDate)} ~ {formatDate(group.endDate)}</dd></div>
                                     <div><dt>프로젝트</dt><dd>{group.projectCount}개</dd></div>
                                     <div><dt>실제 비용</dt><dd>{formatWon(group.actualCost)}</dd></div>
-                                    <div><dt>실제 수익</dt><dd>{formatWon(group.actualRevenue)}</dd></div>
                                     <div><dt>누적 조회수</dt><dd>{group.cumulativeContentPerformance.completeness === 'UNAVAILABLE' ? '미집계' : group.cumulativeContentPerformance.viewCount.toLocaleString()}</dd></div>
                                     <div><dt>손익</dt><dd className={profitSign < 0 ? 'is-negative' : 'is-positive'}>{profitSign > 0 ? '+' : ''}{formatWon(group.profit)}</dd></div>
                                 </dl>
@@ -1412,12 +1388,6 @@ function ProjectGroupDetailView({
                 <article><span>손익</span><strong className={profitSign < 0 ? 'is-negative' : 'is-positive'}>{profitSign > 0 ? '+' : ''}{formatWon(detail.profit)}</strong></article>
                 <article><span>ROI</span><strong>{detail.roi === null ? '-' : `${roundDecimal(detail.roi, 1)}%`}</strong></article>
             </section>
-            <section className="project-group-metrics" aria-label="프로젝트 그룹 콘텐츠 성과 요약">
-                <article><span>누적 게시 조회수</span><strong>{detail.cumulativeContentPerformance.completeness === 'UNAVAILABLE' ? '미집계' : detail.cumulativeContentPerformance.viewCount.toLocaleString()}</strong></article>
-                <article><span>현재 게시 조회수</span><strong>{detail.currentContentPerformance.completeness === 'UNAVAILABLE' ? '미집계' : detail.currentContentPerformance.viewCount.toLocaleString()}</strong></article>
-                <article><span>누적 좋아요</span><strong>{detail.cumulativeContentPerformance.completeness === 'UNAVAILABLE' ? '-' : detail.cumulativeContentPerformance.likeCount.toLocaleString()}</strong></article>
-                <article><span>누적 댓글</span><strong>{detail.cumulativeContentPerformance.completeness === 'UNAVAILABLE' ? '-' : detail.cumulativeContentPerformance.commentCount.toLocaleString()}</strong></article>
-            </section>
 
             <section className="project-group-section">
                 <div className="project-group-section__header">
@@ -1464,7 +1434,7 @@ function ProjectGroupDetailView({
 
             <div className="project-group-detail-footer">
                 <Link to={`/finance?scopeType=PROJECT_GROUP&projectGroupId=${detail.projectGroupId}`}>전체 비용·수익에서 보기 →</Link>
-                <Link to={analyticsPath({ scopeType: 'PROJECT_GROUP', projectGroupId: detail.projectGroupId })}>성과 분석에서 보기 →</Link>
+                <Link to={analyticsPath({ scopeType: 'PROJECT_GROUP', projectGroupId: detail.projectGroupId })}>재무 분석에서 보기 →</Link>
             </div>
         </>
     );

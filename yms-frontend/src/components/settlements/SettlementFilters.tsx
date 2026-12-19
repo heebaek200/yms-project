@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { getWorkspaceMemberPage, type WorkspaceMemberPageRequest } from '../../api/workspaces/members';
+import { getWorkspaceMemberPage, type WorkspaceMemberPageRequest } from '../../api/rest/workspace';
 import type { WorkspaceListPage } from '../../api/workspaces/workspaceListPage';
 import type { SettlementListQuery } from '../../types/settlement';
 import type { WorkspaceMember } from '../../types/workspaceSettings';

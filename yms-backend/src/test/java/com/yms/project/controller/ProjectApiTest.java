@@ -1,6 +1,9 @@
 package com.yms.project.controller;
 
 import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.concurrent.TimeUnit;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,6 +16,7 @@ import com.yms.auth.service.SessionIssuanceService;
 import com.yms.auth.service.SessionService;
 import com.yms.support.MysqlTestConfiguration;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -143,6 +147,31 @@ class ProjectApiTest {
             assertThat(contentView.path("connectedProjectIds").size()).isOne();
             assertThat(contentView.path("primaryProjectHistory").path(0).path("fromProjectId").longValue()).isEqualTo(first);
             assertThat(contentView.path("primaryProjectHistory").path(0).path("toProjectId").longValue()).isEqualTo(second);
+        }
+    }
+
+    /** 격리된 두 테스트 계정으로 실제 프론트엔드 모듈과 서버의 계약을 함께 검사한다. */
+    @Test
+    @EnabledIfEnvironmentVariable(named = "YMS_FRONTEND_REST_TEST", matches = "true")
+    void frontendCollaborationAndFinance() throws Exception {
+        Account owner = account();
+        Account worker = account();
+        Process process = new ProcessBuilder("node", "tests/rest.integration.mjs", String.valueOf(port))
+                .directory(Path.of("../yms-frontend").toFile())
+                .redirectErrorStream(true)
+                .redirectOutput(ProcessBuilder.Redirect.INHERIT)
+                .start();
+        try {
+            // 테스트 세션은 명령행이나 로그에 남기지 않는다.
+            try (var input = process.outputWriter(StandardCharsets.UTF_8)) {
+                for (Account actor : new Account[]{owner, worker}) {
+                    input.write(actor.id() + " " + actor.session().accessToken() + "\n");
+                }
+            }
+            assertThat(process.waitFor(90, TimeUnit.SECONDS)).isTrue();
+            assertThat(process.exitValue()).isZero();
+        } finally {
+            process.destroyForcibly();
         }
     }
 

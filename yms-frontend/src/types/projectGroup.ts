@@ -16,6 +16,7 @@ export type ProjectStatus =
 export type FinancialEntryStatus = 'ACTIVE' | 'VOIDED';
 
 export type ProjectGroupProject = {
+    version?: number;
     projectId: number;
     title: string;
     channelName: string;
@@ -27,6 +28,7 @@ export type ProjectGroupProject = {
 };
 
 export type ProjectGroupFinancialEntry = {
+    version?: number;
     entryId: number;
     entryType: string;
     amount: string;

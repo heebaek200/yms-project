@@ -6,7 +6,7 @@ import {
     type ScheduleRoleFilter,
     type ScheduleStatusFilter,
     type TodayDeadline
-} from '../../api/dashboard/schedule';
+} from '../../api/rest/workspace';
 import SchedulerCalendar, { type SchedulerDateRange, type SchedulerEventClickData } from './SchedulerCalendar';
 import { toFullCalendarEvents } from './schedulerCalendarAdapter';
 import DeadlineFeed from './DeadlineFeed';
@@ -48,7 +48,7 @@ function DashboardSchedule({
     const navigate = useNavigate();
 
     const [retry, setRetry] = useState(0);
-    const [mockData, setMockData] = useState<DashboardScheduleResponse | null>(null);
+    const [scheduleData, setScheduleData] = useState<DashboardScheduleResponse | null>(null);
 
     const [dateRange, setDateRange] =
         useState<SchedulerDateRange | null>(
@@ -92,7 +92,7 @@ function DashboardSchedule({
         const loadDashboardSchedule = async () => {
             try {
                 // 재조회 중 이전 성공 또는 오류 응답이 현재 조건의 결과처럼 남지 않도록 비웁니다.
-                setMockData(null);
+                setScheduleData(null);
 
                 const data =
                     await getDashboardSchedule(
@@ -119,7 +119,7 @@ function DashboardSchedule({
                     return;
                 }
 
-                setMockData(data);
+                setScheduleData(data);
 
             } catch (error) {
                 if (!isCurrentRequest) {
@@ -128,7 +128,7 @@ function DashboardSchedule({
 
                 console.error(error);
 
-                setMockData({
+                setScheduleData({
                     success: false,
                     errorCode: 'NETWORK_ERROR',
                     message: '일정을 불러오지 못했습니다.',
@@ -168,23 +168,23 @@ function DashboardSchedule({
         }
 
         // View 전환 직후 빈 결과가 먼저 보이지 않도록 범위 변경 시점에 즉시 로딩으로 전환합니다.
-        setMockData(null);
+        setScheduleData(null);
         setDateRange(range);
     };
 
     // 실패와 빈 응답 모두 이벤트가 없으므로 조회 상태는 응답 자체에서 판별합니다.
-    const queryState = mockData === null ? 'loading' : mockData.success ? 'success' : 'error';
-    const calendarEvents = mockData?.success
+    const queryState = scheduleData === null ? 'loading' : scheduleData.success ? 'success' : 'error';
+    const calendarEvents = scheduleData?.success
         ? toFullCalendarEvents(
-            mockData.data.calendarEvents
+            scheduleData.data.calendarEvents
         )
         : [];
 
-    const todayDeadlines = mockData?.success
-        ? mockData.data.todayDeadlines
+    const todayDeadlines = scheduleData?.success
+        ? scheduleData.data.todayDeadlines
         : [];
 
-    const failure = mockData && !mockData.success ? mockData : null;
+    const failure = scheduleData && !scheduleData.success ? scheduleData : null;
     const canRetry = failure && isRetryableReadError(failure.errorCode);
 
     return (
