@@ -288,7 +288,6 @@ function FinanceWorkspace({ workspaceId, workspaceName, userId }: { workspaceId:
                 <div>
                     <h1 ref={pageHeading} tabIndex={-1}>비용·수익</h1>
                     <p><strong>{workspaceName}</strong>의 실제 비용과 수익을 관리합니다.</p>
-                    {kind === 'REVENUE' && <p>조회수 기반 예상 수익은 콘텐츠 탭에서 확인할 수 있습니다.</p>}
                 </div>
                 <button type="button" className="project-group-button project-group-button--primary" disabled={saving} onClick={() => openEditor()}>{label} 등록</button>
             </header>

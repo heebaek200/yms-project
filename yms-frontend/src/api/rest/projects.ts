@@ -88,7 +88,7 @@ export async function primaryCandidates(source: ProjectDetailResponse, content: 
         && (source.archivedAt || row.canManage)));
     if (active.length && !eligible.length) return {
         success: false, errorCode: 'INSUFFICIENT_PROJECT_PERMISSIONS', errors: null,
-        message: '성과를 이전할 수 있는 프로젝트가 없습니다. 제작팀 관리자에게 요청해 주세요.'
+        message: '대표로 지정할 수 있는 프로젝트가 없습니다. 제작팀 관리자에게 요청해 주세요.'
     };
     return { ...response, data: eligible.map(row => row.projectId) };
 }
