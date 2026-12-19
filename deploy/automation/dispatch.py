@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.request import urlopen
-from rollout import FILES, PARAMETERS, digest
+from rollout import PARAMETERS, config_matches
 from ipaddress import IPv4Address
 import shlex
 
@@ -116,7 +116,7 @@ def main():
     latest = subprocess.check_output(['gh', 'api', 'repos/' + REPO + '/commits/main', '--jq', '.sha'], text=True).strip()
     if sha != latest:
         return 'stale'
-    if any(digest(Path(__file__).resolve().parents[1] / name) != value for name, value in FILES.items()):
+    if not config_matches(Path(__file__).resolve().parents[1]):
         return 'config'
     result = send(env, params)
     if result in ('checked', 'deployed'):

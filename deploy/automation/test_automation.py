@@ -93,6 +93,30 @@ class RolloutTest(unittest.TestCase):
             self.assertEqual(self.deploy(), 'config')
         self.compose.assert_not_called()
 
+    def test_legacy_crlf_compose_passes_check_without_rewriting_host(self):
+        compose = self.root / 'compose.yaml'
+        legacy = (app.ROOT / 'compose.yaml').read_bytes().replace(b'\r\n', b'\n').replace(b'\n', b'\r\n')
+        compose.write_bytes(legacy)
+        (self.root / 'backup.sh').write_bytes((app.ROOT / 'backup.sh').read_bytes())
+        with patch.object(app, 'ROOT', self.root):
+            self.assertEqual(self.deploy(Mode='check'), 'checked')
+        self.assertEqual(compose.read_bytes(), legacy)
+        self.compose.assert_called_once_with(self.temp / 'release.env', 'pull', 'api', 'web')
+        self.backup.assert_not_called()
+
+    def test_content_change_or_crlf_script_blocks_before_pull(self):
+        original = (app.ROOT / 'compose.yaml').read_bytes().replace(b'\r\n', b'\n')
+        script = (app.ROOT / 'backup.sh').read_bytes()
+        for compose, backup in [(original.replace(b'\n', b'\r\n') + b'# changed\r\n', script),
+                                (original.replace(b'\n', b'\r', 1), script),
+                                (original, script.replace(b'\n', b'\r\n'))]:
+            with self.subTest(size=(len(compose), len(backup))), patch.object(app, 'ROOT', self.root):
+                (self.root / 'compose.yaml').write_bytes(compose)
+                (self.root / 'backup.sh').write_bytes(backup)
+                self.assertEqual(self.deploy(Mode='check'), 'config')
+        self.compose.assert_not_called()
+        self.backup.assert_not_called()
+
     def test_dump_failure_recovers_only_old_images(self):
         self.backup.side_effect = OSError()
         self.assertEqual(self.deploy(), 'backup:recovered')
@@ -122,6 +146,25 @@ class RolloutTest(unittest.TestCase):
 
 
 class ContractTest(unittest.TestCase):
+    def test_runner_checks_crlf_compose_before_ssh(self):
+        env = dict(GITHUB_REPOSITORY=dispatch.REPO, GITHUB_REF='refs/heads/main', GITHUB_SHA=SHA,
+                   GITHUB_RUN_ID='12', DEPLOY_MODE='auto', PUBLISH_ATTEMPT='1', RELEASE_FILE=__file__)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            compose = root / 'compose.yaml'
+            source = Path(__file__).resolve().parents[1]
+            content = (source / 'compose.yaml').read_bytes().replace(b'\r\n', b'\n')
+            compose.write_bytes(content.replace(b'\n', b'\r\n'))
+            (root / 'backup.sh').write_bytes((source / 'backup.sh').read_bytes())
+            with patch.dict(os.environ, env), patch.object(dispatch, '__file__', root / 'automation/dispatch.py'), \
+                    patch.object(dispatch, 'release', return_value=PARAMS), patch.object(dispatch, 'report'), \
+                    patch.object(dispatch.subprocess, 'check_output', return_value=SHA), \
+                    patch.object(dispatch, 'send', return_value='busy') as send:
+                self.assertEqual(dispatch.main(), 'busy')
+                compose.write_bytes(compose.read_bytes() + b' ')
+                self.assertEqual(dispatch.main(), 'config')
+                send.assert_called_once()
+
     def test_retired_main_cannot_send_command(self):
         env = {'GITHUB_REPOSITORY': dispatch.REPO, 'GITHUB_REF': 'refs/heads/main', 'GITHUB_SHA': SHA,
                'GITHUB_RUN_ID': '12', 'DEPLOY_MODE': 'auto', 'PUBLISH_ATTEMPT': '1',
