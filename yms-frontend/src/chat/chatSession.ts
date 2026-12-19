@@ -16,13 +16,14 @@ export type ChatRoomState = {
     loading: 'initial' | 'older' | 'recover' | null;
     errors: Partial<Record<MessageOperation, string>>;
     pending: PendingMessage[];
+    draft: string;
     connection: ChatConnectionStatus;
     hasGap: boolean;
 };
 
 const EMPTY: ChatRoomState = {
     room: null, access: 'unknown', roomError: null, messages: [], loaded: false,
-    before: null, loading: null, errors: {}, pending: [], connection: 'connecting', hasGap: false
+    before: null, loading: null, errors: {}, pending: [], draft: '', connection: 'connecting', hasGap: false
 };
 
 type RoomRuntime = {
@@ -59,7 +60,10 @@ export class ChatSession {
     start() {
         if (this.cleanup.length) return;
         this.cleanup = [
-            this.adapter.subscribeRooms(event => this.onRoomEvent(event)),
+            this.adapter.subscribeRooms(event => this.onRoomEvent(event), () => {
+                this.listRevision += 1;
+                this.rooms.forEach((_, id) => this.deny(id));
+            }),
             this.adapter.subscribeConnection(status => this.onConnection(status))
         ];
     }
@@ -67,7 +71,7 @@ export class ChatSession {
     /** Discards the workspace selection and all outstanding operations. */
     stop() {
         this.epoch += 1;
-        this.cleanup.splice(0).forEach(dispose => dispose());
+        this.cleanup.splice(0).reverse().forEach(dispose => dispose());
         this.runtime.forEach(item => item.unsubscribe?.());
         this.rooms.clear();
         this.runtime.clear();
@@ -109,6 +113,11 @@ export class ChatSession {
         return this.rooms.get(projectId) ?? EMPTY;
     }
 
+    /** 화면이 다시 열려도 같은 탭·제작팀·방의 입력만 복원하고 권한 회수 시 함께 지운다. */
+    setDraft(projectId: number, draft: string) {
+        if (this.getRoom(projectId).access === 'allowed') this.patch(projectId, { draft });
+    }
+
     /** Returns a list-level status without exposing rooms whose access is being rechecked. */
     getClosedRoomAccessStatus(openProjectId: number | null) {
         let checking = false;
@@ -144,7 +153,7 @@ export class ChatSession {
         if (epoch !== this.epoch || requestId !== runtime.requestId) return;
 
         if (!response.success) {
-            if (response.errorCode === 'FORBIDDEN_CHAT_ACCESS') this.deny(projectId);
+            if (['FORBIDDEN_CHAT_ACCESS', 'FORBIDDEN_WORKSPACE_ACCESS', 'PROJECT_NOT_FOUND'].includes(response.errorCode)) this.deny(projectId);
             else this.patch(projectId, { roomError: response.message });
             return;
         }
@@ -172,8 +181,7 @@ export class ChatSession {
         return () => {
             runtime.viewers -= 1;
             if (!runtime.viewers) {
-                runtime.unsubscribe?.();
-                runtime.unsubscribe = undefined;
+                this.invalidate(projectId, runtime);
             }
         };
     }
@@ -242,7 +250,7 @@ export class ChatSession {
     /** Queues the largest visible read target and serializes read writes per room. */
     async markVisible(projectId: number, id: number, retry = false) {
         const state = this.getRoom(projectId);
-        if (state.access !== 'allowed' || state.hasGap || !state.loaded || !state.messages.some(message => message.chatMessageId === id)) return;
+        if (this.connection !== 'connected' || state.access !== 'allowed' || state.hasGap || !state.loaded || !state.messages.some(message => message.chatMessageId === id)) return;
         const runtime = this.getRuntime(projectId);
         runtime.desiredRead = Math.max(runtime.desiredRead, id);
         if (runtime.reading || (!retry && state.errors.read)) return;
@@ -267,21 +275,24 @@ export class ChatSession {
     /** Preserves a failed draft and its client ID for an idempotent retry. */
     async send(projectId: number, message: string, requestId: string = crypto.randomUUID()) {
         const state = this.getRoom(projectId);
-        if (state.access !== 'allowed' || state.room?.archived !== false || this.connection !== 'connected') return;
+        if (state.hasGap || !state.loaded || state.access !== 'allowed' || state.room?.archived !== false || this.connection !== 'connected') return;
         const body = message.trim();
         if (!body || body.length > 2000) return;
         const clientMessageId = requestId.toLowerCase();
         const existing = state.pending.find(item => item.clientMessageId === clientMessageId);
-        if (existing && !existing.error) return;
+        if (existing && (!existing.error || existing.message !== body)) return;
         const valid = this.operationGuard(this.getRuntime(projectId));
         const request = { clientMessageId, message: body };
-        this.patch(projectId, { pending: [...state.pending.filter(item => item.clientMessageId !== clientMessageId), request] });
+        this.patch(projectId, {
+            draft: existing || state.draft !== message ? state.draft : '',
+            pending: [...state.pending.filter(item => item.clientMessageId !== clientMessageId), request]
+        });
         const response = await this.adapter.send(projectId, request);
         if (!valid()) return;
         const current = this.getRoom(projectId);
         if (response.success) {
             this.receiveMessage(projectId, response.data);
-        } else if (response.errorCode === 'FORBIDDEN_CHAT_ACCESS') {
+        } else if (['FORBIDDEN_CHAT_ACCESS', 'FORBIDDEN_WORKSPACE_ACCESS', 'PROJECT_NOT_FOUND'].includes(response.errorCode)) {
             this.deny(projectId);
         } else {
             if (current.pending.includes(request)) {
@@ -354,6 +365,13 @@ export class ChatSession {
     private onConnection(status: ChatConnectionStatus) {
         if (this.connection === status) return;
         this.connection = status;
+        this.listRevision += 1;
+        if (status !== 'connected') {
+            this.runtime.forEach((runtime, projectId) => {
+                runtime.requestId += 1;
+                this.invalidate(projectId, runtime);
+            });
+        }
         if (status === 'connected') {
             this.runtime.forEach((runtime, projectId) => {
                 const { access } = this.getRoom(projectId);
@@ -464,7 +482,7 @@ export class ChatSession {
     }
 
     private failOperation(projectId: number, operation: MessageOperation, code: string, message: string) {
-        if (code === 'FORBIDDEN_CHAT_ACCESS') {
+        if (['FORBIDDEN_CHAT_ACCESS', 'FORBIDDEN_WORKSPACE_ACCESS', 'PROJECT_NOT_FOUND'].includes(code)) {
             this.deny(projectId);
             return;
         }

@@ -1,6 +1,6 @@
 import type { ApiResponse } from '../api/types';
 
-export type ChatScope = { workspaceId: number; userId: number };
+export type ChatScope = { workspaceId: number; userId: number; selectionRevision?: number };
 export type ChatConnectionStatus = 'connecting' | 'connected' | 'disconnected';
 
 /** 메시지 ID와 별도로 같은 방의 선행 확정 메시지를 식별합니다. */
@@ -59,7 +59,7 @@ export interface ChatAdapter {
     getMessages(projectId: number, query?: { beforeMessageId?: number; size?: number }): Promise<ApiResponse<ChatMessagePage>>;
     markRead(projectId: number, lastReadMessageId: number): Promise<ApiResponse<ChatReadState>>;
     send(projectId: number, request: ChatSendRequest): Promise<ApiResponse<ChatMessage>>;
-    subscribeRooms(listener: (event: ChatRoomEvent) => void): () => void;
+    subscribeRooms(listener: (event: ChatRoomEvent) => void, denied?: () => void): () => void;
     subscribeMessages(projectId: number, listener: (message: ChatMessage) => void): () => void;
     subscribeConnection(listener: (status: ChatConnectionStatus) => void): () => void;
     reconnect(): void;

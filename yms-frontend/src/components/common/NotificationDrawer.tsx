@@ -1,8 +1,8 @@
+import { useNotificationFeed } from '../../hooks/useNotificationFeed';
 import {
     useCallback,
     useEffect,
     useLayoutEffect,
-    useMemo,
     useRef,
     useState
 } from 'react';
@@ -41,15 +41,7 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
     const notificationNavigation = useNotificationNavigation();
     const { cancel } = notificationNavigation;
     const {
-        notifications,
-        unreadCount,
-        isLoading,
-        updatingNotificationIds,
-        isReadingAll,
-        loadErrorMessage,
-        readAllError,
-        readAllNotifications,
-        refreshNotifications
+        revision, listeners, updatingNotificationIds, isReadingAll, readAllError, readAllNotifications
     } = useNotifications();
     const [filter, setFilter] = useState<NotificationFilter>('ALL');
     const [lastSelectedNotificationId, setLastSelectedNotificationId] =
@@ -109,12 +101,9 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
         };
     }, [handleDismiss]);
 
-    const visibleNotifications = useMemo(
-        () => filter === 'UNREAD'
-            ? notifications.filter(notification => !notification.read)
-            : notifications,
-        [filter, notifications]
-    );
+    const { notifications, unreadCount, isLoading, loadErrorMessage, refreshNotifications, nextCursor, loadMore } =
+        useNotificationFeed(listeners, revision, filter === 'UNREAD', 20);
+    const visibleNotifications = notifications;
 
     /** 처리 중 비활성화되거나 읽음 필터에서 사라진 행의 포커스를 다음 조작점으로 복구합니다. */
     useLayoutEffect(() => {
@@ -277,7 +266,7 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
                     )}
                     <NotificationList
                         notifications={visibleNotifications}
-                        isLoading={isLoading}
+                        isLoading={isLoading && notifications.length === 0}
                         updatingNotificationIds={updatingNotificationIds}
                         pendingNotificationId={notificationNavigation.pendingNotificationId}
                         isReadingAll={isReadingAll}
@@ -288,6 +277,8 @@ function NotificationDrawer({ onDismiss, onNavigationSuccess }: NotificationDraw
                         }
                         onNotificationSelect={handleNotificationSelect}
                     />
+                    {nextCursor && <button type="button" className="notification-drawer__filter"
+                        disabled={isLoading} onClick={() => void loadMore()}>이전 알림 더 보기</button>}
                 </div>
             </aside>
         </>

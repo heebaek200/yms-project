@@ -36,6 +36,7 @@ type WorkspaceProviderProps = {
 function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     const { user, isAuthenticated } = useAuth();
     const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+    const [selectionRevision, setSelectionRevision] = useState(0);
     const [currentWorkspaceId, setCurrentWorkspaceId] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [backgroundError, setBackgroundError] = useState(false);
@@ -46,6 +47,9 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     const latestRequestIdRef = useRef(0);
     const previousUserIdRef = useRef<number | null>(null);
 
+    // 같은 세션의 토큰 교체로 업무 화면을 다시 마운트하지 않는다.
+    const userId = isAuthenticated && user ? user.userId : null;
+    const onboarding = !!(user?.policyConsentRequired || user?.profileSetupRequired);
     /**
      * 로그인 사용자의 Workspace 목록을 다시 조회하고 Context 상태를 갱신합니다.
      * 현재 탭 또는 사용자별 마지막 선택값이 목록에 있을 때만 현재 Workspace로 복원합니다.
@@ -53,7 +57,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
      * 생성과 초대 수락 화면에서도 호출할 수 있도록 최신 목록을 반환합니다.
      */
     const refreshWorkspaces = useCallback(async () => {
-        if (!isAuthenticated || !user || user.policyConsentRequired || user.profileSetupRequired) {
+        if (userId === null || onboarding) {
             latestRequestIdRef.current += 1;
             workspacesRef.current = [];
             setWorkspaces([]);
@@ -82,7 +86,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
 
             // 탭별 선택값 또는 마지막 선택값을 서버 기준 참여 목록으로 다시 검증합니다.
             const storedWorkspaceId = loadWorkspaceSelectionCandidate(
-                user.userId
+                userId
             );
             const storedWorkspace = response.find(
                 workspace => workspace.workspaceId === storedWorkspaceId
@@ -90,7 +94,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
 
             if (storedWorkspaceId !== null && !storedWorkspace) {
                 notifyAccessLoss(
-                    user.userId,
+                    userId,
                     storedWorkspaceId
                 );
             }
@@ -99,12 +103,12 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             setCurrentWorkspaceId(nextWorkspaceId);
 
             if (nextWorkspaceId !== null) {
-                saveWorkspaceSelection(user.userId, nextWorkspaceId);
+                saveWorkspaceSelection(userId, nextWorkspaceId);
             }
 
             setBackgroundError(false);
             setErrorMessage(null);
-            setInitializedUserId(user.userId);
+            setInitializedUserId(userId);
             return response;
         } catch (error) {
             if (requestId !== latestRequestIdRef.current) {
@@ -113,14 +117,14 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
 
             console.error(error);
             setErrorMessage('제작팀 목록을 불러오지 못했습니다.');
-            setInitializedUserId(user.userId);
+            setInitializedUserId(userId);
             return [];
         } finally {
             if (requestId === latestRequestIdRef.current) {
                 setIsLoading(false);
             }
         }
-    }, [isAuthenticated, user]);
+    }, [userId, onboarding]);
 
     /**
      * 인증 사용자가 바뀌면 이전 계정의 현재 탭 선택을 제거하고 새 목록 검증을 시작합니다.
@@ -128,7 +132,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
      * 초기화 완료 사용자 ID를 비워 Guard가 이전 계정 상태를 사용하지 않게 합니다.
      */
     useEffect(() => {
-        const nextUserId = isAuthenticated && user ? user.userId : null;
+        const nextUserId = userId;
         const previousUserId = previousUserIdRef.current;
 
         if (previousUserId !== null && previousUserId !== nextUserId) {
@@ -146,7 +150,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
         previousUserIdRef.current = nextUserId;
         setInitializedUserId(null);
         void refreshWorkspaces();
-    }, [isAuthenticated, refreshWorkspaces, user]);
+    }, [refreshWorkspaces, userId]);
 
     // 포커스 복귀와 권한 오류 시 현재 탭의 선택을 바꾸지 않고 멤버십만 대조한다.
     useEffect(() => {
@@ -209,6 +213,8 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             return false;
         }
 
+        // 같은 제작팀을 다시 선택해도 이전 방의 응답과 구독을 이어받지 않는다.
+        setSelectionRevision(value => value + 1);
         setCurrentWorkspaceId(workspaceId);
         saveWorkspaceSelection(user.userId, workspaceId);
         return true;
@@ -223,6 +229,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 isLoading,
                 isInitialized,
                 errorMessage,
+                selectionRevision,
                 selectWorkspace,
                 refreshWorkspaces
             }}

@@ -1,6 +1,8 @@
 import { createContext, useContext, useSyncExternalStore } from 'react';
+import type { RealtimeConnection } from '../realtime/connection';
 import type { ChatSession } from './chatSession';
 
+export const RealtimeContext = createContext<RealtimeConnection | null>(null);
 export const ChatContext = createContext<ChatSession | null>(null);
 
 /** 프로젝트 상세와 메신저가 공유할 현재 채팅 세션입니다. */

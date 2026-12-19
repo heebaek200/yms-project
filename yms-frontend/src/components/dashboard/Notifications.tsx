@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useNotificationFeed } from '../../hooks/useNotificationFeed';
+import { useLayoutEffect, useRef, useState } from 'react';
 
 import type { NotificationItem } from '../../api/notifications/notifications';
 import { useNotifications } from '../../hooks/useNotifications';
@@ -16,7 +17,7 @@ const DASHBOARD_NOTIFICATION_LIMIT = 5;
 
 /**
  * 현재 Workspace의 최근 미확인 알림을 대시보드 피드로 표시합니다.
- * 공통 Provider 목록에서 필요한 항목만 파생하여 헤더와 읽음 상태를 공유합니다.
+ * 제작팀별 전체 미확인 수와 최근 항목을 같은 응답에서 조회합니다.
  * 공통 Drawer와 같은 대상 확인·읽음·이동 규칙을 사용합니다.
  */
 function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
@@ -26,30 +27,12 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
     const feedRef = useRef<HTMLDivElement>(null);
 
     const {
-        notifications,
-        isLoading,
-        updatingNotificationIds,
-        isReadingAll,
-        loadErrorMessage,
-        readAllError,
-        readAllNotifications,
-        refreshNotifications
+        revision, listeners, updatingNotificationIds, isReadingAll, readAllError, readAllNotifications
     } = useNotifications();
 
-    const workspaceUnreadNotifications = useMemo(
-        () => notifications
-            .filter(notification =>
-                notification.workspaceId === workspaceId
-                && !notification.read
-            ),
-        [notifications, workspaceId]
-    );
-
-    // 대시보드는 최근 항목만 보여주되 요약 개수는 Workspace의 전체 미확인 수를 유지합니다.
-    const visibleNotifications = useMemo(
-        () => workspaceUnreadNotifications.slice(0, DASHBOARD_NOTIFICATION_LIMIT),
-        [workspaceUnreadNotifications]
-    );
+    const { notifications, unreadCount, isLoading, loadErrorMessage, refreshNotifications } =
+        useNotificationFeed(listeners, revision, true, DASHBOARD_NOTIFICATION_LIMIT, workspaceId);
+    const visibleNotifications = notifications;
 
     /** 대시보드에서 선택한 알림의 행이 비활성화되거나 사라지면 포커스를 복구합니다. */
     useLayoutEffect(() => {
@@ -136,13 +119,13 @@ function DashboardNotifications({ workspaceId }: DashboardNotificationsProps) {
             {!isLoading && !loadErrorMessage && (
                 <p className="dashboard-notification-feed__summary">
                     현재 제작팀의 읽지 않은 알림이{' '}
-                    <strong>{workspaceUnreadNotifications.length}개</strong> 있습니다.
+                    <strong>{unreadCount}개</strong> 있습니다.
                 </p>
             )}
 
             <NotificationList
                 notifications={visibleNotifications}
-                isLoading={isLoading}
+                isLoading={isLoading && notifications.length === 0}
                 updatingNotificationIds={updatingNotificationIds}
                 pendingNotificationId={notificationNavigation.pendingNotificationId}
                 isReadingAll={isReadingAll}

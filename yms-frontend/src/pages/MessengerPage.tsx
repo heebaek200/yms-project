@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
-import { getProjectMembers } from '../api/projects/projectMembers';
+import { getProjectMembers } from '../api/rest/projects';
 import ChatConversation from '../chat/ChatConversation';
 import { useChatRoom, useChatSession } from '../chat/chatContext';
 import type { ChatSession } from '../chat/chatSession';
@@ -17,7 +17,7 @@ const timeFormat = new Intl.DateTimeFormat('ko-KR', { month: 'short', day: 'nume
 export default function MessengerPage() {
     const session = useChatSession();
     if (!session) return <p role="status">메신저를 불러오는 중입니다.</p>;
-    return <Messenger key={`${session.scope.userId}:${session.scope.workspaceId}`} session={session} />;
+    return <Messenger key={`${session.scope.userId}:${session.scope.workspaceId}:${session.scope.selectionRevision}`} session={session} />;
 }
 
 /** URL은 선택한 방을, 현재 화면은 목록 검색과 페이지를 관리합니다. */

@@ -8,6 +8,7 @@ export type WorkspaceContextValue = {
     isLoading: boolean;
     isInitialized: boolean;
     errorMessage: string | null;
+    selectionRevision: number;
     selectWorkspace: (workspaceId: number) => boolean;
     refreshWorkspaces: () => Promise<WorkspaceSummary[]>;
 };
