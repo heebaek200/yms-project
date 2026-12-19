@@ -116,6 +116,35 @@ try {
     const personal = await ok(settlements.getMySettlement(id, paid.settlementId));
     assert.equal(personal.status, 'PAID');
     assert.equal(personal.totalAmount, paid.totalAmount);
+
+    // 업로드 완료 프로젝트의 참여 종료는 제작팀 요약에 반영되지 않으므로 포커스 복귀 시 별도로 확인한다.
+    publish(owner);
+    const beforeUpload = await ok(projects.getWorkspaceProject(id, key, owner));
+    await ok(projects.updateWorkspaceProjectStatus(id, key, 'UPLOADED', owner, beforeUpload.version));
+    publish(worker);
+    const beforeRemoval = await teams.getWorkspaces();
+    const roster = await ok(projects.getProjectMembers(id, key, worker));
+    assert.equal(roster.status, 'UPLOADED');
+    publish(owner);
+    await ok(projects.removeProjectMember(id, key, participant.projectMemberId, owner));
+    publish(worker);
+    assert.deepEqual(await teams.getWorkspaces(), beforeRemoval);
+    const { watchProjectAccess } = await vite.ssrLoadModule('/src/navigation/accessRefresh.ts');
+    const { projectAccessEvent } = await vite.ssrLoadModule('/src/api/rest/request.ts');
+    const checked = Promise.withResolvers();
+    const events = [];
+    const record = event => events.push(event.detail);
+    window.addEventListener(projectAccessEvent, record);
+    const stop = watchProjectAccess({ workspaceId: id, ...roster }, worker, checked.resolve);
+    try {
+        window.dispatchEvent(new Event('focus'));
+        await checked.promise;
+        assert.deepEqual(events, [{ id: key, denied: true }]);
+    } finally {
+        stop();
+        window.removeEventListener(projectAccessEvent, record);
+    }
+
     publish(owner);
     assert.equal((await teams.removeWorkspaceMember(id, member, actor, 'ADMIN')).errorCode, 'WORKSPACE_MEMBER_ROLE_CHANGED');
     await ok(teams.updateWorkspaceMemberRole(id, member, 'ADMIN', actor, 'MEMBER'));

@@ -14,6 +14,7 @@ import {
     type ProjectMemberRequestContext
 } from '../api/rest/projects';
 import FeedbackMessage, { type FeedbackMessageType } from '../components/common/FeedbackMessage';
+import ProjectAccessCheck from '../components/common/ProjectAccessCheck';
 import ModalDialog from '../components/common/ModalDialog';
 import ProjectDetailHeader from '../components/projects/ProjectDetailHeader';
 import { useAuth } from '../contexts/AuthContext';
@@ -74,6 +75,10 @@ function ProjectMembersPage() {
     const context = useMemo(() => user && currentWorkspace
         ? createRequestContext(user.userId, user.name, currentWorkspace.myRole)
         : null, [currentWorkspace, user]);
+    // 참여 종료 시 진행 중인 프로젝트 수가 그대로여도 현재 프로젝트의 접근을 재검증한다.
+    const access = useMemo(() => currentWorkspace && data?.projectId === projectId
+        ? { workspaceId: currentWorkspace.workspaceId, projectId, activeMembers: data.activeMembers, archived: data.archived }
+        : null, [currentWorkspace, projectId, data]);
     const viewContextKey = `${currentWorkspace?.workspaceId ?? 'none'}:${Number.isInteger(projectId) ? projectId : 'invalid'}`;
 
     // Paint 전에 현재 조회 문맥을 갱신해 이전 제작팀·Project 응답이 새 화면을 덮어쓰지 못하게 합니다.
@@ -288,6 +293,7 @@ function ProjectMembersPage() {
         : null;
     return (
         <section className="project-area-page project-members-page">
+            {access && context && <ProjectAccessCheck project={access} context={context} />}
             <ProjectDetailHeader projectId={projectId} title={data.projectTitle} channelName={data.channelName} ownerName={data.ownerName} status={data.status}>
             {feedback && !modalError && <FeedbackMessage type={feedback.type} message={feedback.message} />}
             {data.archived && <FeedbackMessage type="info" message="보관된 프로젝트입니다. 소유권 이전을 제외한 참여자 변경은 보관 해제 후 가능합니다." />}

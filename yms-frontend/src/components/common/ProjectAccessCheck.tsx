@@ -1,12 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { ProjectTaskRequestContext } from '../../api/rest/projects';
-import type { ProjectDetailResponse } from '../../types/project';
-import { retryProjectAccess, watchProjectAccess } from '../../navigation/accessRefresh';
+import { type ProjectAccessSource, retryProjectAccess, watchProjectAccess } from '../../navigation/accessRefresh';
 import FeedbackMessage from './FeedbackMessage';
 
 /** 백그라운드 조회 장애 시 현재 화면을 유지하며 재시도를 제공한다. */
 export default function ProjectAccessCheck({ project, context }: {
-    project: ProjectDetailResponse;
+    project: ProjectAccessSource;
     context: ProjectTaskRequestContext;
 }) {
     const [failed, setFailed] = useState(false);

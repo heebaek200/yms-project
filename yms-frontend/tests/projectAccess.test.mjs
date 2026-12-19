@@ -12,7 +12,7 @@ const { publish } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
 const { ApiClientError } = await vite.ssrLoadModule('/src/api/errors.ts');
 const { completeUpload } = await vite.ssrLoadModule('/src/api/rest/projects.ts');
 const { projectAccessEvent, membershipEvent } = await vite.ssrLoadModule('/src/api/rest/request.ts');
-const { watchAccess, watchProjectAccess } = await vite.ssrLoadModule('/src/navigation/accessRefresh.ts');
+const { retryProjectAccess, watchAccess, watchProjectAccess } = await vite.ssrLoadModule('/src/navigation/accessRefresh.ts');
 const { deleteViewedProject } = await vite.ssrLoadModule('/src/navigation/projectDeletion.ts');
 const context = { userId: 1, workspaceRole: 'MEMBER', userName: 'test' };
 publish({ ...context, accessToken: 'test', sessionContext: 'test' });
@@ -39,6 +39,33 @@ test('제작팀 역할이 그대로여도 프로젝트 EDIT가 VIEW로 바뀌면
     window.dispatchEvent(new Event('focus'));
     await tick();
     assert.deepEqual(warnings, [false, false]);
+    assert.deepEqual(events, [{ id: 5, denied: false }]);
+});
+
+test('참여자 화면은 일시 장애 후 재시도하고 소유권이 사라지면 열린 관리 화면을 폐기한다', async t => {
+    const roster = { workspaceId: 3, projectId: 5, archived: true, activeMembers: [{ ...member, isOwner: true }] };
+    const events = [];
+    const record = event => events.push(event.detail);
+    window.addEventListener(projectAccessEvent, record);
+    t.after(() => window.removeEventListener(projectAccessEvent, record));
+    const warnings = [];
+    let offline = true;
+    let isOwner = true;
+    apiClient.defaults.adapter = async config => {
+        if (offline) throw new Error('offline');
+        return ok(config, { projectInfo: { ...project, archivedAt: '2026-12-19' }, projectMembers: [{ ...member, isOwner }] });
+    };
+    t.after(watchProjectAccess(roster, context, failed => warnings.push(failed)));
+    window.dispatchEvent(new Event('focus'));
+    await tick();
+    offline = false;
+    window.dispatchEvent(new Event(retryProjectAccess));
+    await tick();
+    assert.deepEqual(warnings, [true, false]);
+    assert.deepEqual(events, []);
+    isOwner = false;
+    window.dispatchEvent(new Event('focus'));
+    await tick();
     assert.deepEqual(events, [{ id: 5, denied: false }]);
 });
 
