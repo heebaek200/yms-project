@@ -165,10 +165,12 @@ export function normalizeApiError(error: unknown): ApiClientError {
  * Mock API와 Axios API를 점진적으로 교체하는 동안 같은 UI 코드를 유지합니다.
  * HTTP 상태와 오류 kind는 원본 ApiClientError에서 추가 판단할 수 있습니다.
  */
-export function toApiFailureResponse(error: unknown): ApiFailureResponse {
+export function toApiFailureResponse<T = never>(error: unknown): ApiFailureResponse<T> {
     const apiError = normalizeApiError(error);
 
+    const body = isAxiosError(apiError.cause) ? apiError.cause.response?.data : undefined;
     return {
+        ...(isApiFailureResponse(body) && body.data !== undefined ? { data: body.data as T } : {}),
         success: false,
         errorCode: apiError.errorCode,
         message: apiError.message,

@@ -13,12 +13,12 @@ export async function result<T>(load: () => Promise<T>): Promise<ApiResponse<T>>
     try {
         return { success: true, data: await load() };
     } catch (error) {
-        return toApiFailureResponse(error);
+        return toApiFailureResponse<never>(error);
     }
 }
 
 /** 업무 API는 권한 오류를 해당 세션의 제작팀 재검증에 전달한다. */
-export async function send<T>(url: string, method = 'GET', data?: unknown, params?: object): Promise<ApiResponse<T>> {
+export async function send<T, E = never>(url: string, method = 'GET', data?: unknown, params?: object): Promise<ApiResponse<T, E>> {
     try {
         const response = await requestApi<T>({ url, method, data, params });
         if (response?.success !== true || !('data' in response)) {
@@ -28,7 +28,7 @@ export async function send<T>(url: string, method = 'GET', data?: unknown, param
         return response;
     } catch (error) {
         const failure = normalizeApiError(error);
-        if (url !== '/workspaces' && (failure.status === 403 || failure.status === 404)) {
+        if (url !== '/workspaces' && failure.errorCode !== 'YOUTUBE_VIDEO_NOT_FOUND' && (failure.status === 403 || failure.status === 404)) {
             window.dispatchEvent(new Event(membershipEvent));
         }
         const project = /^\/projects\/(\d+)/.exec(url);
@@ -37,8 +37,8 @@ export async function send<T>(url: string, method = 'GET', data?: unknown, param
                 id: Number(project[1]), denied: failure.errorCode !== 'INSUFFICIENT_PROJECT_PERMISSIONS'
             } }));
         }
-        const response = toApiFailureResponse(failure);
-        if (method !== 'GET' && (failure.status === null || failure.status >= 500 || failure.status === 408)) {
+        const response = toApiFailureResponse<E>(failure);
+        if (method !== 'GET' && !failure.errorCode.startsWith('YOUTUBE_') && (failure.status === null || failure.status >= 500 || failure.status === 408)) {
             response.message = '저장 결과를 확인할 수 없습니다. 다시 요청하기 전에 최신 내역을 조회해 주세요.';
         }
         return response;

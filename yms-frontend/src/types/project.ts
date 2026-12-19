@@ -5,6 +5,7 @@ import type { WorkspaceMemberStatus } from './workspaceSettings';
 export type ProjectVideoType = 'LONG' | 'SHORTS';
 export type ProjectRevenueOption = 'DEFAULT' | 'CUSTOM' | 'DISABLED';
 export type YouTubePublicationStatus = 'CURRENT' | 'SUPERSEDED' | 'REMOVED';
+export const PUBLICATION_STATUS_LABEL = { CURRENT: '게시 중', SUPERSEDED: '대체됨', REMOVED: '게시 종료' } as const;
 export type YouTubeRemovalReason = 'UNAVAILABLE' | 'INCORRECT';
 export type PrimaryProjectChangeReasonType =
     | 'MERGED'
@@ -254,7 +255,12 @@ export type PerformanceAggregateResponse = Omit<PerformanceAggregate, 'estimated
     estimatedRevenue?: string;
 };
 
-export type YouTubePublicationResponse = Omit<YouTubePublication, 'revenueOption' | 'appliedRate'> & {
+export type YouTubePublicationResponse = Omit<YouTubePublication, 'revenueOption' | 'appliedRate' | 'performance'> & {
+    performance: (Omit<VideoPerformance, 'viewCount' | 'likeCount' | 'commentCount'> & {
+        viewCount: number | null;
+        likeCount: number | null;
+        commentCount: number | null;
+    }) | null;
     revenueOption?: ProjectRevenueOption;
     appliedRate?: string;
 };
@@ -263,8 +269,8 @@ export type VideoContentResponse = Omit<VideoContent, 'primaryProjectId' | 'publ
     primaryProjectId: number | null;
     connectedProjectCount: number;
     publications: YouTubePublicationResponse[];
-    currentPerformance: PerformanceAggregateResponse;
-    cumulativePerformance: PerformanceAggregateResponse;
+    currentPerformance?: PerformanceAggregateResponse;
+    cumulativePerformance?: PerformanceAggregateResponse;
 };
 
 export type ProjectDetailResponse = Omit<ProjectDetail, 'workerAmount' | 'directExpenseAmount' | 'directRevenueAmount' | 'videoContents'> & {
@@ -275,7 +281,7 @@ export type ProjectDetailResponse = Omit<ProjectDetail, 'workerAmount' | 'direct
 };
 
 export type ProjectListItemResponse = Omit<ProjectListItem, 'currentPerformance'> & {
-    currentPerformance: PerformanceAggregateResponse;
+    currentPerformance?: PerformanceAggregateResponse;
 };
 
 export type ProjectListPageResponse = Omit<ProjectListPage, 'items'> & {
