@@ -985,6 +985,8 @@ Query:
 
 `200 OK`의 `unreadCount`는 현재 사용자와 선택한 제작팀 범위의 전체 미확인 수이며 `unreadOnly`, 커서와 `limit`을 적용하기 전에 계산합니다. `unreadCount`와 `notifications`는 같은 조회 시점의 값입니다. `notifications`에는 최대 `limit`개를 반환하고, 대상이 없으면 빈 배열을 반환합니다. `nextCursor`는 같은 조회 범위에 더 오래된 항목이 있으면 마지막으로 반환한 알림의 `timestamp`와 `notificationId`를 담은 객체이며, 마지막 페이지와 빈 페이지에서는 `null`입니다.
 
+`NEW_CHAT`은 수신자·제작팀·프로젝트별 최대 `notificationId` 한 건을 선택한 뒤 읽음 필터와 커서를 적용합니다. `chatUnreadCount`는 현재 참여자의 방 미읽음 메시지 수이며 접근할 수 없는 방은 0, 다른 알림 유형은 null입니다. 채팅 알림은 해당 건의 `read_at`이 있거나 `chatUnreadCount`가 0이면 읽음입니다.
+
 `limit=1` 응답 예:
 
 ~~~json
@@ -1005,6 +1007,7 @@ Query:
         "projectTitle": "카메라 리뷰",
         "senderName": "김편집",
         "messageSummary": "종합 편집 작업이 검수 요청 상태로 변경되었습니다.",
+        "chatUnreadCount": null,
         "timestamp": "2026-09-21T08:31:00+09:00",
         "read": false
       }
@@ -1067,7 +1070,9 @@ WebSocket / STOMP
 }
 ~~~
 
-이벤트는 [6.3의 알림 객체](#63-알림-조회)에서 `read`를 제외하고 `success: true`를 포함한 JSON입니다. 저장된 알림은 수신자의 구독에만 전달합니다.
+새 알림 이벤트는 [6.3의 알림 객체](#63-알림-조회)에서 `read`, `chatUnreadCount`를 제외하고 `success: true`를 포함합니다.
+
+커밋 후 채팅 읽음 위치가 전진하거나 채팅 알림이 해소되면 해당 사용자에게 `{"success":true,"type":"CHAT_READ"}`, 참여 종료·프로젝트 삭제로 접근이 사라지면 대상 사용자에게 `{"success":true,"type":"CHAT_ACCESS_LOST"}`를 보냅니다. 각 탭은 진행 중인 이전 페이지 조회를 마친 뒤 현재 필터의 펼친 범위와 미확인 수를 다시 조회합니다.
 
 업무 변경으로 생성하는 알림은 해당 업무 데이터와 같은 트랜잭션에 수신자별로 저장합니다. 변경과 알림 저장이 함께 커밋된 후에만 해당 수신자에게 STOMP 이벤트를 전송합니다. 발행 실패로 커밋된 업무나 알림을 롤백하지 않습니다. 연결을 복구하면 [6.3의 첫 페이지](#63-알림-조회)로 알림 목록과 미확인 수를 갱신하고, 대기 이벤트와 조회 결과를 `notificationId`로 중복 제거합니다. 채팅 메시지 누락은 [10.2의 과거 메시지 조회](#102-과거-메시지-조회)로 복구합니다.
 
@@ -1957,6 +1962,8 @@ Query 형식 또는 범위 오류는 `400 INVALID_INPUT_VALUE`입니다.
 ~~~
 
 ## 10.3. 채팅 읽음 위치 갱신
+
+미읽음 메시지가 0건이면 같은 트랜잭션에서 현재 수신자의 해당 방 `NEW_CHAT` 미확인 건에만 읽음 시각을 기록합니다. [알림 읽음 처리](#64-알림-읽음-처리)는 채팅 읽음 위치를 변경하지 않습니다.
 
 PATCH /api/projects/{projectId}/messages/read
 

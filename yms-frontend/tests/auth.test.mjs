@@ -35,6 +35,16 @@ beforeEach(async t => {
     assert.equal(store.current().phase, 'ready');
 });
 
+test('로그인 입력란은 필수 문구 없이 이름만 표시하고 브라우저 필수 검증을 유지한다', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: LoginForm } = await vite.ssrLoadModule('/src/components/auth/LoginForm.tsx');
+    const html = renderToStaticMarkup(createElement(LoginForm));
+    assert.match(html, /<label for="login-email">이메일<\/label>/);
+    assert.match(html, /<label for="login-password">비밀번호<\/label>/);
+    assert.equal(html.match(/<input [^>]*required/g)?.length, 2);
+});
+
 const google = await vite.ssrLoadModule('/src/auth/google.ts');
 const attemptId = 'a'.repeat(22);
 const googleAttempt = () => ({

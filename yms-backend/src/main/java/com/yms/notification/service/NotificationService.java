@@ -77,6 +77,22 @@ public class NotificationService {
         }
     }
 
+    /** 채팅 읽음과 함께 알림을 처리하고 부분 읽음도 다른 탭의 메시지 수에 반영한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void chatRead(long userId, long projectId, long remaining, boolean advanced) {
+        boolean cleared = remaining == 0 && notifications.markChatRead(userId, projectId,
+                clock.instant().truncatedTo(ChronoUnit.SECONDS)) > 0;
+        if (advanced || cleared) {
+            events.publishEvent(new Stored(userId, new InboxChanged(true, "CHAT_READ")));
+        }
+    }
+
+    /** 다른 제작팀을 보고 있는 탭도 접근 종료 후 방 정보 없이 전역 알림을 재조회한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void chatAccessLost(long userId) {
+        events.publishEvent(new Stored(userId, new InboxChanged(true, "CHAT_ACCESS_LOST")));
+    }
+
     /** 정산 상태 변경과 함께 대상자에게 알림을 저장한다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void settlementUpdate(long recipientUserId, long actorUserId, long workspaceId, long settlementId,
@@ -96,6 +112,9 @@ public class NotificationService {
         }
     }
 
-    private record Stored(long userId, NotificationEvent body) {
+    private record InboxChanged(boolean success, String type) {
+    }
+
+    private record Stored(long userId, Object body) {
     }
 }

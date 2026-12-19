@@ -1,8 +1,9 @@
 import { createContext } from 'react';
 
 import type { NotificationItem } from '../api/notifications/notifications';
+import type { InboxChange } from '../api/rest/notifications';
 
-export type NotificationEvent = Omit<NotificationItem, 'read'> & { success: true };
+export type NotificationEvent = (Omit<NotificationItem, 'read' | 'chatUnreadCount'> & { success: true }) | InboxChange;
 export type NotificationListeners = Set<(item: NotificationEvent) => void>;
 
 export type NotificationReadAllError = {

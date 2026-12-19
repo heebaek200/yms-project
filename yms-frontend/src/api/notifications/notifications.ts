@@ -34,6 +34,7 @@ export type NotificationItem = {
     workspaceInvitationId: number | null;
     senderName: string | null;
     messageSummary: string;
+    chatUnreadCount?: number | null;
     timestamp: string;
     read: boolean;
 };

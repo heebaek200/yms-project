@@ -328,6 +328,90 @@ test('전송 결과가 사라지면 동일 UUID와 본문만 재전송하고 다
     chat.stop();
 });
 
+test('권한 회수 신호는 방 식별자 없이 헤더와 제작팀 미확인 목록을 함께 갱신한다', async () => {
+    const chat = { notificationId: 5, workspaceId: 7, notificationType: 'NEW_CHAT' };
+    const task = { notificationId: 4, workspaceId: 7, notificationType: 'TASK_UPDATE' };
+    let removed = false;
+    const fetchPage = async query => ({
+        notifications: (removed ? [task] : [chat, task]).slice(0, query.limit),
+        unreadCount: removed ? 1 : 2, nextCursor: null
+    });
+    const badge = new NotificationFeed({ limit: 1 }, fetchPage);
+    const dashboard = new NotificationFeed({ workspaceId: 7, unreadOnly: true, limit: 5 }, fetchPage);
+    await Promise.all([badge.refresh(), dashboard.refresh()]);
+    assert.equal(badge.snapshot().unreadCount, 2);
+    assert.deepEqual(dashboard.snapshot().notifications, [chat, task]);
+    removed = true;
+    for (const feed of [badge, dashboard]) feed.receive({ success: true, type: 'CHAT_ACCESS_LOST' });
+    await tick();
+    assert.equal(badge.snapshot().unreadCount, 1);
+    assert.deepEqual(dashboard.snapshot().notifications, [task]);
+});
+
+test('더 보기 중 여러 탭에서 읽음이 도착하면 요청을 마치고 펼친 끝까지 한 번만 재조회한다', async () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    const rows = [4, 3, 2, 1].map(notificationId => ({ notificationId, timestamp, read: false }));
+    const more = Promise.withResolvers();
+    const calls = [];
+    const feed = new NotificationFeed({ limit: 2 }, async ({ beforeNotificationId }) => {
+        calls.push(beforeNotificationId);
+        if (calls.length === 2) return more.promise;
+        return {
+            notifications: beforeNotificationId ? rows.slice(2) : rows.slice(0, 2),
+            nextCursor: beforeNotificationId ? null : rows[1],
+            unreadCount: rows.filter(row => !row.read).length
+        };
+    });
+    await feed.refresh();
+    const pending = feed.more();
+    const stale = rows.slice(2);
+    rows[2] = { ...rows[2], read: true };
+    feed.receive({ success: true, type: 'CHAT_READ' });
+    feed.receive({ success: true, type: 'CHAT_READ' });
+    assert.deepEqual(calls, [undefined, 3]);
+    more.resolve({ notifications: stale, nextCursor: null, unreadCount: 4 });
+    await pending;
+    await tick();
+    assert.deepEqual(calls, [undefined, 3, undefined, 3]);
+    assert.deepEqual(feed.snapshot().notifications, rows);
+    assert.equal(feed.snapshot().unreadCount, 3);
+    assert.equal(feed.snapshot().nextCursor, null);
+});
+
+test('더 보기 실패 직후 자동 동기화가 성공해도 실패한 페이지를 다시 시도할 수 있다', async () => {
+    const cursor = { notificationId: 2, timestamp: '2026-01-01T00:00:00Z' };
+    const more = Promise.withResolvers();
+    let attempts = 0;
+    const feed = new NotificationFeed({}, async query => {
+        if (!query.beforeNotificationId) return { notifications: [cursor], nextCursor: cursor, unreadCount: 0 };
+        if (++attempts === 1) return more.promise;
+        return { notifications: [{ notificationId: 1 }], nextCursor: null, unreadCount: 0 };
+    });
+    await feed.refresh();
+    const pending = feed.more();
+    feed.receive({ type: 'CHAT_READ', success: true });
+    more.reject(new Error('offline'));
+    await pending;
+    await tick();
+    assert.ok(feed.snapshot().loadErrorMessage);
+    await feed.retry();
+    assert.deepEqual(feed.snapshot().notifications.map(row => row.notificationId), [2, 1]);
+    assert.equal(feed.snapshot().loadErrorMessage, null);
+});
+
+test('필터가 폐기되면 진행 중인 조회와 대기 중인 권한 회수 재조회도 폐기한다', async () => {
+    const page = Promise.withResolvers();
+    let calls = 0;
+    const feed = new NotificationFeed({}, () => { calls++; return page.promise; });
+    const pending = feed.refresh();
+    feed.receive({ success: true, type: 'CHAT_ACCESS_LOST' });
+    feed.cancel();
+    page.resolve({ notifications: [{ notificationId: 7 }], nextCursor: null, unreadCount: 1 });
+    await pending;
+    assert.equal(calls, 1);
+    assert.deepEqual(feed.snapshot().notifications, []);
+});
+
 test('새 알림 도착 시 펼친 범위와 더 보기 커서를 유지하고 중간 실패 시 목록을 보존한다', async () => {
     const timestamp = '2026-01-01T00:00:00Z';
     let ids = [5, 4, 3, 2, 1];
@@ -357,6 +441,30 @@ test('새 알림 도착 시 펼친 범위와 더 보기 커서를 유지하고 �
     await feed.refresh();
     assert.deepEqual(shown(), ids);
     assert.equal(feed.snapshot().unreadCount, 4);
+});
+
+test('새 메시지는 같은 방의 이전 알림을 교체하고 읽은 뒤에는 미읽음 표시를 지운다', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: NotificationList } = await vite.ssrLoadModule('/src/components/common/NotificationList.tsx');
+    const item = { notificationId: 1, notificationType: 'NEW_CHAT', projectId: 2, workspaceId: 7,
+        messageSummary: '첫 메시지', read: false, chatUnreadCount: 1, timestamp: '2026-12-01T02:00:00Z' };
+    const feed = new NotificationFeed({}, async () => ({
+        notifications: [{ ...item }], unreadCount: item.read ? 0 : 1, nextCursor: null
+    }));
+    const render = () => renderToStaticMarkup(createElement(NotificationList, feed.snapshot()));
+    await feed.refresh();
+    Object.assign(item, { notificationId: 2, messageSummary: '최신 메시지', chatUnreadCount: 2 });
+    feed.receive(item);
+    await tick();
+    assert.equal(feed.snapshot().unreadCount, 1);
+    assert.match(render(), /미읽음 2건/);
+    assert.match(render(), /최신 메시지/);
+    assert.doesNotMatch(render(), /첫 메시지/);
+    Object.assign(item, { read: true, chatUnreadCount: 0 });
+    await feed.refresh();
+    assert.equal(feed.snapshot().unreadCount, 0);
+    assert.doesNotMatch(render(), /미읽음/);
 });
 
 test('복구 중 도착한 알림은 같은 ID끼리 합쳐 첫 페이지와 미확인 수를 다시 조회한다', async () => {

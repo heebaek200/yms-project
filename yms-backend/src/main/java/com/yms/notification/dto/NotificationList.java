@@ -13,6 +13,6 @@ public record NotificationList(long unreadCount, Cursor nextCursor, List<Item> n
     /** 화면 이동에 필요한 대상, 작성자 및 읽음 상태를 전달한다. */
     public record Item(long notificationId, String notificationType, Long workspaceId, Long projectId,
             Long taskId, Long settlementId, Long workspaceInvitationId, String projectTitle, String senderName,
-            String messageSummary, Instant timestamp, boolean read) {
+            String messageSummary, Instant timestamp, boolean read, Long chatUnreadCount) {
     }
 }
