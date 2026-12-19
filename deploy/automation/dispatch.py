@@ -1,4 +1,4 @@
-"""검증된 GitHub 릴리스를 고정된 리전·문서·인스턴스에 전달한다."""
+"""검증된 GitHub 릴리스를 고정된 EICE와 인스턴스에 전달한다."""
 import json
 import os
 from pathlib import Path
@@ -6,12 +6,12 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
-from urllib.request import Request, urlopen
-from rollout import FILES, digest
+from urllib.request import urlopen
+from rollout import FILES, PARAMETERS, digest
+from ipaddress import IPv4Address
+import shlex
 
 REGION = 'ap-southeast-2'
-DOCUMENT = 'YmsDeployV1'
 REPO = 'heebaek200/yms-project'
 PREFLIGHT = {
     'config': 'EC2의 Compose 또는 백업 스크립트를 확인하세요.',
@@ -20,7 +20,9 @@ PREFLIGHT = {
     'schema': 'DB 마이그레이션 또는 실행 설정이 변경됐습니다. 별도 복원 검증이 필요합니다.',
     'busy': '기존 배포가 실행 중입니다.',
     'stale': '이전 실행 또는 이미 처리된 실행입니다.',
-    'pending': '완료되지 않은 배포가 있어 차단했습니다. Systems Manager의 명령 기록을 확인하세요.',
+    'pending': '완료되지 않은 배포가 있어 차단했습니다. EC2의 배포 상태를 확인하세요.',
+    'key': '임시 공개 키 등록 실패. AWS 인증과 대상 인스턴스 권한을 확인하세요.',
+    'ssh': 'SSH 연결 실패 또는 단절. EICE·보안 그룹·호스트 키와 운영 상태를 확인하세요. 재전송하지 않았습니다.',
     'unknown': '호스트 검증 실패 또는 결과 불명. 운영 상태를 확인하세요.',
     'external': 'EC2 기동은 정상이지만 외부 HTTPS 확인 실패. 도메인과 서비스 화면을 확인하세요.',
     'checked': '사전 점검 통과. 운영 버전은 유지했습니다.',
@@ -30,7 +32,7 @@ STAGES = {'backup': '쓰기 중단·백업', 'switch': '이미지 전환', 'heal
 
 
 def describe(value):
-    """SSM 원문 대신 미리 정한 결과만 사용자에게 표시한다."""
+    """SSH 원문 대신 미리 정한 결과만 사용자에게 표시한다."""
     if value in PREFLIGHT:
         return PREFLIGHT[value]
     stage, _, result = value.partition(':')
@@ -48,43 +50,51 @@ def release(text, sha, run, attempt, mode):
           r'API_IMAGE=ghcr\.io/heebaek200/yms-backend\nAPI_SHA256=([a-f0-9]{64})\n', text)
     if not match or mode not in ('check', 'auto'):
         raise ValueError()
-    return {'Commit': [sha], 'Web': [match[1]], 'Api': [match[2]],
-            'Run': [run], 'Attempt': [attempt], 'Mode': [mode]}
+    return dict(Commit=sha, Web=match[1], Api=match[2], Run=run, Attempt=attempt, Mode=mode)
 
 
-def aws(*args):
-    """AWS CLI의 인증 및 명령 출력은 Actions 로그에서 제외한다."""
-    return subprocess.run(['aws', 'ssm', *args, '--region', REGION, '--output', 'json'],
-                          capture_output=True, text=True, timeout=45)
-
-
-def send(instance, parameters):
-    """제출 결과가 불확실하면 재전송하지 않고 이미 발급된 명령 ID만 조회한다."""
-    result = aws('send-command', '--document-name', DOCUMENT, '--document-version', '1',
-                 '--instance-ids', instance, '--timeout-seconds', '120', '--parameters', json.dumps(parameters))
-    command = json.loads(result.stdout)['Command']['CommandId']
-    if not re.fullmatch('[a-f0-9-]{36}', command):
+def send(env, params):
+    """한 번만 접속하며 SSH가 끊겨도 이미 시작한 호스트 작업은 독립적으로 마친다."""
+    instance, endpoint = env['INSTANCE_ID'], env['EICE_ID']
+    ip, host_key = IPv4Address(env['PRIVATE_IP']), env['SSH_HOST_KEY'].strip()
+    if (not re.fullmatch('i-[a-f0-9]{17}', instance) or not re.fullmatch('eice-[a-f0-9]{17}', endpoint)
+            or not ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_unspecified
+            or not re.fullmatch('ssh-ed25519 [A-Za-z0-9+/]{68}', host_key)
+            or not all(re.fullmatch(pattern, params[name]) for name, pattern in PARAMETERS.items())):
         raise ValueError()
-    report(f'[SSM 명령 {command}](https://{REGION}.console.aws.amazon.com/systems-manager/run-command/{command}?region={REGION})')
-    deadline = time.monotonic() + 1650
-    while time.monotonic() < deadline:
-        time.sleep(8)
-        result = aws('get-command-invocation', '--command-id', command, '--instance-id', instance)
-        if result.returncode:
-            if 'InvocationDoesNotExist' in result.stderr:
-                continue
+    with tempfile.TemporaryDirectory() as tmp:
+        identity = Path(tmp) / 'identity'
+        hosts = Path(tmp) / 'known_hosts'
+        hosts.write_text(f'yms-production {host_key}\n')
+        subprocess.run(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', identity],
+                       check=True, capture_output=True, timeout=15)
+        aws = ['aws', 'ec2-instance-connect']
+        key = subprocess.run([*aws, 'send-ssh-public-key', '--region', REGION, '--instance-id', instance,
+                              '--instance-os-user', 'ubuntu', '--ssh-public-key', 'file://' + str(identity) + '.pub',
+                              '--output', 'json'], capture_output=True, timeout=45)
+        if key.returncode or json.loads(key.stdout).get('Success') is not True:
+            return 'key'
+        proxy = shlex.join([*aws, 'open-tunnel', '--region', REGION, '--instance-connect-endpoint-id', endpoint,
+                            '--private-ip-address', str(ip), '--remote-port', '22', '--max-tunnel-duration', '1800'])
+        # 별도 systemd 서비스가 stdin에서 전체 프로그램을 읽은 뒤에만 배포를 시작한다.
+        remote = shlex.join(['sudo', '-n', '/usr/bin/systemd-run', '--quiet', '--pipe', '--wait', '--collect',
+                             '/usr/bin/python3', '-I', '-', *(params[name] for name in PARAMETERS)])
+        command = ['ssh', '-F', '/dev/null', '-T', '-i', identity, '-o', 'BatchMode=yes',
+                   '-o', 'IdentitiesOnly=yes', '-o', 'ConnectTimeout=25', '-o', 'HostKeyAlias=yms-production',
+                   '-o', 'StrictHostKeyChecking=yes', '-o', f'UserKnownHostsFile={hosts}',
+                   '-o', 'GlobalKnownHostsFile=/dev/null', '-o', 'ProxyCommand=' + proxy, f'ubuntu@{ip}', remote]
+        try:
+            result = subprocess.run(command, input=Path(__file__).with_name('rollout.py').read_bytes(),
+                                    capture_output=True, timeout=1650)
+        except subprocess.TimeoutExpired:
             return 'unknown'
-        item = json.loads(result.stdout)
-        if item['Status'] in ('Pending', 'InProgress', 'Delayed', 'Cancelling'):
-            continue
-        value = item['StandardOutputContent'].strip()
-        if item['Status'] == 'Failed' and value not in ('deployed', 'checked'):
-            return value
-        expected = 'checked' if parameters['Mode'] == ['check'] else 'deployed'
-        if item['Status'] == 'Success' and item['ResponseCode'] == 0 and value == expected:
-            return value
-        return 'unknown'
-    return 'unknown'
+    if result.returncode == 255:
+        return 'ssh'
+    value = result.stdout.decode().strip()
+    expected = 'checked' if params['Mode'] == 'check' else 'deployed'
+    if result.returncode == 0:
+        return expected if value == expected else 'unknown'
+    return value if value not in ('checked', 'deployed') and describe(value) != PREFLIGHT['unknown'] else 'unknown'
 
 
 def report(message):
@@ -95,33 +105,20 @@ def report(message):
 
 
 def main():
-    """현재 main의 게시 실행에만 OIDC 임시 권한을 사용한다."""
+    """현재 main의 게시 실행에만 EICE 터널을 사용한다."""
     env = os.environ
     sha, run, mode = env['GITHUB_SHA'], env['GITHUB_RUN_ID'], env['DEPLOY_MODE']
-    instance, role = env['INSTANCE_ID'], env['AWS_ROLE_ARN']
     if env['GITHUB_REPOSITORY'] != REPO or env['GITHUB_REF'] != 'refs/heads/main':
-        raise ValueError()
-    if not re.fullmatch('i-[a-f0-9]{17}', instance) or not re.fullmatch('arn:aws:iam::[0-9]{12}:role/YmsDeploy', role):
         raise ValueError()
     params = release(Path(env['RELEASE_FILE']).read_text(), sha, run, env['PUBLISH_ATTEMPT'], mode)
     report(f'## EC2 · {mode} · {sha}')
-    report('Web \x60' + params['Web'][0] + '\x60 · API \x60' + params['Api'][0] + '\x60')
+    report('Web \x60' + params['Web'] + '\x60 · API \x60' + params['Api'] + '\x60')
     latest = subprocess.check_output(['gh', 'api', 'repos/' + REPO + '/commits/main', '--jq', '.sha'], text=True).strip()
     if sha != latest:
         return 'stale'
     if any(digest(Path(__file__).resolve().parents[1] / name) != value for name, value in FILES.items()):
         return 'config'
-    # 장기 액세스 키 없이 웹 ID 토큰 파일을 AWS CLI 기본 인증 체인에 전달한다.
-    with tempfile.TemporaryDirectory() as tmp:
-        request = Request(env['ACTIONS_ID_TOKEN_REQUEST_URL'] + '&audience=sts.amazonaws.com',
-                          headers={'Authorization': 'Bearer ' + env['ACTIONS_ID_TOKEN_REQUEST_TOKEN']})
-        with urlopen(request, timeout=15) as response:
-            token = json.load(response)['value']
-        path = Path(tmp) / 'identity'
-        path.write_text(token)
-        env.update(AWS_WEB_IDENTITY_TOKEN_FILE=str(path), AWS_ROLE_SESSION_NAME='yms-' + run,
-                   AWS_MAX_ATTEMPTS='1', AWS_EC2_METADATA_DISABLED='true')
-        result = send(instance, params)
+    result = send(env, params)
     if result in ('checked', 'deployed'):
         try:
             base = 'https://yms-studio.duckdns.org'

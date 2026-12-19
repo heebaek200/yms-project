@@ -1,4 +1,4 @@
-"""운영 연결 없이 SSM 문서·배포 순서·실패 복구 계약을 검증한다."""
+"""운영 연결 없이 EICE 연결·배포 순서·실패 복구 계약을 검증한다."""
 import json
 import os
 from pathlib import Path
@@ -62,7 +62,7 @@ class RolloutTest(unittest.TestCase):
         self.backup.assert_called_once_with(directory)
         self.verify.assert_called_with(NEW, 'baseline')
         params = dispatch.release(self.live.read_text(), SHA, '12', '1', 'auto')
-        self.assertEqual(params, {k: [v] for k, v in PARAMS.items()})
+        self.assertEqual(params, PARAMS)
         for text in [self.live.read_text() + 'EXTRA=1', self.live.read_text().replace(SHA, '1' * 40)]:
             with self.assertRaises(ValueError):
                 dispatch.release(text, SHA, '12', '1', 'auto')
@@ -127,23 +127,22 @@ class ContractTest(unittest.TestCase):
                'GITHUB_RUN_ID': '12', 'DEPLOY_MODE': 'auto', 'PUBLISH_ATTEMPT': '1',
                'INSTANCE_ID': 'i-' + '0' * 17, 'AWS_ROLE_ARN': 'arn:aws:iam::123456789012:role/YmsDeploy',
                'RELEASE_FILE': __file__}
-        with patch.dict(os.environ, env), patch.object(dispatch, 'release', return_value={'Web': [WEB], 'Api': [API]}), \
+        with patch.dict(os.environ, env), patch.object(dispatch, 'release', return_value=PARAMS), \
                 patch.object(dispatch, 'report'), patch.object(dispatch.subprocess, 'check_output', return_value='new'), \
-                patch.object(dispatch, 'urlopen') as oidc, patch.object(dispatch, 'send') as send:
+                patch.object(dispatch, 'send') as send:
             self.assertEqual(dispatch.main(), 'stale')
-            oidc.assert_not_called()
             send.assert_not_called()
 
-    def test_generated_script_and_policy(self):
-        docs = console.policies()
-        doc = docs[dispatch.DOCUMENT]
-        self.assertLess(len(json.dumps(doc).encode()), 64000)
-        script = doc['mainSteps'][0]['inputs']['runCommand'][0]
-        self.assertNotIn('{{', script)
-        compile(script.split('\n', 1)[1].rsplit('\nYMS_PY', 1)[0], '<ssm>', 'exec')
-        self.assertEqual(set(doc['parameters']), set(PARAMS))
-        self.assertEqual(len(docs['permissions']['Statement'][0]['Resource']), 2)
-        self.assertNotIn('AWS-RunShellScript', json.dumps(docs))
+    def test_policy_restricts_destination_port_and_user(self):
+        lookup, tunnel, key = console.policy()['Statement']
+        self.assertEqual(lookup['Action'], 'ec2:DescribeInstanceConnectEndpoints')
+        self.assertEqual(lookup['Condition']['StringEquals']['aws:RequestedRegion'], dispatch.REGION)
+        self.assertTrue(tunnel['Resource'].endswith(':instance-connect-endpoint/EICE_ID'))
+        self.assertEqual(tunnel['Condition']['IpAddress']['ec2-instance-connect:privateIpAddress'], 'PRIVATE_IP/32')
+        self.assertEqual(tunnel['Condition']['NumericEquals']['ec2-instance-connect:remotePort'], 22)
+        self.assertEqual(tunnel['Condition']['NumericLessThanEquals']['ec2-instance-connect:maxTunnelDuration'], 1800)
+        self.assertTrue(key['Resource'].endswith(':instance/INSTANCE_ID'))
+        self.assertEqual(key['Condition']['StringEquals']['ec2:osuser'], 'ubuntu')
 
     def test_migration_checksum_includes_modified_sql(self):
         def docker(*args):
@@ -154,17 +153,64 @@ class ContractTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(app, 'run', side_effect=docker):
             self.assertNotEqual(app.migrations('old', Path(tmp)), app.migrations('new', Path(tmp)))
 
-    def test_ssm_result_does_not_expose_raw_output_or_accept_false_success(self):
-        def response(body):
-            return SimpleNamespace(returncode=0, stdout=json.dumps(body))
-        with patch.object(dispatch, 'aws') as aws, patch.object(dispatch, 'report'), patch.object(dispatch.time, 'sleep'):
-            for status, output, expected in [('Failed', 'health:recovered', 'health:recovered'),
-                                              ('Failed', 'deployed', 'unknown'), ('Success', 'noise', 'unknown'),
-                                              ('Success', 'deployed', 'deployed')]:
-                aws.side_effect = [response({'Command': {'CommandId': 'a' * 36}}),
-                                   response({'Status': status, 'StandardOutputContent': output, 'ResponseCode': 0})]
-                self.assertEqual(dispatch.send('instance', {'Mode': ['auto']}), expected)
-        self.assertNotIn('sensitive', dispatch.describe('sensitive'))
+
+class TunnelTest(unittest.TestCase):
+    env = dict(INSTANCE_ID='i-' + 'a' * 17, EICE_ID='eice-' + 'b' * 17, PRIVATE_IP='172.31.1.2',
+               SSH_HOST_KEY='ssh-ed25519 ' + 'A' * 68)
+    registered = SimpleNamespace(returncode=0, stdout=b'{"Success":true}')
+
+    def test_pinned_host_and_ordered_arguments(self):
+        def invoke(args, **kwargs):
+            if args[0] == 'ssh':
+                hosts = Path(next(arg.split('=', 1)[1] for arg in args if str(arg).startswith('UserKnownHostsFile=')))
+                self.assertEqual(hosts.read_text(), 'yms-production ' + self.env['SSH_HOST_KEY'] + '\n')
+                self.assertIn('StrictHostKeyChecking=yes', args)
+                self.assertIn('HostKeyAlias=yms-production', args)
+                self.assertIn('ProxyCommand=aws ec2-instance-connect open-tunnel --region ap-southeast-2 '
+                              '--instance-connect-endpoint-id ' + self.env['EICE_ID'] +
+                              ' --private-ip-address 172.31.1.2 --remote-port 22 --max-tunnel-duration 1800', args)
+                self.assertEqual(args[-2], 'ubuntu@172.31.1.2')
+                self.assertEqual(args[-1].split()[-6:], [SHA, WEB, API, '12', '1', 'check'])
+                self.assertEqual(kwargs['input'], Path(app.__file__).read_bytes())
+                return SimpleNamespace(returncode=0, stdout=b'checked\n')
+            if args[0] == 'aws':
+                self.assertIn('send-ssh-public-key', args)
+                self.assertIn(self.env['INSTANCE_ID'], args)
+                self.assertIn('ubuntu', args)
+            return self.registered
+        with patch.object(dispatch.subprocess, 'run', side_effect=invoke) as run:
+            self.assertEqual(dispatch.send(self.env, dict(PARAMS, Mode='check')), 'checked')
+            self.assertEqual(run.call_count, 3)
+            self.assertFalse(Path(run.call_args_list[0].args[0][-1]).parent.exists())
+
+    def test_invalid_target_or_arguments_blocked_before_key_registration(self):
+        with patch.object(dispatch.subprocess, 'run') as run:
+            for field, value in [('EICE_ID', 'eice-123;exit'), ('PRIVATE_IP', '8.8.8.8'),
+                                 ('SSH_HOST_KEY', self.env['SSH_HOST_KEY'] + '\nextra')]:
+                with self.assertRaises(ValueError):
+                    dispatch.send(dict(self.env, **{field: value}), PARAMS)
+            with self.assertRaises(ValueError):
+                dispatch.send(self.env, dict(PARAMS, Run='12;exit'))
+            run.assert_not_called()
+
+    def test_key_rejection_never_opens_tunnel(self):
+        with patch.object(dispatch.subprocess, 'run', side_effect=[
+                None, SimpleNamespace(returncode=0, stdout=b'{"Success":false}')]) as run:
+            self.assertEqual(dispatch.send(self.env, PARAMS), 'key')
+            self.assertEqual(run.call_count, 2)
+
+    def test_no_retry_or_false_success_after_dispatch(self):
+        for code, value, expected in [(0, 'checked', 'unknown'), (1, 'deployed', 'unknown'),
+                                      (1, 'health:recovered', 'health:recovered'), (1, 'sensitive', 'unknown'),
+                                      (255, 'deployed', 'ssh'), (0, 'deployed', 'deployed'), (0, 'noise', 'unknown')]:
+            with patch.object(dispatch.subprocess, 'run', side_effect=[
+                    None, self.registered, SimpleNamespace(returncode=code, stdout=value.encode())]) as run:
+                self.assertEqual(dispatch.send(self.env, PARAMS), expected)
+                self.assertEqual(run.call_count, 3)
+        with patch.object(dispatch.subprocess, 'run', side_effect=[
+                None, self.registered, dispatch.subprocess.TimeoutExpired('ssh', 1650)]) as run:
+            self.assertEqual(dispatch.send(self.env, PARAMS), 'unknown')
+            self.assertEqual(run.call_count, 3)
 
 
 if __name__ == '__main__':

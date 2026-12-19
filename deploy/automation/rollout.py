@@ -1,4 +1,4 @@
-"""SSM 전용 배포. 운영 파일과 Docker 출력은 호스트 밖으로 내보내지 않는다."""
+"""EICE SSH 배포. 운영 파일과 Docker 출력은 호스트 밖으로 내보내지 않는다."""
 import hashlib
 import json
 import os
@@ -33,7 +33,7 @@ def require(condition):
 
 
 def run(*args, timeout=90):
-    """명령 실패 시 인자나 원문 출력은 SSM 기록에 남기지 않는다."""
+    """명령 실패 시 인자나 원문 출력은 실행 기록에 남기지 않는다."""
     return subprocess.run(args, check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           timeout=timeout, text=True, cwd=ROOT).stdout.strip()
 
@@ -219,11 +219,11 @@ def rollout(params, temp):
 
 
 def main():
-    """SSM에서 고정된 매개변수만 받고 동일 EC2의 배포를 직렬화한다."""
+    """SSH에서 고정된 매개변수만 받고 동일 EC2의 배포를 직렬화한다."""
     import fcntl
     os.umask(0o077)
     os.environ['HOME'] = '/root'
-    params = {name: os.environ['SSM_' + name] for name in PARAMETERS}
+    params = dict(zip(PARAMETERS, sys.argv[1:], strict=True))
     require(all(re.fullmatch(pattern, params[name]) for name, pattern in PARAMETERS.items()))
     STATE.mkdir(mode=0o700, exist_ok=True)
     with (STATE / 'lock').open('a') as lock:
