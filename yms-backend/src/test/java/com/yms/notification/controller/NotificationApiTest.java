@@ -66,12 +66,34 @@ class NotificationApiTest {
     }
 
     @Test
+    void selectsOneLatestChatBeforeApplyingCursorEvenWhenOlderRowsAreUnread() throws Exception {
+        jdbc.update("""
+                INSERT INTO notifications (notification_id, user_id, workspace_id, actor_user_id, project_id,
+                                           notification_type, message_summary, created_at, read_at)
+                VALUES (83401, 103, 201, 101, 501, 'TASK_UPDATE', 'task', CURRENT_TIMESTAMP, NULL)
+                     , (83402, 103, 201, 101, 501, 'NEW_CHAT', 'old', CURRENT_TIMESTAMP, NULL)
+                     , (83403, 103, 201, 102, 501, 'NEW_CHAT', 'latest', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """);
+        SessionGrant user = session(103);
+        String query = INBOX + "?workspaceId=201&unreadOnly=false&limit=1";
+        try (ApiTestClient client = new ApiTestClient(port, json)) {
+            JsonNode first = client.request(user, "GET", query, null, 200).path("data");
+            assertThat(first.path("unreadCount").longValue()).isOne();
+            assertThat(first.path("notifications").path(0).path("notificationId").longValue()).isEqualTo(83403);
+            JsonNode next = client.request(user, "GET", query + cursor(first), null, 200).path("data");
+            assertThat(next.path("notifications").path(0).path("notificationId").longValue()).isEqualTo(83401);
+        } finally {
+            jdbc.update("DELETE FROM notifications WHERE notification_id BETWEEN 83401 AND 83403");
+        }
+    }
+
+    @Test
     void preservesOwnedNotificationCursorCountsAndFirstReadTimestamp() throws Exception {
         jdbc.update("""
                 INSERT INTO notifications (notification_id, user_id, workspace_id, actor_user_id, project_id,
                                            notification_type, message_summary, created_at, read_at)
-                VALUES (83001, 101, 201, 102, 501, 'NEW_CHAT', 'older ID', '2026-01-10 00:00:00', NULL),
-                       (83002, 101, 201, 102, 501, 'NEW_CHAT', 'newer ID', '2026-01-10 00:00:00', NULL),
+                VALUES (83001, 101, 201, 102, 501, 'TASK_UPDATE', 'older ID', '2026-01-10 00:00:00', NULL),
+                       (83002, 101, 201, 102, 501, 'TASK_UPDATE', 'newer ID', '2026-01-10 00:00:00', NULL),
                        (83003, 102, 201, 101, 501, 'NEW_CHAT', 'another user', '2026-01-10 00:00:00', NULL),
                        (83004, 101, 201, 102, 501, 'NEW_CHAT', 'already read', '2026-01-09 00:00:00',
                         '2026-01-09 01:30:00')
@@ -80,7 +102,7 @@ class NotificationApiTest {
             jdbc.update("""
                     INSERT INTO notifications (notification_id, user_id, workspace_id, actor_user_id, project_id,
                                                notification_type, message_summary, created_at, read_at)
-                    VALUES (?, 101, 201, 102, 501, 'NEW_CHAT', 'batch', '2026-01-08 00:00:00', NULL)
+                    VALUES (?, 101, 201, 102, 501, 'TASK_UPDATE', 'batch', '2026-01-08 00:00:00', NULL)
                     """, 83100 + i);
         }
         SessionGrant owner = session(101);
@@ -219,7 +241,7 @@ class NotificationApiTest {
         jdbc.update("""
                 INSERT INTO notifications (notification_id, user_id, workspace_id, actor_user_id, project_id,
                                            notification_type, message_summary, created_at)
-                VALUES (?, 102, 201, 101, 501, 'NEW_CHAT', 'snapshot', '2026-01-18 00:00:00')
+                VALUES (?, 102, 201, 101, 501, 'TASK_UPDATE', 'snapshot', '2026-01-18 00:00:00')
                 """, id);
     }
 

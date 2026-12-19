@@ -98,6 +98,7 @@ public class ChatWriteService {
             changed = reading.advance(messageId, now());
         }
         RoomSnapshot snapshot = chat.room(participant.project().getWorkspaceId(), projectId, userId).getFirst();
+        notifications.chatRead(userId, projectId, snapshot.room().unreadCount(), changed);
         if (changed) {
             events.roomUpdated(participant.project().getWorkspaceId(), snapshot);
         }

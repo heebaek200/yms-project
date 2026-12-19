@@ -82,7 +82,7 @@ function LoginForm() {
                 }`
                 : ""
                 }`}>
-                <label htmlFor="login-email">이메일 <span>필수</span></label>
+                <label htmlFor="login-email">이메일</label>
 
                 <input
                     id="login-email"
@@ -113,7 +113,7 @@ function LoginForm() {
                 }`
                 : ""
                 }`}>
-                <label htmlFor="login-password">비밀번호 <span>필수</span></label>
+                <label htmlFor="login-password">비밀번호</label>
 
                 <input
                     id="login-password"

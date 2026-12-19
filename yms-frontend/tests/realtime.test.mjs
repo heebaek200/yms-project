@@ -359,6 +359,30 @@ test('새 알림 도착 시 펼친 범위와 더 보기 커서를 유지하고 �
     assert.equal(feed.snapshot().unreadCount, 4);
 });
 
+test('새 메시지는 같은 방의 이전 알림을 교체하고 읽은 뒤에는 미읽음 표시를 지운다', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { default: NotificationList } = await vite.ssrLoadModule('/src/components/common/NotificationList.tsx');
+    const item = { notificationId: 1, notificationType: 'NEW_CHAT', projectId: 2, workspaceId: 7,
+        messageSummary: '첫 메시지', read: false, chatUnreadCount: 1, timestamp: '2026-12-01T02:00:00Z' };
+    const feed = new NotificationFeed({}, async () => ({
+        notifications: [{ ...item }], unreadCount: item.read ? 0 : 1, nextCursor: null
+    }));
+    const render = () => renderToStaticMarkup(createElement(NotificationList, feed.snapshot()));
+    await feed.refresh();
+    Object.assign(item, { notificationId: 2, messageSummary: '최신 메시지', chatUnreadCount: 2 });
+    feed.receive(item);
+    await tick();
+    assert.equal(feed.snapshot().unreadCount, 1);
+    assert.match(render(), /미읽음 2건/);
+    assert.match(render(), /최신 메시지/);
+    assert.doesNotMatch(render(), /첫 메시지/);
+    Object.assign(item, { read: true, chatUnreadCount: 0 });
+    await feed.refresh();
+    assert.equal(feed.snapshot().unreadCount, 0);
+    assert.doesNotMatch(render(), /미읽음/);
+});
+
 test('복구 중 도착한 알림은 같은 ID끼리 합쳐 첫 페이지와 미확인 수를 다시 조회한다', async () => {
     const first = Promise.withResolvers();
     const item = { workspaceId: 7, notificationId: 19 };

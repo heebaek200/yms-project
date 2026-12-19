@@ -102,6 +102,9 @@ function NotificationList({
             {notifications.map(notification => {
                 const presentation =
                     NOTIFICATION_PRESENTATION[notification.notificationType];
+                const label = notification.notificationType === 'NEW_CHAT' && !notification.read
+                    && notification.chatUnreadCount
+                    ? `새 메시지 · 미읽음 ${notification.chatUnreadCount}건` : presentation.label;
                 const isPending = pendingNotificationId === notification.notificationId;
 
                 return (
@@ -124,7 +127,7 @@ function NotificationList({
                                 void onNotificationSelect(notification);
                             }}
                             aria-busy={isPending || undefined}
-                            aria-label={`${presentation.label}: ${notification.messageSummary}${isPending ? ', 처리 중' : ''}`}
+                            aria-label={`${label}: ${notification.messageSummary}${isPending ? ', 처리 중' : ''}`}
                             data-notification-id={notification.notificationId}
                         >
                             <span
@@ -137,7 +140,7 @@ function NotificationList({
                             <span className="notification-list__content">
                                 <span className="notification-list__meta">
                                     <span className="notification-list__type">
-                                        {presentation.label}
+                                        {label}
                                     </span>
 
                                     <time dateTime={notification.timestamp}>

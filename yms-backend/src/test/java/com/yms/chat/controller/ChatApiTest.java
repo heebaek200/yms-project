@@ -9,6 +9,7 @@ import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.BlockingQueue;
@@ -141,14 +142,51 @@ class ChatApiTest {
             assertThat(earlier.path("nextBeforeMessageId").isNull()).isTrue();
             assertThat(earlier.path("hasMore").booleanValue()).isFalse();
 
+            jdbc.update("""
+                    INSERT INTO notifications (user_id, workspace_id, actor_user_id, project_id, notification_type,
+                                               message_summary, created_at)
+                    VALUES (102, 201, 101, 501, 'TASK_UPDATE', 'Task', CURRENT_TIMESTAMP)
+                         , (102, 201, 101, 501, 'NEW_CHAT', 'Older', CURRENT_TIMESTAMP)
+                         , (102, 201, 101, 501, 'NEW_CHAT', 'Last 50% Draft', CURRENT_TIMESTAMP)
+                    """);
+            String inbox = "/api/notifications?unreadOnly=true";
+            JsonNode before = request(client, worker, "GET", inbox, null, 200).path("data");
+            assertThat(before.path("unreadCount").longValue()).isEqualTo(2);
+            assertThat(before.path("notifications").size()).isEqualTo(2);
+            JsonNode latest = before.path("notifications").path(0);
+            assertThat(latest.path("messageSummary").stringValue()).isEqualTo("Last 50% Draft");
+            assertThat(latest.path("chatUnreadCount").longValue()).isEqualTo(2);
+            long olderId = jdbc.queryForObject("""
+                    SELECT MIN(notification_id) FROM notifications
+                     WHERE user_id = 102 AND project_id = 501 AND notification_type = 'NEW_CHAT'
+                    """, Long.class);
+            request(client, worker, "PATCH", "/api/notifications/" + olderId + "/read", null, 200);
+            assertThat(request(client, worker, "GET", inbox, null, 200).path("data")).isEqualTo(before);
             JsonNode read = markRead(client, 90005L);
             assertThat(read.path("lastReadMessageId").longValue()).isEqualTo(90005);
             assertThat(read.path("lastMessageId").longValue()).isEqualTo(90008);
             assertThat(read.path("unreadCount").longValue()).isEqualTo(1);
             assertThat(markRead(client, 90001L)).isEqualTo(read);
+            JsonNode partial = request(client, worker, "GET", inbox, null, 200).path("data");
+            assertThat(partial.path("notifications").path(0).path("chatUnreadCount").longValue()).isOne();
             assertThat(request(client, worker, "PATCH", READ_MESSAGES + "/read", "{\"lastReadMessageId\":90998}", 400)
                     .path("errorCode").stringValue()).isEqualTo("INVALID_INPUT_VALUE");
             assertThat(markRead(client, 90008L).path("unreadCount").longValue()).isZero();
+            JsonNode after = request(client, worker, "GET", inbox, null, 200).path("data");
+            assertThat(after.path("unreadCount").longValue()).isOne();
+            assertThat(after.path("notifications").path(0).path("notificationType").stringValue())
+                    .isEqualTo("TASK_UPDATE");
+            assertThat(jdbc.queryForObject("""
+                    SELECT COUNT(*) FROM notifications
+                     WHERE user_id = 102 AND project_id = 501 AND notification_type = 'NEW_CHAT' AND read_at IS NULL
+                    """, Long.class)).isZero();
+            // 이전 버전에서는 채팅만 읽고 알림은 미확인 상태로 남을 수 있었다.
+            jdbc.update("UPDATE notifications SET read_at = NULL WHERE user_id = 102 AND project_id = 501");
+            JsonNode history = request(client, worker, "GET", "/api/notifications?unreadOnly=false", null, 200)
+                    .path("data");
+            assertThat(history.path("unreadCount").longValue()).isOne();
+            assertThat(history.path("notifications").size()).isEqualTo(2);
+            assertThat(history.path("notifications").path(0).path("read").booleanValue()).isTrue();
         }
     }
 
@@ -249,8 +287,12 @@ class ChatApiTest {
             JsonNode read = request(client, owner, "PATCH", "/api/projects/" + LIVE_ROOM + "/messages/read",
                     "{\"lastReadMessageId\":" + messageId + "}", 200).path("data");
             assertThat(read.path("unreadCount").longValue()).isZero();
-            assertThat(body(recipient.frames.next()).path("room").path("lastReadMessageId").longValue())
-                    .isEqualTo(messageId);
+            JsonNode first = body(recipient.frames.next());
+            JsonNode second = body(recipient.frames.next());
+            assertThat(List.of(first.path("type").stringValue(), second.path("type").stringValue()))
+                    .containsExactlyInAnyOrder("ROOM_UPDATED", "CHAT_READ");
+            JsonNode updated = first.has("room") ? first : second;
+            assertThat(updated.path("room").path("lastReadMessageId").longValue()).isEqualTo(messageId);
             assertThat(sender.frames.received.poll(350, TimeUnit.MILLISECONDS)).isNull();
         }
     }

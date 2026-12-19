@@ -20,12 +20,18 @@ export default function NotificationProvider({ children }: { children: ReactNode
     useEffect(() => {
         const stop = socket?.subscribe({
             destination: '/user/queue/notifications', ready: refresh, message: body => {
-                const event = body as NotificationEvent;
-                if (event.success && Number.isSafeInteger(event.notificationId)) listeners.forEach(listener => listener(event));
+                const event = body as NotificationEvent | { success: true; type: 'CHAT_READ' };
+                if (!event.success) return;
+                if ('type' in event) {
+                    // 다른 탭이나 제작팀에서 읽은 경우에도 전역 배지와 각 필터를 함께 갱신한다.
+                    if (event.type === 'CHAT_READ') refresh();
+                } else if (Number.isSafeInteger(event.notificationId)) {
+                    listeners.forEach(listener => listener(event));
+                }
             },
             rejected: () => socket.reconnect()
         });
-        // 읽음 변경은 서버에서 새 알림을 발행하지 않으므로 탭 사이에는 재조회 신호만 보낸다.
+        // 알림 단건·전체 읽음은 채팅 읽음과 달리 별도 서버 이벤트가 없어 탭 사이에 재조회를 요청한다.
         const bus = typeof BroadcastChannel === 'function' ? new BroadcastChannel('yms-notification-read') : null;
         channel.current = bus;
         if (bus) bus.onmessage = refresh;
