@@ -87,6 +87,12 @@ public class NotificationService {
         }
     }
 
+    /** 다른 제작팀을 보고 있는 탭도 접근 종료 후 방 정보 없이 전역 알림을 재조회한다. */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void chatAccessLost(long userId) {
+        events.publishEvent(new Stored(userId, new InboxChanged(true, "CHAT_ACCESS_LOST")));
+    }
+
     /** 정산 상태 변경과 함께 대상자에게 알림을 저장한다. */
     @Transactional(propagation = Propagation.MANDATORY)
     public void settlementUpdate(long recipientUserId, long actorUserId, long workspaceId, long settlementId,

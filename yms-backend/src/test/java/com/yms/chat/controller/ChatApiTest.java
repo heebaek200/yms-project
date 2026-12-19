@@ -191,6 +191,53 @@ class ChatApiTest {
     }
 
     @Test
+    void refreshesGlobalInboxWithoutRoomSubscriptionOnMemberRemovalAndProjectDeletion() throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient(); StompSocket recipient = socket(client, worker)) {
+            recipient.subscribe("/user/queue/notifications", "");
+            for (long id : List.of(90701L, 90702L)) {
+                jdbc.update("""
+                        INSERT INTO video_projects (project_id, workspace_id, channel_id, owner_member_id, title
+                                                  , default_video_type, status, created_by_member_id, created_at, updated_at)
+                        VALUES (?, 201, 401, 301, 'Access change', 'LONG', 'EDITING', 301, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        """, id);
+                jdbc.update("""
+                        INSERT INTO project_members (project_member_id, project_id, workspace_member_id
+                                                   , permission_level, is_active, joined_at)
+                        VALUES (?, ?, 301, 'EDIT', TRUE, CURRENT_TIMESTAMP)
+                             , (?, ?, 302, 'VIEW', TRUE, CURRENT_TIMESTAMP)
+                        """, id, id, id + 10, id);
+                jdbc.update("""
+                        INSERT INTO chat_messages (project_id, sender_project_member_id, client_message_id, message, sent_at)
+                        VALUES (?, ?, UUID(), 'Unread', CURRENT_TIMESTAMP)
+                        """, id, id);
+                jdbc.update("""
+                        INSERT INTO notifications (user_id, workspace_id, actor_user_id, project_id
+                                                 , notification_type, message_summary, created_at)
+                        VALUES (102, 201, 101, ?, 'NEW_CHAT', 'Unread', CURRENT_TIMESTAMP)
+                        """, id);
+                String path = "/api/projects/" + id;
+                String inbox = "/api/notifications?unreadOnly=true";
+                JsonNode before = request(client, worker, "GET", inbox, null, 200).path("data");
+                assertThat(before.path("unreadCount").longValue()).isPositive();
+                if (id == 90701L) {
+                    request(client, owner, "DELETE", path + "/members/" + (id + 10), null, 200);
+                } else {
+                    request(client, owner, "DELETE", path, "{\"expectedVersion\":0}", 200);
+                }
+                JsonNode signal = body(recipient.frames.next());
+                assertThat(signal.size()).isEqualTo(2);
+                assertThat(signal.path("success").booleanValue()).isTrue();
+                assertThat(signal.path("type").stringValue()).isEqualTo("CHAT_ACCESS_LOST");
+                JsonNode after = request(client, worker, "GET", inbox, null, 200).path("data");
+                assertThat(after.path("unreadCount").longValue()).isEqualTo(before.path("unreadCount").longValue() - 1);
+                assertThat(after.path("notifications").size()).isEqualTo(before.path("notifications").size() - 1);
+            }
+        } finally {
+            jdbc.update("DELETE FROM notifications WHERE project_id IN (90701, 90702)");
+        }
+    }
+
+    @Test
     void deniesTopicSubscriptionForNoncanonicalProjectPermission() throws Exception {
         try (HttpClient client = HttpClient.newHttpClient(); StompSocket subscriber = socket(client, adminOutsideRoom)) {
             String id = UUID.randomUUID().toString();

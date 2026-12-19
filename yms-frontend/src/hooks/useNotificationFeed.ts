@@ -8,11 +8,11 @@ export function useNotificationFeed(listeners: NotificationListeners, revision: 
     const page = useSyncExternalStore(feed.subscribe, feed.snapshot);
     useEffect(() => {
         listeners.add(feed.receive);
-        void feed.refresh();
         return () => {
             listeners.delete(feed.receive);
             feed.cancel();
         };
-    }, [feed, listeners, revision]);
+    }, [feed, listeners]);
+    useEffect(() => { feed.synchronize(); }, [feed, revision]);
     return { ...page, refreshNotifications: feed.retry, loadMore: feed.more };
 }

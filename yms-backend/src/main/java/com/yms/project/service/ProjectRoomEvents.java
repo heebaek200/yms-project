@@ -3,6 +3,7 @@ package com.yms.project.service;
 import java.util.Map;
 
 import com.yms._core.realtime.StompReplies;
+import com.yms.notification.service.NotificationService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationEventPublisher;
@@ -15,11 +16,13 @@ public class ProjectRoomEvents {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectRoomEvents.class);
     private final ApplicationEventPublisher events;
     private final StompReplies stomp;
+    private final NotificationService notifications;
 
     /** 커밋 이후 이벤트 발행과 STOMP 세션별 송신을 연결합니다. */
-    public ProjectRoomEvents(ApplicationEventPublisher events, StompReplies stomp) {
+    public ProjectRoomEvents(ApplicationEventPublisher events, StompReplies stomp, NotificationService notifications) {
         this.events = events;
         this.stomp = stomp;
+        this.notifications = notifications;
     }
 
     /** 방 참여·제목·보관 상태를 변경한 트랜잭션에서 알림을 예약합니다. */
@@ -30,6 +33,7 @@ public class ProjectRoomEvents {
     /** 방 참여나 접근이 사라진 사용자에게 기존 제작팀 목록을 다시 확인하도록 알립니다. */
     public void removed(long userId, long workspaceId, long projectId) {
         events.publishEvent(new RoomState(userId, workspaceId, projectId, "ROOM_REMOVED"));
+        notifications.chatAccessLost(userId);
     }
 
     @TransactionalEventListener
