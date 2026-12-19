@@ -52,7 +52,7 @@ if ($LASTEXITCODE -eq 0) { docker push $target }
 
 두 이미지의 공통 태그는 `<커밋 SHA>-<실행 ID>-<시도 번호>`입니다. 같은 커밋을 다시 게시해도 이전 태그는 유지됩니다.
 
-성공한 `publish` 작업의 Summary에서 `release.env` 블록을 복사하거나 같은 실행의 Artifacts에서 `release-<공통 태그>`를 내려받습니다. 파일의 `# image tag`와 실행 정보를 대조하고 복구를 위해 실행 URL과 파일을 함께 보관합니다. 실패한 실행의 태그와 서로 다른 실행의 다이제스트를 조합한 설정은 사용하지 않습니다.
+자동 배포는 같은 실행의 `release-<공통 태그>`에서 `release.env`를 내려받아 커밋·태그·패키지·다이제스트를 대조합니다. 최초 설치와 비상 복구 시에만 해당 파일을 직접 사용합니다.
 
 패키지 조회가 실패하면 [두 패키지](../deploy/release.env.example)의 이름, Private 표시와 Actions 접근 권한을 확인합니다. 최초 등록은 로컬에서만 수행합니다.
 
@@ -60,7 +60,28 @@ if ($LASTEXITCODE -eq 0) { docker push $target }
 
 두 패키지를 읽을 수 있는 GitHub 계정으로 `sudo docker login ghcr.io -u <GitHub계정>`을 실행합니다. `Password:` 프롬프트에만 `read:packages` 권한으로 발급한 개인용 액세스 토큰(classic)을 입력합니다. 유효기간은 90일이며 만료 전에 갱신하고 다시 로그인합니다.
 
-## 배포
+## 자동 배포
+
+기존 YMS 서버에서 최초 한 번만 설정합니다. 운영자가 터미널을 열거나 릴리스 파일을 옮길 필요가 없습니다. [배포 설계](design/배포%20설계.md#릴리스와-운영-상태)의 DB 변경 차단·복구 정책을 적용합니다.
+
+### 콘솔 연결
+
+1. 시드니 EC2와 같은 VPC에 `yms-eice-sg`를 만듭니다. 인바운드는 비우고 아웃바운드는 서버 기본 프라이빗 IPv4 한 개(`/32`)의 TCP 22만 허용합니다. 서버 보안 그룹에 이 그룹을 SSH 소스로 추가합니다. 기존 운영자 규칙은 유지합니다.
+2. VPC → 엔드포인트에서 **EC2 Instance Connect 엔드포인트**를 EC2와 같은 서브넷에 생성합니다. IPv4, 클라이언트 IP 보존 해제, `yms-eice-sg`만 선택합니다. 서버에는 EC2 Instance Connect, 비대화형 sudo, systemd, Python 3.11 이상과 root의 GHCR 읽기 인증이 필요합니다.
+3. Actions → Publish YMS images → 검증된 실행 → Artifacts의 `yms-console-<시도 번호>`에서 `permissions.json`을 엽니다. IAM → 정책 생성 → JSON에서 `ACCOUNT_ID`(12자리), `INSTANCE_ID`(`i-…`), `EICE_ID`(`eice-…`), `PRIVATE_IP`(서버 기본 프라이빗 IPv4)를 치환합니다. 콘솔 로그인이 없는 전용 사용자 `yms-deploy`에 이 정책만 연결합니다.
+4. GitHub → Settings → Environments → `production`의 Deployment branches and tags에서 Selected branches and tags를 선택하고 Branch `main`만 허용합니다. 전용 사용자 액세스 키를 **Environment secrets** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`에 등록합니다. 이 키로 서버의 `ubuntu` 계정과 sudo를 사용할 수 있으므로 저장소 전체에 공유하지 않습니다. 노출 시 즉시 비활성화하고 교체합니다.
+5. 같은 환경의 Variables에 `YMS_INSTANCE_ID`, `YMS_EICE_ID`, `YMS_PRIVATE_IP`(주소만), `YMS_SSH_HOST_KEY`를 등록합니다. 호스트 키는 EC2 시스템 로그의 서버 공개 키 또는 지문을 검증한 기존 known_hosts에서 대상 서버의 `ssh-ed25519 AAAA…` 두 필드만 사용합니다. 개인 키는 등록하지 않습니다.
+6. Settings → Secrets and variables → Actions → **Repository variables**에서 `YMS_DEPLOY_MODE`를 `check`로 설정합니다. 병합 후 Actions → Publish YMS images → Run workflow → `main` → `publish`로 점검합니다. Summary의 사전 점검 통과를 확인한 뒤 `auto`로 바꾸고 동일 메뉴에서 새 `publish`를 실행합니다.
+
+### 평상시 배포와 복구
+
+- 이후 `main` 병합 시 Actions의 `deploy`에서 자동 반영합니다. Summary에서 커밋, 다이제스트와 결과를 확인합니다. 모드 미설정 또는 `off`는 게시까지만 실행합니다. SSH 연결이 끊겨도 시작한 systemd 작업은 계속될 수 있습니다.
+- 이미지 다운로드·검사 후 API를 중단하고 `/var/lib/yms-release/<공통 태그>/`에 설정 두 파일과 DB 덤프, SHA256SUMS를 보관합니다. gzip과 체크섬 검사 후 API와 웹만 교체합니다. 호스트의 TLS·React·정책 API·readiness·Flyway 확인 후 Actions에서도 공개 HTTPS를 확인합니다.
+- 호스트 여유 공간이 2 GiB 미만이거나 기존 Compose·백업 파일이 기준과 다르면 배포를 중지합니다. EC2 내부 백업은 자동 삭제하지 않으며 인스턴스 유실에 대비한 외부 백업을 대체하지 않습니다.
+- 이전 릴리스 복구 성공도 배포 실패로 표시합니다. 원인 해소 후 최신 `main`에서 새 `publish`를 실행합니다. 외부 HTTPS만 실패하면 자동 복구하지 않으므로 서비스와 DNS를 확인합니다.
+- 명령 결과 불명 또는 복구 차단 시 모드를 `off`로 바꾸고 진행 중인 작업과 서버 상태를 확인합니다. 동일 명령을 재전송하지 않습니다. [비상 복구](#이전-릴리스-복구) 후 운영 이미지와 DB 상태를 확인한 경우에만 관리자가 `/var/lib/yms-release/pending` 표시를 해제합니다.
+
+## 최초 설치와 비상 배포
 
 `deploy/`에서 실행합니다. 재배포 전 기존 `release.env`를 커밋별로 보존하고 아래의 배포 직전 백업을 확보합니다. 배포할 실행의 설정 블록을 `/etc/yms/release.env`에 저장합니다.
 
@@ -83,7 +104,7 @@ bash deploy.sh deploy
 
 등록 전에 운영 계정으로 `sudo -n docker info`와 위 백업 명령을 실행합니다. `daily`는 UTC 날짜별 첫 성공본을 보존합니다. 오늘까지의 유효한 날짜를 가진 `yms-YYYY-MM-DD.sql.gz` 일반 파일만 정리하며 최근 7일분을 유지합니다.
 
-배포 직전에는 쓰기를 중지하고 `release`로 별도 백업합니다. 전용 마운트가 있으면 아래 명령을 사용합니다.
+수동 복구 작업에서는 쓰기를 중지하고 `release`로 별도 백업합니다. 전용 마운트가 있으면 아래 명령을 사용합니다.
 
 ```bash
 mountpoint -q /mnt/yms-backup && bash backup.sh /mnt/yms-backup release

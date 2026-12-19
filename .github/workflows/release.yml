@@ -59,6 +59,15 @@ jobs:
         run: bash deploy/publish-tests.sh
       - name: Test smoke check diagnostics
         run: bash deploy/smoke-tests.sh
+      - name: Test deployment and generate console documents
+        run: |
+          python3 -B deploy/automation/test_automation.py
+          python3 -B deploy/automation/console.py "$RUNNER_TEMP/console"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: yms-console-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/console
+          if-no-files-found: error
       - name: Install frontend dependencies
         working-directory: yms-frontend
         run: npm ci
@@ -83,6 +92,8 @@ jobs:
 
   publish:
     needs: [preflight, test]
+    outputs:
+      attempt: ${{ steps.release.outputs.attempt }}
     env:
       RELEASE_TAG: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     if: >-
@@ -120,3 +131,42 @@ jobs:
           name: release-${{ env.RELEASE_TAG }}
           path: ${{ runner.temp }}/release.env
           if-no-files-found: error
+      - id: release
+        run: echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: publish
+    if: >-
+      github.repository == 'heebaek200/yms-project' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'publish')) &&
+      vars.YMS_DEPLOY_MODE != '' && vars.YMS_DEPLOY_MODE != 'off'
+    concurrency:
+      group: yms-production
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-${{ github.sha }}-${{ github.run_id }}-${{ needs.publish.outputs.attempt }}
+          path: ${{ runner.temp }}/verified
+      - name: Verify or deploy the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_MODE: ${{ vars.YMS_DEPLOY_MODE }}
+          INSTANCE_ID: ${{ vars.YMS_INSTANCE_ID }}
+          EICE_ID: ${{ vars.YMS_EICE_ID }}
+          PRIVATE_IP: ${{ vars.YMS_PRIVATE_IP }}
+          SSH_HOST_KEY: ${{ vars.YMS_SSH_HOST_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: 'true'
+          PUBLISH_ATTEMPT: ${{ needs.publish.outputs.attempt }}
+          RELEASE_FILE: ${{ runner.temp }}/verified/release.env
+        run: python3 -B deploy/automation/dispatch.py
