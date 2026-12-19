@@ -2,20 +2,21 @@ import { createContext } from 'react';
 
 import type { NotificationItem } from '../api/notifications/notifications';
 
+export type NotificationEvent = Omit<NotificationItem, 'read'> & { success: true };
+export type NotificationListeners = Set<(item: NotificationEvent) => void>;
+
 export type NotificationReadAllError = {
     message: string;
     workspaceId?: number;
 };
 
 export type NotificationContextValue = {
-    notifications: NotificationItem[];
+    revision: number;
+    listeners: NotificationListeners;
     unreadCount: number;
-    isLoading: boolean;
     updatingNotificationIds: ReadonlySet<number>;
     isReadingAll: boolean;
-    loadErrorMessage: string | null;
     readAllError: NotificationReadAllError | null;
-    refreshNotifications: () => Promise<void>;
     readNotification: (notificationId: number) => Promise<boolean>;
     readAllNotifications: (workspaceId?: number) => Promise<boolean>;
 };

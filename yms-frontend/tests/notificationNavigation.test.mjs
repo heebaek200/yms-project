@@ -23,13 +23,31 @@ const {
     rememberNotificationHistoryWorkspace,
     replaceNotificationHistoryWorkspace
 } = await vite.ssrLoadModule('/src/navigation/notificationNavigationHistory.ts');
-const { resolveNotificationDestination } = await vite.ssrLoadModule('/src/api/notifications/notificationTargets.ts');
+const { resolveNotificationDestination: resolveTarget } = await vite.ssrLoadModule('/src/api/notifications/notificationTargets.ts');
 const notifications = await vite.ssrLoadModule('/src/api/notifications/notifications.ts');
 const { getPendingWorkspaceInvitations, isWorkspaceInvitationExpired } = await vite.ssrLoadModule('/src/api/workspaces/invitations.ts');
 const { addMockWorkspaceInvitation } = await vite.ssrLoadModule('/src/api/workspaces/workspaceInvitationStore.ts');
 const { readSettlement, saveSettlement } = await vite.ssrLoadModule('/src/api/settlements/settlementStore.ts');
 const { login } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
 const { saveStoredAuth } = await vite.ssrLoadModule('/tests/sessionFixture.mjs');
+
+// 기존 시나리오의 저장소는 테스트에서만 주입하고 실제 이동·권한 판정 로직을 검증한다.
+const { findActiveWorkspaceMemberByUserId } = await vite.ssrLoadModule('/src/api/workspaces/members.ts');
+const { getWorkspaceInvitations } = await vite.ssrLoadModule('/src/api/workspaces/invitations.ts');
+const { createMockChatAdapter } = await vite.ssrLoadModule('/src/api/chat/mockChatAdapter.ts');
+const { getWorkspaceProject } = await vite.ssrLoadModule('/src/api/projects/projects.ts');
+const { getProjectTask } = await vite.ssrLoadModule('/src/api/projects/projectTasks.ts');
+const { getWorkspaceSettlement } = await vite.ssrLoadModule('/src/api/settlements/settlements.ts');
+const { getMySettlement } = await vite.ssrLoadModule('/src/api/settlements/mySettlements.ts');
+
+function resolveNotificationDestination(item, user) {
+    return resolveTarget(item, user, {
+        role: id => findActiveWorkspaceMemberByUserId(id, user.userId)?.workspaceRole,
+        invitations: async () => data(await getWorkspaceInvitations(user.email, { status: 'ALL' })),
+        getChatRoom: (workspaceId, project) => createMockChatAdapter({ workspaceId, userId: user.userId }).getRoom(project),
+        getWorkspaceProject, getProjectTask, getWorkspaceSettlement, getMySettlement
+    });
+}
 
 function data(response) {
     assert.equal(response.success, true, response.message);

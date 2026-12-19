@@ -36,6 +36,7 @@ type WorkspaceProviderProps = {
 function WorkspaceProvider({ children }: WorkspaceProviderProps) {
     const { user, isAuthenticated } = useAuth();
     const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
+    const [selectionRevision, setSelectionRevision] = useState(0);
     const [currentWorkspaceId, setCurrentWorkspaceId] = useState<number | null>(null);
     const [isLoading, setIsLoading] = useState(false);
     const [backgroundError, setBackgroundError] = useState(false);
@@ -209,6 +210,8 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
             return false;
         }
 
+        // 같은 제작팀을 다시 선택해도 이전 방의 응답과 구독을 이어받지 않는다.
+        setSelectionRevision(value => value + 1);
         setCurrentWorkspaceId(workspaceId);
         saveWorkspaceSelection(user.userId, workspaceId);
         return true;
@@ -223,6 +226,7 @@ function WorkspaceProvider({ children }: WorkspaceProviderProps) {
                 isLoading,
                 isInitialized,
                 errorMessage,
+                selectionRevision,
                 selectWorkspace,
                 refreshWorkspaces
             }}

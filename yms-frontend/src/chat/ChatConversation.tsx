@@ -25,7 +25,7 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
     const previousHeight = useRef(0);
     const lastVisibleId = useRef<number | null>(null);
     const visible = state.access === 'allowed';
-    const canSend = visible && state.room?.archived === false && state.connection === 'connected';
+    const canSend = visible && state.loaded && !state.hasGap && state.room?.archived === false && state.connection === 'connected';
 
     useLayoutEffect(() => session.openRoom(projectId, mode === 'messenger'), [projectId, session, mode]);
     useEffect(() => { heading.current?.focus(); }, []);
@@ -52,7 +52,7 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
 
     useEffect(() => {
         const element = viewport.current;
-        if (!element || !visible || state.hasGap) return;
+        if (!element || !visible || state.connection !== 'connected' || state.hasGap) return;
         let frame = 0;
 
         // Only messages intersecting the conversation viewport and visible window advance the cursor.
@@ -92,7 +92,7 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
             window.removeEventListener('scroll', inspect, true);
             document.removeEventListener('visibilitychange', inspect);
         };
-    }, [projectId, session, state.hasGap, state.messages, visible]);
+    }, [projectId, session, state.connection, state.hasGap, state.messages, visible]);
 
     /** 입력 버퍼를 비우기 전에 현재 방에서 전송 가능한지 확인합니다. */
     function submit(event: FormEvent<HTMLFormElement>) {
