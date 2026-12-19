@@ -32,7 +32,7 @@ export const changeVideoContentPrimaryProject = (id: number, body: Version & { p
 export const createYouTubePublication = (id: number, body: Upload & {
     supersedesPublicationId: number | null; supersedesPublicationVersion: number | null }) =>
     send<unknown, unknown>(content(id) + '/youtube-publications', 'POST', body);
-export const updateYouTubePublication = (id: number, body: { channelId?: number; publishedAt: string | null } & Version & Replacement) =>
+export const updateYouTubePublication = (id: number, body: { channelId?: number; publishedAt?: string | null } & Version & Replacement) =>
     send(publication(id), 'PATCH', body);
 export const syncYouTubePublication = (id: number) => send(publication(id) + '/sync', 'POST');
 

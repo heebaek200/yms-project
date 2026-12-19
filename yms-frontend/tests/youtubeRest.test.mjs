@@ -7,6 +7,8 @@ import { createServer } from 'vite';
 const vite = await createServer({ configFile: false, server: { middlewareMode: true, ws: false }, appType: 'custom' });
 after(() => vite.close());
 const api = await vite.ssrLoadModule('/src/api/rest/youtube.ts');
+const { localPublicationTime, publicationChanges, publicationChannelId } =
+    await vite.ssrLoadModule('/src/components/projects/publicationForm.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
 const { PublicationTimeline } = await vite.ssrLoadModule('/src/pages/PublicationTimeline.tsx');
 const video = { youtubeVideo: 'abcdefghijk', channelId: 2, publishedAt: null };
@@ -31,6 +33,49 @@ test('최초 등록은 영상 포함 여부와 무관하게 한 요청이며 동
         ['post', '/projects/7/video-contents', { ...content, initialPublication: null }, undefined],
         ['post', '/youtube-publications/8/sync', undefined, undefined]
     ]);
+});
+
+test('기본 채널이 비활성이면 유일한 활성 채널을 최초 등록과 추가 게시에 동일하게 보낸다', async () => {
+    const calls = capture();
+    const channels = [{ channelId: 6 }];
+    const channelId = publicationChannelId('2', channels);
+    assert.equal(channelId, 6);
+    await api.createProjectVideoContent(7, { ...content, initialPublication: { ...video, channelId } });
+    await api.createYouTubePublication(8, { ...video, channelId,
+        supersedesPublicationId: null, supersedesPublicationVersion: null });
+    assert.equal(calls[0][2].initialPublication.channelId, 6);
+    assert.equal(calls[1][2].channelId, 6);
+    channels.push({ channelId: 9 });
+    assert.equal(publicationChannelId('2', channels), null);
+    assert.equal(publicationChannelId('9', channels), 9);
+    assert.equal(publicationChannelId('2', []), null);
+});
+
+const existing = { channelId: 2, version: 4, publishedAt: '2026-12-18T05:30:45Z' };
+const noReplacement = { replaceCurrentPublicationId: null, replaceCurrentPublicationVersion: null };
+
+test('채널만 이동하면 분으로 표시한 기존 시각을 PATCH에서 생략해 초를 보존한다', async () => {
+    const calls = capture();
+    const time = localPublicationTime(existing.publishedAt);
+    await api.updateYouTubePublication(8, { ...publicationChanges(existing, 6, time), ...noReplacement });
+    assert.deepEqual(calls[0], ['patch', '/youtube-publications/8',
+        { expectedVersion: 4, channelId: 6, ...noReplacement }, undefined]);
+});
+
+test('활성 채널이 없어도 기존 게시물은 채널을 재지정하지 않고 게시 시각 수정·삭제가 가능하다', async () => {
+    const calls = capture();
+    const channelId = publicationChannelId('2', [], existing);
+    assert.equal(channelId, 2);
+    assert.equal(publicationChannelId('6', [], existing), null);
+    const time = '2026-12-19T11:15';
+    for (const value of [time, '']) {
+        await api.updateYouTubePublication(8, { ...publicationChanges(existing, channelId, value), ...noReplacement });
+    }
+    assert.deepEqual(calls.map(call => call[2]), [
+        { expectedVersion: 4, publishedAt: new Date(time).toISOString(), ...noReplacement },
+        { expectedVersion: 4, publishedAt: null, ...noReplacement }
+    ]);
+    assert.deepEqual(publicationChanges({ ...existing, publishedAt: null }, 2, ''), { expectedVersion: 4 });
 });
 
 test('대체 등록·종료·복원은 기존 게시물 버전과 대상 버전을 구분한다', async () => {
