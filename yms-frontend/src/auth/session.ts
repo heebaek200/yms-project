@@ -199,11 +199,11 @@ export function sameSession(original: Pick<Session, 'sessionContext' | 'userId'>
 
 /** 동시 만료 요청은 첫 복원 결과를 공유한다. */
 export async function refresh(original: Session) {
-    return navigator.locks.request('yms-auth', () => refreshLocked(original));
+    return navigator.locks.request('yms-auth', () => refreshLocked(original, true));
 }
 
 /** 이미 yms-auth 잠금을 보유한 호출자가 같은 세션만 복원한다. */
-async function refreshLocked(original: Session) {
+async function refreshLocked(original: Session, background = false) {
     if (!sameSession(original) || localStorage.getItem(PENDING)) return false;
     if (current().session?.accessToken !== original.accessToken) return true;
     try {
@@ -219,7 +219,11 @@ async function refreshLocked(original: Session) {
             if (!sameSession(original)) return false;
             rotate(true);
             publish(null);
-        } else void restore();
+        } else if (!background || error instanceof AuthFailure) {
+            void restore();
+        }
+        // REST와 소켓의 백그라운드 갱신은 통신 장애만으로 탭 상태를 폐기하지 않는다.
+        // 실패한 요청은 재전송하지 않고 다음 요청이나 소켓 재연결에서 다시 갱신한다.
         return false;
     }
 }

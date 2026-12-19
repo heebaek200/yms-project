@@ -22,6 +22,7 @@ export class NotificationFeed {
     private sequence = 0;
     private queued = new Set<number>();
     private loading = false;
+    private expanded = false;
     private failedCursor: Cursor | null = null;
     private readonly query: NotificationsRequest;
     private readonly fetchPage: (query: NotificationsRequest) => Promise<Page>;
@@ -53,7 +54,10 @@ export class NotificationFeed {
     retry = () => this.load(this.failedCursor);
     refresh = () => this.load(null);
     more = () => {
-        if (this.state.nextCursor && !this.state.isLoading) return this.load(this.state.nextCursor);
+        if (this.state.nextCursor && !this.state.isLoading) {
+            this.expanded = true;
+            return this.load(this.state.nextCursor);
+        }
     };
 
     /** 구독 해제 이전에 시작한 요청이 재접속 후 결과를 덮어쓰지 않도록 한다. */
@@ -65,15 +69,34 @@ export class NotificationFeed {
         if (!cursor) this.queued.clear();
         this.update({ isLoading: true, loadErrorMessage: null });
         try {
-            const params = cursor ? { ...this.query, beforeTimestamp: cursor.timestamp,
-                beforeNotificationId: cursor.notificationId } : this.query;
-            const page = await this.fetchPage(params);
-            if (sequence !== this.sequence) return;
+            // 더 보기를 사용한 목록만 이전 끝까지 재조회한다. 읽음 필터에서 빠진 항목도 제거한다.
+            const boundary = !cursor && this.expanded ? this.state.notifications.at(-1) : undefined;
             const items = new Map<number, NotificationItem>();
             if (cursor) this.state.notifications.forEach(item => items.set(item.notificationId, item));
-            page.notifications.forEach(item => items.set(item.notificationId, item));
+            let next = cursor;
+            let page: Page;
+            do {
+                const params = next ? { ...this.query, beforeTimestamp: next.timestamp,
+                    beforeNotificationId: next.notificationId } : this.query;
+                page = await this.fetchPage(params);
+                if (sequence !== this.sequence) return;
+                for (const item of page.notifications) {
+                    items.set(item.notificationId, item);
+                    if (item.notificationId === boundary?.notificationId) break;
+                }
+                next = page.nextCursor;
+                if (!boundary) break;
+                if (items.has(boundary.notificationId)) {
+                    next = this.state.nextCursor;
+                    break;
+                }
+                if (!next) break;
+                // 기존 경계가 읽음 처리됐을 때 그보다 오래된 페이지까지 계속 조회하지 않는다.
+                const delta = Date.parse(next.timestamp) - Date.parse(boundary.timestamp);
+                if (delta < 0 || (delta === 0 && next.notificationId <= boundary.notificationId)) break;
+            } while (next);
             this.failedCursor = null;
-            this.update({ ...page, notifications: [...items.values()], isLoading: false });
+            this.update({ ...page, nextCursor: next, notifications: [...items.values()], isLoading: false });
             for (const id of items.keys()) this.queued.delete(id);
         } catch {
             if (sequence !== this.sequence) return;

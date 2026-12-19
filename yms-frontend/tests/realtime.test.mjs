@@ -10,7 +10,7 @@ const { createChatAdapter } = await vite.ssrLoadModule('/src/api/chat/realtimeCh
 const { ChatSession } = await vite.ssrLoadModule('/src/chat/chatSession.ts');
 const { NotificationFeed, markRead } = await vite.ssrLoadModule('/src/api/rest/notifications.ts');
 const { apiClient } = await vite.ssrLoadModule('/src/api/client.ts');
-const { publish } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
+const { publish, current } = await vite.ssrLoadModule('/src/auth/authStorage.ts');
 const { resolveNotificationDestination } = await vite.ssrLoadModule('/src/api/notifications/notificationTargets.ts');
 
 const owner = { sessionContext: 'test', userId: 3, accessToken: 'test-only',
@@ -80,6 +80,47 @@ function fixture(t, respond) {
     return { socket, calls };
 }
 
+test('토큰 갱신 중 오프라인·503을 만나도 같은 세션으로 지수 재시도한 뒤 새 토큰만 사용한다', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const { socket } = fixture(t);
+    t.mock.method(navigator.locks, 'request', async (_, run) => run());
+    let attempts = 0;
+    t.mock.method(globalThis, 'fetch', async () => {
+        if (++attempts === 1) throw new TypeError('offline');
+        if (attempts === 2) return new Response(null, { status: 503 });
+        return Response.json({ success: true, data: { ...owner, accessToken: 'renewed' } });
+    });
+    const expired = { ...owner, accessTokenExpiresAt: new Date(0).toISOString() };
+    publish(expired);
+    socket.start();
+    await tick();
+    for (const delay of [1000, 2000]) {
+        assert.equal(current().session, expired);
+        assert.equal(BrokerSocket.instances.length, 0);
+        t.mock.timers.tick(delay);
+        await tick();
+    }
+    assert.equal(attempts, 3);
+    assert.match(BrokerSocket.instances[0].frames[0], /Authorization:Bearer renewed/);
+});
+
+test('동일 세션 토큰 갱신과 방 재진입은 초안을 보존하고 다른 방과 세션에는 노출하지 않는다', async t => {
+    const { socket } = fixture(t, () => room);
+    const chat = new ChatSession(scope, createChatAdapter(scope, socket));
+    chat.start();
+    const close = chat.openRoom(2);
+    await tick();
+    chat.setDraft(2, '작성 중');
+    publish({ ...owner, accessToken: 'renewed' });
+    close();
+    chat.openRoom(2, true);
+    await tick();
+    assert.equal(chat.getRoom(2).draft, '작성 중');
+    assert.equal(chat.getRoom(3).draft, '');
+    chat.stop();
+    assert.equal(chat.getRoom(2).draft, '');
+});
+
 test('한 연결에서 제어 READY, 제작팀·결과 READY, 방 READY 순으로 복구하고 확정 메시지는 한 번만 반영한다', async t => {
     const { socket, calls } = fixture(t, ({ url }) => url.endsWith('/messages')
         ? { messages: [], nextBeforeMessageId: null } : room);
@@ -119,7 +160,9 @@ test('한 연결에서 제어 READY, 제작팀·결과 READY, 방 READY 순으�
     ws.status(topic);
     await tick();
     assert.equal(calls.at(-1).url, '/projects/2/messages');
+    chat.setDraft(2, 'hello');
     const sending = chat.send(2, 'hello', message.clientMessageId);
+    assert.equal(chat.getRoom(2).draft, '');
     assert.match(ws.frames.at(-1), /destination:\/app\/projects\/2\/messages/);
     ws.deliver(topic, message);
     ws.deliver(result, { projectId: 2, clientMessageId: message.clientMessageId, success: true, data: message });
@@ -153,15 +196,18 @@ test('이전 연결을 폐기하고 재구독한 뒤 누락 이력을 복구하�
         await tick();
         if (i === 0) {
             const sent = chat.send(2, 'hello', message.clientMessageId);
+            chat.setDraft(2, 'next');
             ws.close();
             await sent;
             assert.ok(chat.getRoom(2).pending[0].error);
             assert.equal(chat.getRoom(2).connection, 'disconnected');
         } else if (i === 1) {
+            assert.equal(chat.getRoom(2).draft, 'next');
             assert.deepEqual(chat.getRoom(2).messages, [message]);
             assert.equal(chat.getRoom(2).pending.length, 0);
         } else {
             assert.equal(chat.getRoom(2).access, 'denied');
+            assert.equal(chat.getRoom(2).draft, '');
             assert.deepEqual(chat.getRoom(2).messages, []);
         }
         if (i < 2) socket.reconnect();
@@ -280,6 +326,37 @@ test('전송 결과가 사라지면 동일 UUID와 본문만 재전송하고 다
     await retry;
     assert.deepEqual(chat.getRoom(2).messages, [message]);
     chat.stop();
+});
+
+test('새 알림 도착 시 펼친 범위와 더 보기 커서를 유지하고 중간 실패 시 목록을 보존한다', async () => {
+    const timestamp = '2026-01-01T00:00:00Z';
+    let ids = [5, 4, 3, 2, 1];
+    let fail = false;
+    const feed = new NotificationFeed({ limit: 2, unreadOnly: true }, async ({ beforeNotificationId: before }) => {
+        if (fail && before) throw new Error('offline');
+        const rows = ids.filter(id => !before || id < before);
+        const notifications = rows.slice(0, 2).map(notificationId => ({ notificationId, timestamp }));
+        return { notifications, unreadCount: ids.length, nextCursor: rows.length > 2 ? notifications[1] : null };
+    });
+    const shown = () => feed.snapshot().notifications.map(row => row.notificationId);
+    await feed.refresh();
+    await feed.more();
+    ids.unshift(6);
+    fail = true;
+    feed.receive({ notificationId: 6 });
+    await tick();
+    assert.deepEqual(shown(), [5, 4, 3, 2]);
+    assert.ok(feed.snapshot().loadErrorMessage);
+    fail = false;
+    await feed.retry();
+    assert.deepEqual(shown(), [6, 5, 4, 3, 2]);
+    assert.equal(feed.snapshot().nextCursor.notificationId, 2);
+    await feed.more();
+    assert.deepEqual(shown(), ids);
+    ids = [7, 6, 4, 3];
+    await feed.refresh();
+    assert.deepEqual(shown(), ids);
+    assert.equal(feed.snapshot().unreadCount, 4);
 });
 
 test('복구 중 도착한 알림은 같은 ID끼리 합쳐 첫 페이지와 미확인 수를 다시 조회한다', async () => {

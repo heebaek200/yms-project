@@ -16,13 +16,14 @@ export type ChatRoomState = {
     loading: 'initial' | 'older' | 'recover' | null;
     errors: Partial<Record<MessageOperation, string>>;
     pending: PendingMessage[];
+    draft: string;
     connection: ChatConnectionStatus;
     hasGap: boolean;
 };
 
 const EMPTY: ChatRoomState = {
     room: null, access: 'unknown', roomError: null, messages: [], loaded: false,
-    before: null, loading: null, errors: {}, pending: [], connection: 'connecting', hasGap: false
+    before: null, loading: null, errors: {}, pending: [], draft: '', connection: 'connecting', hasGap: false
 };
 
 type RoomRuntime = {
@@ -110,6 +111,11 @@ export class ChatSession {
 
     getRoom(projectId: number) {
         return this.rooms.get(projectId) ?? EMPTY;
+    }
+
+    /** 화면이 다시 열려도 같은 탭·제작팀·방의 입력만 복원하고 권한 회수 시 함께 지운다. */
+    setDraft(projectId: number, draft: string) {
+        if (this.getRoom(projectId).access === 'allowed') this.patch(projectId, { draft });
     }
 
     /** Returns a list-level status without exposing rooms whose access is being rechecked. */
@@ -277,7 +283,10 @@ export class ChatSession {
         if (existing && (!existing.error || existing.message !== body)) return;
         const valid = this.operationGuard(this.getRuntime(projectId));
         const request = { clientMessageId, message: body };
-        this.patch(projectId, { pending: [...state.pending.filter(item => item.clientMessageId !== clientMessageId), request] });
+        this.patch(projectId, {
+            draft: existing || state.draft !== message ? state.draft : '',
+            pending: [...state.pending.filter(item => item.clientMessageId !== clientMessageId), request]
+        });
         const response = await this.adapter.send(projectId, request);
         if (!valid()) return;
         const current = this.getRoom(projectId);

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Link } from 'react-router';
 import { useChatRoom } from './chatContext';
 import type { ChatSession } from './chatSession';
@@ -16,7 +16,7 @@ type Props = {
 /** 프로젝트 상세와 통합 메신저에서 재사용하는 방 대화 UI입니다. */
 export default function ChatConversation({ session, projectId, onClose, mode = 'panel', members, notificationFocusKey }: Props) {
     const state = useChatRoom(session, projectId);
-    const [draft, setDraft] = useState('');
+    const { draft } = state;
     const composing = useRef(false);
     const viewport = useRef<HTMLDivElement>(null);
     const heading = useRef<HTMLHeadingElement>(null);
@@ -99,7 +99,6 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
         event.preventDefault();
         if (!canSend || !draft.trim()) return;
         void session.send(projectId, draft);
-        setDraft('');
     }
 
     /** Alt+Enter uses the composer form while normal Enter and IME composition keep their native behavior. */
@@ -157,7 +156,7 @@ export default function ChatConversation({ session, projectId, onClose, mode = '
             {state.room?.archived && <p className="chat-conversation__status">보관된 프로젝트입니다. 복원 후 메시지를 보낼 수 있습니다.</p>}
             <form className="chat-conversation__composer" onSubmit={submit}>
                 <textarea aria-label="메시지" aria-describedby={`chat-shortcut-${projectId}`} placeholder="메시지 입력" rows={2}
-                    maxLength={2000} disabled={!canSend} value={draft} onChange={event => setDraft(event.target.value)}
+                    maxLength={2000} disabled={!canSend} value={draft} onChange={event => session.setDraft(projectId, event.target.value)}
                     onKeyDown={handleComposerKeyDown} onCompositionStart={() => { composing.current = true; }}
                     onCompositionEnd={() => { composing.current = false; }} onBlur={() => { composing.current = false; }} />
                 <button type="submit" className="project-button project-button--primary" aria-keyshortcuts="Alt+Enter" disabled={!canSend || !draft.trim()}>보내기</button>
