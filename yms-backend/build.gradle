@@ -45,6 +45,13 @@ tasks.withType(JavaCompile).configureEach {
 
 tasks.named('test') {
     useJUnitPlatform()
+    def browser = providers.environmentVariable('YMS_BROWSER_TEST').orElse('false')
+    inputs.property('browserTest', browser)
+    if (browser.get() == 'true') {
+        inputs.files('../yms-frontend/package-lock.json', '../yms-frontend/index.html')
+        inputs.dir('../yms-frontend/tests/browser')
+        inputs.dir('../yms-frontend/src')
+    }
     // 프론트엔드 요청 계약이 바뀌면 서버 코드가 같아도 통합 테스트를 다시 실행한다.
     def frontendRest = providers.environmentVariable('YMS_FRONTEND_REST_TEST').orElse('false')
     inputs.property('frontendRest', frontendRest)

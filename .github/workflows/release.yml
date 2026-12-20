@@ -80,6 +80,9 @@ jobs:
       - name: Build frontend
         working-directory: yms-frontend
         run: npm run build
+      - name: Install Chromium for browser tests
+        working-directory: yms-frontend
+        run: npx --no-install playwright install --with-deps chromium --only-shell
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -88,6 +91,7 @@ jobs:
         working-directory: yms-backend
         env:
           YMS_FRONTEND_REST_TEST: 'true'
+          YMS_BROWSER_TEST: 'true'
         run: ./gradlew --no-daemon check bootJar
 
   publish:
