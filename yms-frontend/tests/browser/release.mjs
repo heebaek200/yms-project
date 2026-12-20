@@ -235,10 +235,12 @@ async function accessFlow(owner, worker, team, projectId, participant, password)
 
 /** 다른 제작팀과 참여 종료 프로젝트는 상세 API와 화면 모두에서 확인한다. */
 async function deniedProject(page, id, expectedStatus, expectedCode, trigger = () => page.goto('/projects/' + id + '/videos')) {
-    const [denied] = await Promise.all([
-        page.waitForResponse(r => r.url().endsWith('/api/projects/' + id)),
+    // 포커스 복귀 직후 문서를 다시 열 때 취소된 이전 요청의 헤더를 검사하지 않는다.
+    const [request] = await Promise.all([
+        page.waitForEvent('requestfinished', r => r.method() === 'GET' && r.url().endsWith('/api/projects/' + id)),
         trigger()
     ]);
+    const denied = await request.response();
     assert.equal(denied.status(), expectedStatus);
     assert.equal((await denied.json()).errorCode, expectedCode);
     await page.waitForURL('**/projects');
