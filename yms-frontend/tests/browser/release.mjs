@@ -137,15 +137,33 @@ async function scenario(owner, worker) {
     }
     stage = 'chat reconnect';
     assert.ok(connections.size >= 2);
-    const reopened = [owner, worker].map(page => page.waitForEvent('websocket',
-        socket => new URL(socket.url()).pathname === '/ws'));
+    const reopened = [owner, worker].map(page => recoveredChat(page, projectId));
     for (const socket of connections) socket.destroy();
-    await Promise.all(reopened);
+    const [, receiverSocket] = await Promise.all(reopened);
+    stage = 'chat live delivery';
     await owner.getByLabel('메시지', { exact: true }).fill('Reconnected');
-    await button(owner, '보내기').click();
-    await visible(worker.locator('[data-chat-message-id]').getByText('Reconnected', { exact: true }));
+    await Promise.all([
+        receiverSocket.waitForEvent('framereceived', ({ payload }) => {
+            const frame = payload.toString();
+            return frame.includes('destination:/topic/projects/' + projectId + '\n') && frame.includes('Reconnected');
+        }),
+        visible(worker.locator('[data-chat-message-id]').getByText('Reconnected', { exact: true })),
+        button(owner, '보내기').click()
+    ]);
     await financialFlow(owner, worker, team, projectId, member, today);
     await accessFlow(owner, worker, team, projectId, editor.projectMemberId, password);
+}
+
+/** 방 구독 READY 이후 이력 조회와 화면 복구까지 완료된 새 소켓을 반환한다. */
+async function recoveredChat(page, projectId) {
+    const [socket, history] = await Promise.all([
+        page.waitForEvent('websocket', socket => new URL(socket.url()).pathname === '/ws'),
+        page.waitForResponse(r => new URL(r.url()).pathname === '/api/projects/' + projectId + '/messages'
+            && r.request().method() === 'GET')
+    ]);
+    assert.ok(history.ok() && (await history.json()).success);
+    await visible(page.locator('textarea:enabled').and(page.getByLabel('메시지', { exact: true })));
+    return socket;
 }
 
 /** 상태 안내 범례와 실제 작업을 구분해 서버가 저장한 전이를 확인한다. */
@@ -165,13 +183,16 @@ async function accessFlow(owner, worker, team, projectId, participant, password)
     const url = '/projects/' + projectId + '/videos';
     await call(owner, 'projects', 'updateProjectMemberPermission', team, projectId, participant, 'VIEW');
     await worker.goto(url);
-    await visible(worker.locator('.project-video-content'));
+    await visible(worker.locator('.project-video-content').filter({ hasText: 'public00001' }));
     assert.equal(await button(worker, '성과 동기화').count(), 0);
     stage = 'revoke';
     const context = { workspaceRole: 'OWNER' };
     const project = await call(owner, 'projects', 'getWorkspaceProject', team, projectId, context);
     await call(owner, 'projects', 'updateWorkspaceProjectStatus', team, projectId, 'UPLOADED', context, project.version);
     await call(owner, 'projects', 'removeProjectMember', team, projectId, participant);
+    await deniedProject(worker, projectId, 403, 'FORBIDDEN_PROJECT_ACCESS',
+        () => worker.evaluate(() => window.dispatchEvent(new Event('focus'))));
+    stage = 'revoked direct link';
     await deniedProject(worker, projectId, 403, 'FORBIDDEN_PROJECT_ACCESS');
     stage = 'cross workspace';
     const { workspaceId: other } = await call(owner, 'workspace', 'createWorkspace', { name: 'Second Studio' });
@@ -183,8 +204,18 @@ async function accessFlow(owner, worker, team, projectId, participant, password)
     stage = 'admin';
     const { myWorkspaceMemberId } = await call(worker, 'workspace', 'getSelf', team);
     await call(owner, 'workspace', 'updateWorkspaceMemberRole', team, myWorkspaceMemberId, 'ADMIN', null, 'MEMBER');
-    await worker.goto('/analytics');
-    await visible(worker.getByRole('heading', { name: '재무 분석' }));
+    const [analytics] = await Promise.all([
+        worker.waitForResponse(r => new URL(r.url()).pathname === '/api/workspaces/' + team + '/analytics'),
+        worker.goto('/analytics')
+    ]);
+    assert.equal(analytics.status(), 200);
+    const { financial } = (await analytics.json()).data;
+    const summary = worker.getByRole('region', { name: '재무 요약' });
+    for (const [label, value, expected] of [['실제 비용', financial.actualCost, 8000], ['실제 수익', financial.actualRevenue, 9000]]) {
+        assert.equal(Number(value), expected);
+        const card = summary.getByRole('article').filter({ hasText: label });
+        await visible(card.getByText(expected.toLocaleString('ko-KR') + '원', { exact: true }));
+    }
     stage = 'tab logout';
     const tab = await worker.context().newPage();
     await tab.goto('/workspaces');
@@ -203,15 +234,17 @@ async function accessFlow(owner, worker, team, projectId, participant, password)
 }
 
 /** 다른 제작팀과 참여 종료 프로젝트는 상세 API와 화면 모두에서 확인한다. */
-async function deniedProject(page, id, expectedStatus, expectedCode) {
+async function deniedProject(page, id, expectedStatus, expectedCode, trigger = () => page.goto('/projects/' + id + '/videos')) {
     const [denied] = await Promise.all([
         page.waitForResponse(r => r.url().endsWith('/api/projects/' + id)),
-        page.goto('/projects/' + id + '/videos')
+        trigger()
     ]);
     assert.equal(denied.status(), expectedStatus);
     assert.equal((await denied.json()).errorCode, expectedCode);
+    await page.waitForURL('**/projects');
+    await visible(page.getByRole('heading', { name: '프로젝트', exact: true }));
     assert.equal(await page.locator('.project-video-content').count(), 0);
-    assert.doesNotMatch(await page.locator('body').innerText(), /Private episode|public00001/);
+    assert.doesNotMatch(await page.locator('body').innerText(), /Private episode|public00001|offline0001/);
 }
 
 /** 같은 버전의 확정·지급을 재요청해도 한 건의 지급만 남아야 한다. */
